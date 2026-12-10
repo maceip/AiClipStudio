@@ -10,12 +10,18 @@ Flags:
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 import sys
 
 try:
-    from ai_edge_litert.interpreter import Interpreter
+    from ai_edge_litert.interpreter import Interpreter, OpResolverType
 except ImportError:
-    from tensorflow.lite.python.interpreter import Interpreter
+    try:
+        from ai_edge_litert.interpreter import Interpreter
+        OpResolverType = None
+    except ImportError:
+        from tensorflow.lite.python.interpreter import Interpreter
+        OpResolverType = None
 
 
 GPU_WARN_OPS = {
@@ -33,10 +39,10 @@ GPU_WARN_OPS = {
 
 
 def inspect_tflite(model_path: str) -> int:
-    interpreter = Interpreter(
-        model_path=model_path,
-        experimental_preserve_all_tensors=True,
-    )
+    kwargs = {"model_path": model_path}
+    if OpResolverType is not None:
+        kwargs["experimental_op_resolver_type"] = OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES
+    interpreter = Interpreter(**kwargs)
     interpreter.allocate_tensors()
 
     tensor_details = {t["index"]: t for t in interpreter.get_tensor_details()}
@@ -66,8 +72,14 @@ def inspect_tflite(model_path: str) -> int:
             ]
             warn_ops.append((op["index"], op_name, in_shapes))
 
-    print(f"=== Model: {model_path} ===")
-    print(f"Total ops: {len(ops)} | Total tensors: {len(tensor_details)}\n")
+    size_bytes = Path(model_path).stat().st_size if Path(model_path).is_file() else 0
+    inputs = [(d["name"], list(d["shape"]), str(d["dtype"].__name__)) for d in interpreter.get_input_details()]
+    outputs = [(d["name"], list(d["shape"]), str(d["dtype"].__name__)) for d in interpreter.get_output_details()]
+
+    print(f"=== Model: {model_path} ({size_bytes / (1024 * 1024):.2f} MiB) ===")
+    print(f"Total ops: {len(ops)} | Total tensors: {len(tensor_details)}")
+    print(f"Inputs:  {inputs}")
+    print(f"Outputs: {outputs}\n")
 
     print("--- Operator Histogram ---")
     for name, count in op_counts.most_common():
@@ -100,5 +112,13 @@ def inspect_tflite(model_path: str) -> int:
 
 
 if __name__ == "__main__":
-    path = sys.argv[1] if len(sys.argv) > 1 else "warp_network_2d_sliced.tflite"
-    sys.exit(inspect_tflite(path))
+    targets = sys.argv[1:] if len(sys.argv) > 1 else ["warp_network_2d_sliced.tflite"]
+    exit_code = 0
+    for target in targets:
+        p = Path(target)
+        if p.is_dir():
+            for f in sorted(p.glob("*.tflite")):
+                exit_code |= inspect_tflite(str(f))
+        else:
+            exit_code |= inspect_tflite(str(p))
+    sys.exit(exit_code)

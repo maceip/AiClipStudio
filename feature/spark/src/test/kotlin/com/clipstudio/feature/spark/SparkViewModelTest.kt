@@ -10,6 +10,7 @@ import com.clipstudio.core.data.db.ClipWithBeatsEntity
 import com.clipstudio.core.data.db.StoryBeatEntity
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.ml.llm.LlmEngine
+import com.clipstudio.core.ml.llm.SparkScriptParser
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
@@ -33,6 +34,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -234,12 +236,213 @@ class SparkViewModelTest {
     assertEquals("Calmer rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
     assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
   }
+
+  @Test
+  fun allFourBeatsTappedRapidlyWithAllFourTonesCompleteInOrderWithZeroStuckState() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 20L
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    assertEquals(4, beats.size)
+
+    val tonesInTapOrder = listOf(
+      RewriteTone.PUNCHIER,
+      RewriteTone.CALMER,
+      RewriteTone.SHORTER,
+      RewriteTone.MORE_FORMAL,
+    )
+    beats.forEachIndexed { idx, beat ->
+      viewModel.onIntent(SparkIntent.RewriteBeat(beat.id, tonesInTapOrder[idx]))
+    }
+
+    val immediatelyQueued = viewModel.uiState.value
+    assertEquals(beats.map { it.id }.toSet(), immediatelyQueued.queuedRewriteBeatIds)
+    beats.forEachIndexed { idx, beat ->
+      assertEquals(tonesInTapOrder[idx], immediatelyQueued.activeRewriteTones[beat.id])
+    }
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertEquals(
+      beats.mapIndexed { idx, beat -> beat.id to tonesInTapOrder[idx] },
+      fakeLlmEngine.rewriteCalls,
+    )
+    assertNull(finalState.rewritingBeatId)
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertTrue(finalState.activeRewriteTones.isEmpty())
+    assertTrue(finalState.beatErrors.isEmpty())
+    beats.forEachIndexed { idx, beat ->
+      assertEquals(
+        "${tonesInTapOrder[idx].label} rewrite for ${beat.role.displayTitle}.",
+        finalState.beats[idx].narration,
+      )
+    }
+  }
+
+  @Test
+  fun inFlightSameBeatRapidToneSupersedeRollsBackAndRunsLatestTone() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 50L
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
+
+    // Let beat 0 begin active streaming before tapping a superseding tone on beat 0
+    testScheduler.advanceTimeBy(60L)
+    testScheduler.runCurrent()
+    assertTrue(beats[0].id in viewModel.uiState.value.rewritingBeatIds)
+
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.CALMER))
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertNull(finalState.rewritingBeatId)
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertTrue(finalState.activeRewriteTones.isEmpty())
+    assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
+    assertEquals("Calmer rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
+  }
+
+  @Test
+  fun thinkingBlocksDuringSparkGenerationAreStrippedFromStreamingPreviewAndFinalBeats() = runTest(testDispatcher) {
+    val chunks = listOf(
+      "<",
+      "thi",
+      "nk>",
+      "Internal producer reasoning\n",
+      "HOOK | Draft | Should not leak | Ignored\n",
+      "</think>\n",
+      "```markdown\n",
+      "HOOK | Harbor shift | ",
+      "Electric ferries launch at dawn. | Drone shot\n",
+      "CONTEXT | Grid ready | ",
+      "Four docks upgraded over winter. | Dock B-roll\n",
+      "PROOF | 60% faster | ",
+      "Commuters save twenty minutes each way. | Stat card\n",
+      "TAKEAWAY | Fleet expands | ",
+      "Five more boats arrive next year. | Anchor wrap\n",
+      "```",
+    )
+    fakeLlmEngine.tokenDelayMs = 10L
+    fakeLlmEngine.sparkDeltaChunks = chunks
+    fakeLlmEngine.sparkCompletedOverride = chunks.joinToString("")
+
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+
+    var sawCleanPreview = false
+    repeat(chunks.size + 4) {
+      testScheduler.advanceTimeBy(12L)
+      testScheduler.runCurrent()
+      val state = viewModel.uiState.value
+      val preview = state.streamingPreview
+      assertFalse("Leaked <think in preview: $preview", preview.contains("<think", ignoreCase = true))
+      assertFalse("Leaked </think in preview: $preview", preview.contains("</think", ignoreCase = true))
+      assertFalse("Leaked partial <thi in preview: $preview", preview.endsWith("<") || preview.contains("<thi"))
+      assertFalse("Leaked thinking text in preview: $preview", preview.contains("Internal producer reasoning"))
+      assertFalse("Leaked markdown fence in preview: $preview", preview.contains("```"))
+      if (state.isGeneratingBeats && preview.contains("Harbor shift")) {
+        sawCleanPreview = true
+      }
+    }
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue("Expected clean streamingPreview once output tokens arrived", sawCleanPreview)
+    assertFalse(finalState.isGeneratingBeats)
+    assertEquals("", finalState.streamingPreview)
+    assertEquals(4, finalState.beats.size)
+    assertEquals("Harbor shift", finalState.beats[0].headline)
+    assertEquals("Electric ferries launch at dawn.", finalState.beats[0].narration)
+    assertEquals("Five more boats arrive next year.", finalState.beats[3].narration)
+    assertTrue(
+      finalState.beats.none { beat ->
+        beat.headline.contains("<think", ignoreCase = true) ||
+          beat.narration.contains("<think", ignoreCase = true) ||
+          beat.narration.contains("Internal producer reasoning") ||
+          beat.visualCue.contains("```")
+      },
+    )
+  }
+
+  @Test
+  fun thinkingBlocksDuringBeatRewritesAreStrippedFromStreamingAndFinalNarration() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    fakeLlmEngine.tokenDelayMs = 15L
+    fakeLlmEngine.rewriteDeltaChunksProvider = { beat, tone ->
+      listOf(
+        "<",
+        "th",
+        "ink>",
+        "Drafting ${tone.label} angle...\n",
+        "</think>\n",
+        "Rewritten: ",
+        "\"Clean ${tone.label.lowercase()} ",
+        "narration for ${beat.role.displayTitle}.\"",
+      )
+    }
+    fakeLlmEngine.rewriteCompletedOverrideProvider = { beat, tone ->
+      "<think>Drafting ${tone.label} angle...\n</think>\nRewritten: \"Clean ${tone.label.lowercase()} narration for ${beat.role.displayTitle}.\""
+    }
+
+    val beats = viewModel.uiState.value.beats
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.MORE_FORMAL))
+
+    repeat(14) {
+      testScheduler.advanceTimeBy(18L)
+      testScheduler.runCurrent()
+      val currentNarration = viewModel.uiState.value.beats[0].narration
+      assertFalse("Leaked <think in narration: $currentNarration", currentNarration.contains("<think", ignoreCase = true))
+      assertFalse("Leaked </think in narration: $currentNarration", currentNarration.contains("</think", ignoreCase = true))
+      assertFalse("Leaked partial <th in narration: $currentNarration", currentNarration.endsWith("<") || currentNarration.contains("<th"))
+      assertFalse("Leaked thinking prose in narration: $currentNarration", currentNarration.contains("Drafting"))
+    }
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertTrue(finalState.activeRewriteTones.isEmpty())
+    assertEquals(
+      "Clean more formal narration for ${beats[0].role.displayTitle}.",
+      finalState.beats[0].narration,
+    )
+  }
+
+  @Test
+  fun stripThinkingAndMarkdownHandlesIncrementalPartialThinkAndUnopenedCloseTags() {
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<"))
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<t"))
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<th"))
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<thi"))
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<thin"))
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<think"))
+    assertEquals("", SparkScriptParser.stripThinkingAndMarkdown("<think>internal thoughts"))
+    assertEquals("Clean output", SparkScriptParser.stripThinkingAndMarkdown("Clean output <thi"))
+    assertEquals("Clean beat", SparkScriptParser.stripThinkingAndMarkdown("Model prefix thoughts\n</think>\nClean beat"))
+    assertEquals("Price < 5 dollars", SparkScriptParser.stripThinkingAndMarkdown("Price < 5 dollars"))
+  }
 }
 
 private class FakeLlmEngine : LlmEngine {
   override val state: StateFlow<LlmEngineState> = MutableStateFlow(LlmEngineState())
   var cancelled = false
   var tokenDelayMs: Long = 0L
+  val rewriteCalls = mutableListOf<Pair<String, RewriteTone>>()
+  var sparkDeltaChunks: List<String>? = null
+  var sparkCompletedOverride: String? = null
+  var rewriteDeltaChunksProvider: ((StoryBeat, RewriteTone) -> List<String>)? = null
+  var rewriteCompletedOverrideProvider: ((StoryBeat, RewriteTone) -> String)? = null
 
   override suspend fun loadModel(
     modelId: String,
@@ -257,6 +460,19 @@ private class FakeLlmEngine : LlmEngine {
   }
 
   override fun streamSparkBeats(idea: String): Flow<LlmTokenEvent> = flow {
+    val customChunks = sparkDeltaChunks
+    if (customChunks != null) {
+      for (chunk in customChunks) {
+        if (tokenDelayMs > 0L) {
+          kotlinx.coroutines.delay(tokenDelayMs)
+        }
+        emit(LlmTokenEvent.Delta(chunk))
+      }
+      val completedText = sparkCompletedOverride ?: customChunks.joinToString("")
+      emit(LlmTokenEvent.Completed(completedText, customChunks.size, LlmEngineMode.LITERT_ON_DEVICE))
+      return@flow
+    }
+
     val full = """
       HOOK | Solar ferries hit harbor | First electric hydrofoil departs at dawn. | Harbor drone shot
       CONTEXT | Battery docks installed | Three terminals upgraded over winter. | Dock B-roll
@@ -272,6 +488,21 @@ private class FakeLlmEngine : LlmEngine {
     tone: RewriteTone,
     clipTitle: String,
   ): Flow<LlmTokenEvent> = flow {
+    rewriteCalls += beat.id to tone
+    val customProvider = rewriteDeltaChunksProvider
+    if (customProvider != null) {
+      val chunks = customProvider(beat, tone)
+      for (chunk in chunks) {
+        if (tokenDelayMs > 0L) {
+          kotlinx.coroutines.delay(tokenDelayMs)
+        }
+        emit(LlmTokenEvent.Delta(chunk))
+      }
+      val finalText = rewriteCompletedOverrideProvider?.invoke(beat, tone) ?: chunks.joinToString("")
+      emit(LlmTokenEvent.Completed(finalText, chunks.size, LlmEngineMode.LITERT_ON_DEVICE))
+      return@flow
+    }
+
     if (tokenDelayMs > 0L) {
       kotlinx.coroutines.delay(tokenDelayMs)
     }

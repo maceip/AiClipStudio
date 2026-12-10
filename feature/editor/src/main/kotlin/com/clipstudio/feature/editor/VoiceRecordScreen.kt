@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
@@ -57,6 +58,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.designsystem.components.BeatRoleChip
+import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
+import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.StatusPill
@@ -70,7 +73,13 @@ import com.clipstudio.core.designsystem.theme.StudioWarning
 import com.clipstudio.core.media.audio.OnDeviceTtsEngine
 import com.clipstudio.core.media.audio.VoiceRecorderEngine
 import com.clipstudio.core.media.audio.VoiceRecorderState
+import com.clipstudio.core.ml.audio.AudioGenEngine
+import com.clipstudio.core.ml.harness.ModelHarnessRegistry
+import com.clipstudio.core.model.AudioGenEngineState
+import com.clipstudio.core.model.AudioSynthesisRequest
+import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.ClipProject
+import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.StoryBeat
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,8 +88,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 import javax.inject.Inject
+
+enum class NeuralVoiceOption(
+  val label: String,
+  val primaryBundleId: String?,
+  val fallbackBundleId: String? = null,
+) {
+  SYSTEM_TTS("System TTS", primaryBundleId = null),
+  MING_3_0("Ming-3.0 0.5B", primaryBundleId = ModelHarnessRegistry.BUNDLE_MING_TTS),
+  QWEN3_TTS(
+    label = "Qwen3-TTS",
+    primaryBundleId = ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B,
+    fallbackBundleId = ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT,
+  ),
+}
 
 data class VoiceRecordUiState(
   val clip: ClipProject? = null,
@@ -88,10 +112,19 @@ data class VoiceRecordUiState(
   val recorderState: VoiceRecorderState = VoiceRecorderState(),
   val isSpeakingTts: Boolean = false,
   val isSynthesizingTts: Boolean = false,
+  val isEnrollingVoice: Boolean = false,
+  val selectedVoice: NeuralVoiceOption = NeuralVoiceOption.SYSTEM_TTS,
+  val audioEngineState: AudioGenEngineState = AudioGenEngineState(),
+  val bundleReadiness: Map<NeuralVoiceOption, BundleDiskStatus?> = emptyMap(),
   val statusMessage: String? = null,
 ) {
   val selectedBeat: StoryBeat?
     get() = clip?.beats?.firstOrNull { it.id == selectedBeatId } ?: clip?.beats?.firstOrNull()
+
+  val enrollableWavPath: String?
+    get() = selectedBeat?.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
+      ?: recorderState.lastRecordedPath?.takeIf { it.isNotBlank() && File(it).isFile }
+      ?: clip?.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
 }
 
 @HiltViewModel
@@ -99,6 +132,8 @@ class VoiceRecordViewModel @Inject constructor(
   private val clipRepository: ClipRepository,
   private val voiceRecorder: VoiceRecorderEngine,
   private val ttsEngine: OnDeviceTtsEngine,
+  private val audioGenEngine: AudioGenEngine,
+  private val harnessRegistry: ModelHarnessRegistry,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(VoiceRecordUiState())
@@ -110,14 +145,16 @@ class VoiceRecordViewModel @Inject constructor(
   fun bind(clipId: String) {
     if (boundClipId == clipId) return
     boundClipId = clipId
+    refreshBundleReadiness()
     viewModelScope.launch {
       combine(
         clipRepository.observeClip(clipId),
         voiceRecorder.state,
         ttsEngine.isSpeaking,
-      ) { clip, rec, speaking ->
-        Triple(clip, rec, speaking)
-      }.collect { (clip, rec, speaking) ->
+        audioGenEngine.state,
+      ) { clip, rec, speaking, engineState ->
+        CombinedBoothState(clip, rec, speaking, engineState)
+      }.collect { (clip, rec, speaking, engineState) ->
         val finishedTake = rec.lastRecordedTake
         if (
           finishedTake != null &&
@@ -139,10 +176,43 @@ class VoiceRecordViewModel @Inject constructor(
             selectedBeatId = current.selectedBeatId ?: clip?.beats?.firstOrNull()?.id,
             recorderState = rec,
             isSpeakingTts = speaking,
+            audioEngineState = engineState,
           )
         }
       }
     }
+  }
+
+  fun refreshBundleReadiness() {
+    val readiness = NeuralVoiceOption.entries.associateWith { option ->
+      val bundleId = resolveBundleId(option)
+      bundleId?.let { harnessRegistry.inspectBundleOnDisk(it) }
+    }
+    _uiState.update { it.copy(bundleReadiness = readiness) }
+  }
+
+  private fun resolveBundleId(option: NeuralVoiceOption): String? {
+    val primary = option.primaryBundleId ?: return null
+    if (harnessRegistry.inspectBundleOnDisk(primary).ready) return primary
+    val fallback = option.fallbackBundleId
+    if (fallback != null && harnessRegistry.inspectBundleOnDisk(fallback).ready) return fallback
+    return primary
+  }
+
+  fun selectNeuralVoice(option: NeuralVoiceOption) {
+    refreshBundleReadiness()
+    val statusNote = when (option) {
+      NeuralVoiceOption.SYSTEM_TTS -> "System TTS selected (built-in Android voice)"
+      NeuralVoiceOption.MING_3_0, NeuralVoiceOption.QWEN3_TTS -> {
+        val status = _uiState.value.bundleReadiness[option]
+        if (status?.ready == true) {
+          "${option.label} selected (${status.presentFiles}/${status.totalFiles} files verified on disk)"
+        } else {
+          "${option.label} selected — ${status?.missingFiles?.size ?: 0} file(s) missing; tap Bake Neural TTS to verify/load"
+        }
+      }
+    }
+    _uiState.update { it.copy(selectedVoice = option, statusMessage = statusNote) }
   }
 
   fun selectBeat(beatId: String) {
@@ -215,19 +285,73 @@ class VoiceRecordViewModel @Inject constructor(
     val beat = _uiState.value.selectedBeat
     val script = beat?.narration ?: clip.beats.joinToString(" ") { it.narration }
     if (script.isBlank()) return
+    val selectedVoice = _uiState.value.selectedVoice
+
     viewModelScope.launch {
-      _uiState.update { it.copy(isSynthesizingTts = true, statusMessage = "Synthesizing on-device TTS…") }
-      ttsEngine.synthesizeScriptToWav(clip.id, script, beat?.id)
-        .onSuccess { file ->
+      if (selectedVoice == NeuralVoiceOption.SYSTEM_TTS) {
+        _uiState.update { it.copy(isSynthesizingTts = true, statusMessage = "Synthesizing System TTS…") }
+        ttsEngine.synthesizeScriptToWav(clip.id, script, beat?.id)
+          .onSuccess { file ->
+            if (beat != null) {
+              clipRepository.attachBeatVoiceover(clip.id, beat.id, file.absolutePath)
+            } else {
+              clipRepository.attachVoiceover(clip.id, file.absolutePath)
+            }
+            _uiState.update {
+              it.copy(
+                isSynthesizingTts = false,
+                statusMessage = "System TTS linked to ${beat?.role?.displayTitle ?: "clip"} (${file.name})",
+              )
+            }
+          }
+          .onFailure { err ->
+            _uiState.update {
+              it.copy(
+                isSynthesizingTts = false,
+                statusMessage = err.message ?: "System TTS synthesis unavailable",
+              )
+            }
+          }
+        return@launch
+      }
+
+      val bundleId = resolveBundleId(selectedVoice) ?: return@launch
+      _uiState.update {
+        it.copy(
+          isSynthesizingTts = true,
+          statusMessage = "Loading ${selectedVoice.label} ($bundleId)…",
+        )
+      }
+      val engineState = audioGenEngine.state.value
+      if (!engineState.isReady || engineState.activeBundleId != bundleId) {
+        val loadResult = audioGenEngine.loadBundle(bundleId, LlmBackend.GPU)
+        if (loadResult.isFailure) {
+          val msg = loadResult.exceptionOrNull()?.message ?: "Unable to load ${selectedVoice.label}"
+          _uiState.update { it.copy(isSynthesizingTts = false, statusMessage = msg) }
+          return@launch
+        }
+      }
+
+      _uiState.update { it.copy(statusMessage = "Baking ${selectedVoice.label} neural speech…") }
+      val request = AudioSynthesisRequest(
+        clipId = clip.id,
+        beatId = beat?.id,
+        text = script,
+        languageTag = "en",
+        speakerEmbeddingPath = audioGenEngine.state.value.enrolledSpeakerPath,
+        preferredAccelerator = LlmBackend.GPU,
+      )
+      audioGenEngine.synthesizeBeat(request)
+        .onSuccess { result ->
           if (beat != null) {
-            clipRepository.attachBeatVoiceover(clip.id, beat.id, file.absolutePath)
+            clipRepository.attachBeatVoiceover(clip.id, beat.id, result.wavPath)
           } else {
-            clipRepository.attachVoiceover(clip.id, file.absolutePath)
+            clipRepository.attachVoiceover(clip.id, result.wavPath)
           }
           _uiState.update {
             it.copy(
               isSynthesizingTts = false,
-              statusMessage = "On-device TTS linked to ${beat?.role?.displayTitle ?: "clip"} (${file.name})",
+              statusMessage = "${selectedVoice.label} baked (${result.sampleRateHz} Hz, ${result.durationMs} ms audio in ${result.inferenceTimeMs} ms on ${result.backendUsed.name})",
             )
           }
         }
@@ -235,10 +359,49 @@ class VoiceRecordViewModel @Inject constructor(
           _uiState.update {
             it.copy(
               isSynthesizingTts = false,
-              statusMessage = err.message ?: "TTS synthesis unavailable",
+              statusMessage = err.message ?: "${selectedVoice.label} synthesis failed",
             )
           }
         }
+    }
+  }
+
+  fun enrollVoiceReference() {
+    val wavPath = _uiState.value.enrollableWavPath
+    if (wavPath.isNullOrBlank()) {
+      _uiState.update {
+        it.copy(statusMessage = "Record or select a beat WAV take first to enroll a voice reference")
+      }
+      return
+    }
+    val beat = _uiState.value.selectedBeat
+    val profileId = _uiState.value.clip?.id?.let { "clip_$it" } ?: "default_voice"
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isEnrollingVoice = true,
+          statusMessage = "Enrolling voice reference from ${File(wavPath).name}…",
+        )
+      }
+      audioGenEngine.enrollVoiceReference(
+        referenceWavPath = wavPath,
+        referenceTranscript = beat?.narration.orEmpty(),
+        profileId = profileId,
+      ).onSuccess { outBin ->
+        _uiState.update {
+          it.copy(
+            isEnrollingVoice = false,
+            statusMessage = "Voice reference enrolled (${outBin.name})",
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isEnrollingVoice = false,
+            statusMessage = err.message ?: "Voice reference enrollment failed",
+          )
+        }
+      }
     }
   }
 
@@ -248,6 +411,13 @@ class VoiceRecordViewModel @Inject constructor(
     ttsEngine.stopSpeaking()
     super.onCleared()
   }
+
+  private data class CombinedBoothState(
+    val clip: ClipProject?,
+    val recorder: VoiceRecorderState,
+    val isSpeaking: Boolean,
+    val audioEngine: AudioGenEngineState,
+  )
 }
 
 @Composable
@@ -287,6 +457,8 @@ fun VoiceRecordScreen(
 
   val rec = uiState.recorderState
   val selectedBeat = uiState.selectedBeat
+  val engineState = uiState.audioEngineState
+  val selectedBundleStatus = uiState.bundleReadiness[uiState.selectedVoice]
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -444,27 +616,132 @@ fun VoiceRecordScreen(
                 )
               }
             }
+          }
+        }
+      }
+
+      // Neural Voice Selector + Bake Neural TTS + Enroll Voice Reference + AudioGenEngineState
+      item {
+        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Neural Voice", style = MaterialTheme.typography.titleMedium)
+                val subtitle = when (uiState.selectedVoice) {
+                  NeuralVoiceOption.SYSTEM_TTS -> "Built-in Android TTS engine"
+                  NeuralVoiceOption.MING_3_0 -> if (selectedBundleStatus?.ready == true) {
+                    "Ming-3.0 0.5B ready (${selectedBundleStatus.presentFiles}/${selectedBundleStatus.totalFiles} files · 44.1 kHz)"
+                  } else {
+                    "Ming-3.0 missing ${selectedBundleStatus?.missingFiles?.size ?: 15} file(s)"
+                  }
+                  NeuralVoiceOption.QWEN3_TTS -> if (selectedBundleStatus?.ready == true) {
+                    "Qwen3-TTS ready (${selectedBundleStatus.presentFiles}/${selectedBundleStatus.totalFiles} files · 24 kHz)"
+                  } else {
+                    "Qwen3-TTS missing ${selectedBundleStatus?.missingFiles?.size ?: 1} file(s)"
+                  }
+                }
+                Text(
+                  text = subtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (engineState.isLoading || engineState.isSynthesizing || uiState.isSynthesizingTts || uiState.isEnrollingVoice) {
+                ExpressiveLoadingBadge(contained = false)
+              } else {
+                val (pillText, pillColor) = when {
+                  engineState.lastError != null -> "Error" to StudioDanger
+                  engineState.isReady -> "${engineState.backend.name} · ${String.format(Locale.US, "%.1f", engineState.sampleRateHz / 1000f)} kHz" to StudioSuccess
+                  else -> "Idle" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                StatusPill(
+                  text = pillText,
+                  accentColor = pillColor,
+                  modifier = Modifier.testTag("voice_audio_engine_status"),
+                )
+              }
+            }
+
+            ExpressiveButtonGroupSelector(
+              options = NeuralVoiceOption.entries,
+              selectedOption = uiState.selectedVoice,
+              labelProvider = { it.label },
+              onSelect = { viewModel.selectNeuralVoice(it) },
+              testTagPrefix = "voice_neural_option",
+              modifier = Modifier.testTag("voice_neural_selector"),
+            )
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (engineState.isReady && engineState.activeBundleId != null) {
+                StatusPill(
+                  text = "Loaded: ${engineState.activeBundleId}",
+                  accentColor = StudioSuccess,
+                )
+              }
+              if (!engineState.enrolledSpeakerPath.isNullOrBlank()) {
+                StatusPill(
+                  text = "Voice Ref Enrolled",
+                  accentColor = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+
+            engineState.lastError?.let { engineErr ->
+              Text(
+                text = engineErr,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("voice_audio_engine_error"),
+              )
+            }
 
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
             ) {
+              ExpressivePrimaryButton(
+                text = when {
+                  engineState.isLoading -> "Loading…"
+                  uiState.isSynthesizingTts || engineState.isSynthesizing -> "Rendering…"
+                  else -> "Bake Neural TTS"
+                },
+                icon = Icons.Outlined.GraphicEq,
+                enabled = !uiState.isSynthesizingTts && !engineState.isLoading && !engineState.isSynthesizing && !rec.isRecording,
+                onClick = { viewModel.synthesizeTtsForSelectedBeat() },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("voice_bake_tts_button"),
+              )
               ExpressiveOutlinedPillButton(
                 text = if (uiState.isSpeakingTts) "Stop TTS" else "Preview TTS",
                 icon = Icons.Outlined.RecordVoiceOver,
                 onClick = { viewModel.speakSelectedBeatTts() },
                 modifier = Modifier.weight(1f),
               )
-              ExpressiveOutlinedPillButton(
-                text = if (uiState.isSynthesizingTts) "Rendering…" else "Bake Beat TTS",
-                icon = Icons.Outlined.GraphicEq,
-                enabled = !uiState.isSynthesizingTts && !rec.isRecording,
-                onClick = { viewModel.synthesizeTtsForSelectedBeat() },
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("voice_bake_tts_button"),
-              )
             }
+
+            ExpressiveOutlinedPillButton(
+              text = if (uiState.isEnrollingVoice) "Enrolling…" else "Enroll Voice Reference",
+              icon = Icons.Outlined.PersonPin,
+              enabled = !uiState.isEnrollingVoice && !rec.isRecording && !uiState.enrollableWavPath.isNullOrBlank(),
+              onClick = { viewModel.enrollVoiceReference() },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("voice_enroll_reference_button"),
+            )
           }
         }
       }

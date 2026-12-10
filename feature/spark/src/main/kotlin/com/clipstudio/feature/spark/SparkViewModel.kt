@@ -95,6 +95,7 @@ class SparkViewModel @Inject constructor(
   private var sparkGenerationJob: Job? = null
   private var activeRewriteJob: Job? = null
   private var activeRewritingBeatId: String? = null
+  private var generationEpoch: Long = 0L
 
   private val rewriteChannel = Channel<QueuedRewriteRequest>(Channel.UNLIMITED)
   private val latestQueuedTokenByBeat = ConcurrentHashMap<String, String>()
@@ -148,6 +149,7 @@ class SparkViewModel @Inject constructor(
         }
 
         val originalNarration = currentTarget.narration
+        val runEpoch = generationEpoch
         activeRewritingBeatId = request.beatId
         updateState(persist = false) { state ->
           val nextRewriting = state.rewritingBeatIds + request.beatId
@@ -164,14 +166,18 @@ class SparkViewModel @Inject constructor(
         val job = viewModelScope.launch {
           val streamed = StringBuilder()
           var succeeded = false
+          var failed = false
           try {
             llmEngine.streamBeatRewrite(currentTarget, request.tone, request.clipTitle).collect { event ->
               when (event) {
                 is LlmTokenEvent.Delta -> {
                   streamed.append(event.text)
-                  val previewText = SparkScriptParser.stripThinkingAndMarkdown(streamed.toString())
+                  val rawSoFar = streamed.toString()
+                  val previewText = SparkScriptParser.stripThinkingAndMarkdown(rawSoFar)
                   if (previewText.isNotBlank()) {
                     updateBeat(request.beatId, persist = false) { it.copy(narration = previewText) }
+                  } else if (rawSoFar.contains("</think>", ignoreCase = true)) {
+                    updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
                   }
                 }
                 is LlmTokenEvent.Completed -> {
@@ -182,6 +188,7 @@ class SparkViewModel @Inject constructor(
                   updateBeat(request.beatId, persist = true) { it.copy(narration = cleaned) }
                 }
                 is LlmTokenEvent.Failed -> {
+                  failed = true
                   updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
                   updateState(persist = false) { state ->
                     state.copy(beatErrors = state.beatErrors + (request.beatId to event.message))
@@ -189,12 +196,19 @@ class SparkViewModel @Inject constructor(
                 }
               }
             }
+            if (!succeeded && !failed && generationEpoch == runEpoch) {
+              updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+            }
           } catch (c: CancellationException) {
-            updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+            if (!succeeded && generationEpoch == runEpoch) {
+              updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+            }
             throw c
           } catch (t: Throwable) {
             if (!succeeded) {
-              updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+              if (generationEpoch == runEpoch) {
+                updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+              }
               updateState(persist = false) { state ->
                 state.copy(
                   beatErrors = state.beatErrors + (request.beatId to (t.message ?: "Rewrite failed")),
@@ -204,6 +218,7 @@ class SparkViewModel @Inject constructor(
           } finally {
             activeRewritingBeatId = null
             activeRewriteJob = null
+            latestQueuedTokenByBeat.remove(request.beatId, request.requestId)
             updateState(persist = false) { state ->
               val nextRewriting = state.rewritingBeatIds - request.beatId
               val stillQueued = request.beatId in state.queuedRewriteBeatIds
@@ -265,11 +280,16 @@ class SparkViewModel @Inject constructor(
 
   private fun cancelSingleBeatRewrite(beatId: String) {
     latestQueuedTokenByBeat.remove(beatId)
+    cancelledBeatIds.add(beatId)
     if (activeRewritingBeatId == beatId) {
       llmEngine.cancelGeneration()
       activeRewriteJob?.cancel()
+      updateState(persist = false) { state ->
+        state.copy(
+          queuedRewriteBeatIds = state.queuedRewriteBeatIds - beatId,
+        )
+      }
     } else {
-      cancelledBeatIds.add(beatId)
       updateState(persist = false) { state ->
         state.copy(
           queuedRewriteBeatIds = state.queuedRewriteBeatIds - beatId,
@@ -297,6 +317,7 @@ class SparkViewModel @Inject constructor(
       return
     }
     cancelAllGenerationAndRewrites()
+    generationEpoch += 1L
     val clipId = _uiState.value.draftClipId
     val suggestedTitle = idea.split(" ").take(8).joinToString(" ").replaceFirstChar { it.uppercase() }
     updateState {
@@ -311,17 +332,39 @@ class SparkViewModel @Inject constructor(
 
     sparkGenerationJob = viewModelScope.launch {
       val rawStream = StringBuilder()
-      llmEngine.streamSparkBeats(idea).collect { event ->
-        when (event) {
-          is LlmTokenEvent.Delta -> {
-            rawStream.append(event.text)
-            val sanitizedPreview = SparkScriptParser.stripThinkingAndMarkdown(rawStream.toString())
-            updateState(persist = false) {
-              it.copy(streamingPreview = sanitizedPreview)
+      var completedOrFailed = false
+      try {
+        llmEngine.streamSparkBeats(idea).collect { event ->
+          when (event) {
+            is LlmTokenEvent.Delta -> {
+              rawStream.append(event.text)
+              val sanitizedPreview = SparkScriptParser.stripThinkingAndMarkdown(rawStream.toString())
+              updateState(persist = false) {
+                it.copy(streamingPreview = sanitizedPreview)
+              }
+            }
+            is LlmTokenEvent.Completed -> {
+              completedOrFailed = true
+              val rawOutput = event.fullText.ifBlank { rawStream.toString() }
+              val parsed = SparkScriptParser.parseBeats(clipId, rawOutput)
+              updateState {
+                it.copy(
+                  beats = parsed,
+                  isGeneratingBeats = false,
+                  streamingPreview = "",
+                )
+              }
+            }
+            is LlmTokenEvent.Failed -> {
+              completedOrFailed = true
+              updateState(persist = false) { it.copy(isGeneratingBeats = false, error = event.message) }
             }
           }
-          is LlmTokenEvent.Completed -> {
-            val parsed = SparkScriptParser.parseBeats(clipId, event.fullText)
+        }
+        if (!completedOrFailed && _uiState.value.isGeneratingBeats) {
+          val fallbackText = rawStream.toString()
+          if (fallbackText.isNotBlank()) {
+            val parsed = SparkScriptParser.parseBeats(clipId, fallbackText)
             updateState {
               it.copy(
                 beats = parsed,
@@ -329,10 +372,17 @@ class SparkViewModel @Inject constructor(
                 streamingPreview = "",
               )
             }
+          } else {
+            updateState(persist = false) {
+              it.copy(isGeneratingBeats = false, streamingPreview = "")
+            }
           }
-          is LlmTokenEvent.Failed -> {
-            updateState(persist = false) { it.copy(isGeneratingBeats = false, error = event.message) }
-          }
+        }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        updateState(persist = false) {
+          it.copy(isGeneratingBeats = false, error = t.message ?: "Spark generation failed")
         }
       }
     }

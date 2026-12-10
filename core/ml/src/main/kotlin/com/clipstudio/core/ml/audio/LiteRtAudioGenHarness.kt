@@ -1,6 +1,12 @@
 package com.clipstudio.core.ml.audio
 
 import android.content.Context
+import com.clipstudio.core.ml.audio.ming.Accelerators
+import com.clipstudio.core.ml.audio.ming.Backend
+import com.clipstudio.core.ml.audio.ming.HostMath
+import com.clipstudio.core.ml.audio.ming.MingEngine
+import com.clipstudio.core.ml.audio.ming.Placement
+import com.clipstudio.core.ml.audio.ming.PromptContract
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.MemoryManagedEngine
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
@@ -55,9 +61,9 @@ class LiteRtAudioGenHarness @Inject constructor(
   private val mutex = Mutex()
   private val sharedEnv: Environment by lazy { Environment.create() }
 
-  private val mingModels = mutableMapOf<String, CompiledGraphHandle>()
+  private var mingEngine: MingEngine? = null
   private var activeBundleDir: File? = null
-  private var activeSampleRateHz: Int = 44_100
+  private var activeSampleRateHz: Int = HostMath.SAMPLE_RATE
   private var activeBackendResolved: LlmBackend = LlmBackend.GPU
 
   private val _state = MutableStateFlow(AudioGenEngineState())
@@ -94,25 +100,40 @@ class LiteRtAudioGenHarness @Inject constructor(
         when (bundleId) {
           ModelHarnessRegistry.BUNDLE_MING_TTS -> {
             val result = runCatching {
-              val graphSpecs = listOf(
-                "lm" to "lm2_wfp16.tflite",
-                "agg" to "agg_r4b_wfp16.tflite",
-                "flow" to "flow_r4b_s10_wfp16.tflite",
-                "dec" to "dec_c16_wfp16.tflite",
-              )
-              var resolvedBackend = LlmBackend.CPU
-              for ((key, fileName) in graphSpecs) {
-                val file = File(bundleDir, fileName)
-                require(ModelHarnessRegistry.hasValidTfliteHeader(file)) {
-                  "Invalid LiteRT flatbuffer header for $fileName"
-                }
-                val (handle, used) = compileWithFallback(file, accelerator)
-                mingModels[key] = handle
-                resolvedBackend = used
+              // Tensor G6 guardrail: never run JIT NPU compilation; prefer GPU -> CPU XNNPACK (0x23)
+              val placement = when (accelerator) {
+                LlmBackend.CPU -> Placement.parse(Placement.CPU_D16)
+                LlmBackend.GPU, LlmBackend.NPU -> Placement.parse(Placement.GPU_D16)
               }
+              val missing = MingEngine.missingFiles(bundleDir, placement)
+              require(missing.isEmpty()) {
+                "Ming-3.0 runtime files missing in ${bundleDir.absolutePath}: ${missing.joinToString()}"
+              }
+              for (tfliteName in placement.roles.values.map { it.file }.distinct()) {
+                val file = File(bundleDir, tfliteName)
+                require(ModelHarnessRegistry.hasValidTfliteHeader(file)) {
+                  "Invalid LiteRT flatbuffer header for $tfliteName"
+                }
+              }
+              val xnnCacheDir = File(context.codeCacheDir, "litert_xnnpack").apply { mkdirs() }
+              val acc = Accelerators.fromSharedEnvironment(sharedEnv, xnnCacheDir)
+              val engine = MingEngine(
+                dir = bundleDir,
+                placement = placement,
+                shareConstants = true,
+                acc = acc,
+                decoderThread = true,
+                decoderGate = false,
+              )
+              val anyGpu = engine.graphs.values.any {
+                it.resolvedBackend == Backend.GPU ||
+                  it.resolvedBackend == Backend.GPU32 ||
+                  it.resolvedBackend == Backend.GPU16A32
+              }
+              mingEngine = engine
               activeBundleDir = bundleDir
-              activeSampleRateHz = 44_100
-              activeBackendResolved = resolvedBackend
+              activeSampleRateHz = HostMath.SAMPLE_RATE
+              activeBackendResolved = if (anyGpu) LlmBackend.GPU else LlmBackend.CPU
             }
             result.onSuccess {
               _state.update {
@@ -121,7 +142,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                   isLoading = false,
                   activeBundleId = bundleId,
                   backend = activeBackendResolved,
-                  sampleRateHz = 44_100,
+                  sampleRateHz = HostMath.SAMPLE_RATE,
                   lastError = null,
                 )
               }
@@ -259,15 +280,41 @@ class LiteRtAudioGenHarness @Inject constructor(
             ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B,
             ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT,
             -> {
-              runOmniRunnerTts(
+              val usedBackend = runOmniRunnerTts(
                 bundleDir = bundleDir,
                 text = request.text,
                 languageTag = request.languageTag,
+                speakerEmbeddingPath = request.speakerEmbeddingPath,
                 backend = activeBackendResolved,
                 outputWav = outWav,
               )
               val decoded = PcmAudioResampler.parsePcm16MonoWav(outWav)
-              val elapsed = System.currentTimeMillis() - startMs
+              val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+              return@withLock Result.success(
+                AudioSynthesisResult(
+                  wavPath = outWav.absolutePath,
+                  sampleRateHz = decoded.sampleRateHz,
+                  durationMs = decoded.durationMs,
+                  modelBundleId = bundleId,
+                  backendUsed = usedBackend,
+                  inferenceTimeMs = elapsed,
+                ),
+              )
+            }
+
+            ModelHarnessRegistry.BUNDLE_MING_TTS -> {
+              val engine = mingEngine ?: error("MingEngine is not initialized for $bundleId")
+              val samples = engine.synthesizeToPcm(
+                text = request.text,
+                languageId = request.languageTag,
+                ip = PromptContract.defaultVoiceForLanguage(request.languageTag),
+              )
+              require(samples.isNotEmpty()) {
+                "Ming-3.0 generated zero PCM samples for '${request.beatId ?: request.clipId}'."
+              }
+              PcmAudioResampler.writePcm16MonoWav(outWav, HostMath.SAMPLE_RATE, samples)
+              val decoded = PcmAudioResampler.parsePcm16MonoWav(outWav)
+              val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
               return@withLock Result.success(
                 AudioSynthesisResult(
                   wavPath = outWav.absolutePath,
@@ -278,18 +325,6 @@ class LiteRtAudioGenHarness @Inject constructor(
                   inferenceTimeMs = elapsed,
                 ),
               )
-            }
-
-            ModelHarnessRegistry.BUNDLE_MING_TTS -> {
-              // All 4 Ming-3.0 LiteRT CompiledModel graphs are verified and compiled in `mingModels`.
-              // Full BPE frontend + autoregressive LM + Euler flow + iSTFT step execution belongs to
-              // the Audio Gen hardware worker (`MingEngine.kt` / `contract.json`).
-              val dec = mingModels["dec"] ?: error("Ming decoder graph not compiled")
-              val elapsed = System.currentTimeMillis() - startMs
-              val err = "Ming-3.0 CompiledModel graphs (${mingModels.keys.joinToString()}) ready on " +
-                "${dec.accelerator}; wire MingEngine BPE/iSTFT frontend loop for full WAV emission ($elapsed ms)."
-              _state.update { it.copy(lastError = err) }
-              return@withLock Result.failure(UnsupportedOperationException(err))
             }
 
             else -> {
@@ -310,60 +345,109 @@ class LiteRtAudioGenHarness @Inject constructor(
     bundleDir: File,
     text: String,
     languageTag: String,
+    speakerEmbeddingPath: String?,
     backend: LlmBackend,
     outputWav: File,
-  ) {
-    val apkPath = context.applicationInfo.sourceDir
-    val runnerInApk = "$apkPath!/lib/arm64-v8a/libomni_runner.so"
+  ): LlmBackend {
+    val runnerArg = resolveOmniRunnerArg()
+      ?: error("libomni_runner.so is not packaged in APK jniLibs/arm64-v8a or nativeLibraryDir")
     val cacheDir = File(context.cacheDir, "omni_tts_cache").apply { mkdirs() }
-    val modelArg = File(bundleDir, "qwen3_tts_int4_v2.litertlm").takeIf { it.isFile }?.absolutePath
-      ?: bundleDir.absolutePath
-    val backendFlag = when (backend) {
-      LlmBackend.GPU -> "gpu"
-      LlmBackend.CPU, LlmBackend.NPU -> "cpu"
-    }
+    val litertlmFile = File(bundleDir, "qwen3_tts_int4_v2.litertlm").takeIf { it.isFile }
+    val modelArg = litertlmFile?.absolutePath ?: bundleDir.absolutePath
+    val lang = languageTag.trim().ifBlank { "en" }
 
-    val proc = ProcessBuilder(
-      "/system/bin/linker64",
-      runnerInApk,
-      "--model_name=qwen3-tts",
-      "--model_path=$modelArg",
-      "--backend=$backendFlag",
-      "--num_threads=4",
-      "--cache_dir=${cacheDir.absolutePath}",
-      "--language=$languageTag",
-      "--text=$text",
-      "--output_path=${outputWav.absolutePath}",
-    ).redirectErrorStream(true).start()
-
-    val logTail = StringBuilder()
-    val reader = Thread {
-      proc.inputStream.bufferedReader().forEachLine { line ->
-        synchronized(logTail) { logTail.appendLine(line) }
+    // Only pass --voice when a directory bundle carries a matching voice pack under voices/<id>.bin
+    val voiceId = if (litertlmFile == null && !speakerEmbeddingPath.isNullOrBlank()) {
+      val candidate = File(speakerEmbeddingPath)
+      val voicesDir = File(bundleDir, "voices")
+      val stem = candidate.nameWithoutExtension
+      when {
+        candidate.isFile && candidate.parentFile?.canonicalPath == voicesDir.canonicalPath -> stem
+        candidate.isFile && File(bundleDir, "speaker_encoder.tflite").isFile -> {
+          voicesDir.mkdirs()
+          val copied = File(voicesDir, "enrolled_voice.bin")
+          candidate.copyTo(copied, overwrite = true)
+          "enrolled_voice"
+        }
+        else -> null
       }
-    }.apply { start() }
-
-    val finished = proc.waitFor(10L, TimeUnit.MINUTES)
-    if (!finished) {
-      proc.destroyForcibly()
-      error("Qwen3-TTS omni_runner timed out after 10 minutes")
+    } else {
+      null
     }
-    reader.join(2_000L)
-    if (proc.exitValue() != 0 || !outputWav.isFile || outputWav.length() <= 44L) {
+
+    val attempts = when (backend) {
+      LlmBackend.GPU -> listOf(LlmBackend.GPU to "gpu", LlmBackend.CPU to "cpu")
+      LlmBackend.CPU, LlmBackend.NPU -> listOf(LlmBackend.CPU to "cpu")
+    }
+
+    var lastError: String? = null
+    for ((resolvedBackend, backendFlag) in attempts) {
+      if (outputWav.exists()) outputWav.delete()
+      val cmd = buildList {
+        add("/system/bin/linker64")
+        add(runnerArg)
+        add("--model_name=qwen3-tts")
+        add("--model_path=$modelArg")
+        add("--backend=$backendFlag")
+        add("--num_threads=4")
+        add("--cache_dir=${cacheDir.absolutePath}")
+        add("--language=$lang")
+        if (!voiceId.isNullOrBlank()) {
+          add("--voice=$voiceId")
+        }
+        add("--text=$text")
+        add("--output_path=${outputWav.absolutePath}")
+      }
+
+      val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+      val logTail = StringBuilder()
+      val reader = Thread {
+        proc.inputStream.bufferedReader().forEachLine { line ->
+          synchronized(logTail) { logTail.appendLine(line) }
+        }
+      }.apply { start() }
+
+      val finished = proc.waitFor(10L, TimeUnit.MINUTES)
+      if (!finished) {
+        proc.destroyForcibly()
+        error("Qwen3-TTS omni_runner timed out after 10 minutes")
+      }
+      reader.join(2_000L)
+      if (proc.exitValue() == 0 && outputWav.isFile && outputWav.length() > 44L) {
+        return resolvedBackend
+      }
       val tail = synchronized(logTail) { logTail.toString() }
         .lines()
         .filter { it.isNotBlank() }
         .takeLast(5)
         .joinToString(" | ")
-      error("Qwen3-TTS omni_runner failed (exit=${proc.exitValue()}): $tail")
+      lastError = "Qwen3-TTS omni_runner ($backendFlag) failed (exit=${proc.exitValue()}): $tail"
     }
+    error(lastError ?: "Qwen3-TTS omni_runner failed")
   }
 
-  private fun isOmniRunnerPackaged(): Boolean = runCatching {
-    ZipFile(File(context.applicationInfo.sourceDir)).use { zip ->
-      zip.getEntry("lib/arm64-v8a/libomni_runner.so") != null
+  private fun resolveOmniRunnerArg(): String? {
+    val apkPaths = buildList {
+      context.applicationInfo.sourceDir?.let { add(it) }
+      context.applicationInfo.splitSourceDirs?.let { addAll(it) }
     }
-  }.getOrDefault(false)
+    for (apkPath in apkPaths) {
+      val apkFile = File(apkPath)
+      if (!apkFile.isFile) continue
+      val hasEntry = runCatching {
+        ZipFile(apkFile).use { zip ->
+          zip.getEntry("lib/arm64-v8a/libomni_runner.so") != null
+        }
+      }.getOrDefault(false)
+      if (hasEntry) {
+        return "$apkPath!/lib/arm64-v8a/libomni_runner.so"
+      }
+    }
+    val extracted = File(context.applicationInfo.nativeLibraryDir, "libomni_runner.so")
+    return if (extracted.isFile && extracted.length() > 0L) extracted.absolutePath else null
+  }
+
+  private fun isOmniRunnerPackaged(): Boolean = resolveOmniRunnerArg() != null
 
   private fun compileWithFallback(
     modelFile: File,
@@ -378,6 +462,9 @@ class LiteRtAudioGenHarness @Inject constructor(
     val xnnCache = File(xnnCacheDir, "${modelFile.name}-v1.xnnpack_cache")
     var lastError: Throwable? = null
     for (candidate in cascade) {
+      var model: CompiledModel? = null
+      var inputs: List<TensorBuffer> = emptyList()
+      var outputs: List<TensorBuffer> = emptyList()
       try {
         val accel = if (candidate == LlmBackend.GPU) Accelerator.GPU else Accelerator.CPU
         val options = CompiledModel.Options(accel).apply {
@@ -389,11 +476,14 @@ class LiteRtAudioGenHarness @Inject constructor(
             )
           }
         }
-        val model = CompiledModel.create(modelFile.absolutePath, options, sharedEnv)
-        val inputs = model.createInputBuffers()
-        val outputs = model.createOutputBuffers()
+        model = CompiledModel.create(modelFile.absolutePath, options, sharedEnv)
+        inputs = model.createInputBuffers()
+        outputs = model.createOutputBuffers()
         return CompiledGraphHandle(model, inputs, outputs, accel) to candidate
       } catch (t: Throwable) {
+        inputs.forEach { runCatching { it.close() } }
+        outputs.forEach { runCatching { it.close() } }
+        runCatching { model?.close() }
         lastError = t
       }
     }
@@ -406,15 +496,18 @@ class LiteRtAudioGenHarness @Inject constructor(
     FileOutputStream(file).use { it.write(bb.array()) }
   }
 
-  override suspend fun unload() = withContext(dispatcher) {
-    mutex.withLock {
-      releaseLocked()
+  override suspend fun unload() {
+    withContext(dispatcher) {
+      mutex.withLock {
+        releaseLocked()
+      }
     }
+    memoryOrchestrator.finishPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
   }
 
   private fun releaseLocked() {
-    mingModels.values.forEach { it.close() }
-    mingModels.clear()
+    runCatching { mingEngine?.close() }
+    mingEngine = null
     activeBundleDir = null
     _state.update {
       it.copy(

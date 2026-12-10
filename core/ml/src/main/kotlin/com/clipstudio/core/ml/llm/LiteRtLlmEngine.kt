@@ -60,11 +60,16 @@ class LiteRtLlmEngine @Inject constructor(
   private val engineDispatcher = executor.asCoroutineDispatcher()
   private val mutex = Mutex()
 
-  private var engine: Engine? = null
-  private var activeConversation: Conversation? = null
+  private class ActiveRequest(
+    val cancelFlag: AtomicBoolean = AtomicBoolean(false),
+    val conversation: AtomicReference<Conversation?> = AtomicReference(null),
+  )
 
-  // Per-request cancellation flag prevents cancelling request N from killing queued request N+1
-  private val activeRequestCancelFlag = AtomicReference<AtomicBoolean?>(null)
+  private val autoLoadMutex = Mutex()
+  private var engine: Engine? = null
+
+  // Per-request handle prevents cancelling request N from killing queued or subsequent request N+1
+  private val activeRequest = AtomicReference<ActiveRequest?>(null)
 
   private val _state = MutableStateFlow(LlmEngineState())
   override val state: StateFlow<LlmEngineState> = _state.asStateFlow()
@@ -82,40 +87,66 @@ class LiteRtLlmEngine @Inject constructor(
     }
   }
 
-  override suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend): Result<Unit> {
-    if (_state.value.isReady && engine != null) {
-      return Result.success(Unit)
-    }
-    val orderedCandidates = listOf(
-      "Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"),
-      "gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"),
-      "gemma-4-E2B-it_Google_Tensor_G6.litertlm" to ("gemma-4-e2b-it-tensor-g6-litertlm" to "Gemma 4 E2B IT (Tensor G6 AOT)"),
-      "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" to ("qwen3-0.6b-wi4b32-litertlm" to "Qwen3 0.6B (Compact)"),
-    )
-    for ((fileName, meta) in orderedCandidates) {
-      val file = harnessRegistry.resolveSingleFileModel(fileName)
-      if (file != null) {
-        return loadModel(
-          modelId = meta.first,
-          displayName = meta.second,
-          modelPath = file.absolutePath,
-          backend = preferredBackend,
-        )
+  private fun isTensorG6AotModel(file: File): Boolean =
+    file.name.contains("Tensor_G6", ignoreCase = true) || file.name.contains("_G6", ignoreCase = true)
+
+  private fun sanitizeBackendForFile(requested: LlmBackend, file: File): LlmBackend =
+    if (requested == LlmBackend.NPU && !isTensorG6AotModel(file)) LlmBackend.GPU else requested
+
+  override suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend): Result<Unit> =
+    autoLoadMutex.withLock {
+      if (_state.value.isReady && engine != null) {
+        return@withLock Result.success(Unit)
       }
-    }
-    val anyLitertlm = listOf(harnessRegistry.appModelsRoot(), harnessRegistry.sideloadModelsRoot())
-      .flatMap { dir -> dir.walkTopDown().maxDepth(2).filter { it.isFile && it.extension == "litertlm" }.toList() }
-      .firstOrNull()
-    if (anyLitertlm != null) {
-      return loadModel(
-        modelId = anyLitertlm.nameWithoutExtension,
-        displayName = anyLitertlm.name,
-        modelPath = anyLitertlm.absolutePath,
-        backend = preferredBackend,
+      val orderedCandidates = listOf(
+        "Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"),
+        "gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"),
+        "gemma-4-E2B-it_Google_Tensor_G6.litertlm" to ("gemma-4-e2b-it-tensor-g6-litertlm" to "Gemma 4 E2B IT (Tensor G6 AOT)"),
+        "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" to ("qwen3-0.6b-wi4b32-litertlm" to "Qwen3 0.6B (Compact)"),
       )
+      var lastFailure: Result<Unit>? = null
+      for ((fileName, meta) in orderedCandidates) {
+        val file = harnessRegistry.resolveSingleFileModel(fileName)
+        if (file != null) {
+          val attempt = loadModel(
+            modelId = meta.first,
+            displayName = meta.second,
+            modelPath = file.absolutePath,
+            backend = sanitizeBackendForFile(preferredBackend, file),
+          )
+          if (attempt.isSuccess) {
+            return@withLock attempt
+          }
+          lastFailure = attempt
+        }
+      }
+      val anyLitertlm = listOf(harnessRegistry.appModelsRoot(), harnessRegistry.sideloadModelsRoot())
+        .flatMap { dir ->
+          dir.walkTopDown()
+            .maxDepth(2)
+            .filter { file ->
+              file.isFile &&
+                file.extension.equals("litertlm", ignoreCase = true) &&
+                !file.name.contains("tts", ignoreCase = true) &&
+                file.parentFile?.name?.startsWith("audio-", ignoreCase = true) != true &&
+                file.parentFile?.name?.startsWith("video-", ignoreCase = true) != true
+            }
+            .toList()
+        }
+      for (candidate in anyLitertlm) {
+        val attempt = loadModel(
+          modelId = candidate.nameWithoutExtension,
+          displayName = candidate.name,
+          modelPath = candidate.absolutePath,
+          backend = sanitizeBackendForFile(preferredBackend, candidate),
+        )
+        if (attempt.isSuccess) {
+          return@withLock attempt
+        }
+        lastFailure = attempt
+      }
+      lastFailure ?: Result.failure(IllegalStateException("No installed .litertlm weights found on device"))
     }
-    return Result.failure(IllegalStateException("No installed .litertlm weights found on device"))
-  }
 
   override suspend fun loadModel(
     modelId: String,
@@ -133,7 +164,8 @@ class LiteRtLlmEngine @Inject constructor(
           return@withContext Result.failure(IllegalArgumentException(message))
         }
 
-        if (engine?.engineConfig?.modelPath == modelPath && _state.value.backend == backend && _state.value.isReady) {
+        val effectiveBackend = sanitizeBackendForFile(backend, file)
+        if (engine?.engineConfig?.modelPath == file.absolutePath && _state.value.backend == effectiveBackend && _state.value.isReady) {
           return@withContext Result.success(Unit)
         }
 
@@ -142,12 +174,12 @@ class LiteRtLlmEngine @Inject constructor(
           it.copy(
             isLoading = true,
             lastError = null,
-            backend = backend,
+            backend = effectiveBackend,
           )
         }
 
         // Attempt preferred backend, falling back safely to GPU -> CPU if hardware delegate unavailable
-        val candidateBackends = when (backend) {
+        val candidateBackends = when (effectiveBackend) {
           LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
           LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
           LlmBackend.CPU -> listOf(LlmBackend.CPU)
@@ -210,6 +242,7 @@ class LiteRtLlmEngine @Inject constructor(
     prompt = prompt,
     systemInstruction = systemInstruction,
     samplerConfig = samplerConfig,
+    stripThinking = true,
     sanitizeRewrite = false,
   )
 
@@ -217,11 +250,15 @@ class LiteRtLlmEngine @Inject constructor(
     prompt: String,
     systemInstruction: String,
     samplerConfig: LlmSamplerConfig,
+    stripThinking: Boolean,
     sanitizeRewrite: Boolean,
   ): Flow<LlmTokenEvent> = callbackFlow {
-    val myCancelFlag = AtomicBoolean(false)
+    val myRequest = ActiveRequest()
     val job = launch(engineDispatcher) {
       mutex.withLock {
+        if (myRequest.cancelFlag.get()) {
+          throw CancellationException("Generation cancelled before start")
+        }
         val loadedEngine = engine
         if (loadedEngine == null || !_state.value.isReady) {
           trySend(LlmTokenEvent.Failed("No on-device LiteRT-LM weights loaded"))
@@ -229,15 +266,16 @@ class LiteRtLlmEngine @Inject constructor(
           return@withLock
         }
 
-        activeRequestCancelFlag.set(myCancelFlag)
+        activeRequest.set(myRequest)
         _state.update { it.copy(isGenerating = true, lastError = null) }
         val startNs = System.nanoTime()
-        val builder = StringBuilder()
+        val rawBuilder = StringBuilder()
+        var emittedCleanLength = 0
         var chunkCount = 0
+        var conversation: Conversation? = null
 
         try {
-          activeConversation?.close()
-          val conversation = loadedEngine.createConversation(
+          conversation = loadedEngine.createConversation(
             ConversationConfig(
               systemInstruction = Contents.of(systemInstruction),
               samplerConfig = SamplerConfig(
@@ -247,29 +285,43 @@ class LiteRtLlmEngine @Inject constructor(
               ),
             ),
           )
-          activeConversation = conversation
+          myRequest.conversation.set(conversation)
+          if (myRequest.cancelFlag.get()) {
+            runCatching { if (conversation.isAlive) conversation.cancelProcess() }
+            throw CancellationException("Generation cancelled by user")
+          }
 
           conversation.sendMessageAsync(prompt).collect { message ->
-            if (myCancelFlag.get()) {
-              conversation.cancelProcess()
+            if (myRequest.cancelFlag.get()) {
+              runCatching { if (conversation.isAlive) conversation.cancelProcess() }
               throw CancellationException("Generation cancelled by user")
             }
-            val delta = message.toString()
-            if (delta.isNotEmpty()) {
-              builder.append(delta)
+            val rawDelta = message.toString()
+            if (rawDelta.isNotEmpty()) {
+              rawBuilder.append(rawDelta)
               chunkCount += 1
               val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000f).coerceAtLeast(0.05f)
               val tps = chunkCount / elapsedSec
               _state.update { it.copy(tokensPerSecond = tps) }
-              trySend(LlmTokenEvent.Delta(delta, tps))
+
+              if (stripThinking) {
+                val cleanSoFar = SparkScriptParser.stripThinkingForStreamDelta(rawBuilder.toString())
+                if (cleanSoFar.length > emittedCleanLength) {
+                  val safeDelta = cleanSoFar.substring(emittedCleanLength)
+                  emittedCleanLength = cleanSoFar.length
+                  trySend(LlmTokenEvent.Delta(safeDelta, tps))
+                }
+              } else {
+                trySend(LlmTokenEvent.Delta(rawDelta, tps))
+              }
             }
           }
 
-          val rawFull = builder.toString().trim()
-          val finalText = if (sanitizeRewrite) {
-            SparkScriptParser.cleanRewriteOutput(rawFull)
-          } else {
-            rawFull
+          val rawFull = rawBuilder.toString().trim()
+          val finalText = when {
+            sanitizeRewrite -> SparkScriptParser.cleanRewriteOutput(rawFull)
+            stripThinking -> SparkScriptParser.stripThinkingAndMarkdown(rawFull)
+            else -> rawFull
           }
 
           trySend(
@@ -280,15 +332,19 @@ class LiteRtLlmEngine @Inject constructor(
             ),
           )
         } catch (e: CancellationException) {
-          activeConversation?.cancelProcess()
+          conversation?.let { conv ->
+            runCatching { if (conv.isAlive) conv.cancelProcess() }
+          }
           throw e
         } catch (e: Exception) {
           _state.update { it.copy(lastError = e.message) }
           trySend(LlmTokenEvent.Failed(e.message ?: "LiteRT-LM inference failed"))
         } finally {
-          runCatching { activeConversation?.close() }
-          activeConversation = null
-          activeRequestCancelFlag.compareAndSet(myCancelFlag, null)
+          myRequest.conversation.set(null)
+          conversation?.let { conv ->
+            runCatching { conv.close() }
+          }
+          activeRequest.compareAndSet(myRequest, null)
           _state.update { it.copy(isGenerating = false) }
           close()
         }
@@ -296,10 +352,14 @@ class LiteRtLlmEngine @Inject constructor(
     }
 
     awaitClose {
-      myCancelFlag.set(true)
-      if (activeRequestCancelFlag.get() === myCancelFlag) {
+      myRequest.cancelFlag.set(true)
+      val conv = myRequest.conversation.get()
+      if (conv != null && activeRequest.get() === myRequest) {
         executor.execute {
-          runCatching { activeConversation?.cancelProcess() }
+          val liveConv = myRequest.conversation.get()
+          if (liveConv != null && liveConv.isAlive) {
+            runCatching { liveConv.cancelProcess() }
+          }
         }
       }
       job.cancel()
@@ -314,7 +374,13 @@ class LiteRtLlmEngine @Inject constructor(
           "Do not wrap in markdown or think tags."
       val userPrompt =
         "Turn this single-sentence story spark into 4 short-form vertical news video beats:\n$idea"
-      return streamCompletionInternal(userPrompt, systemPrompt, LlmSamplerConfig(), sanitizeRewrite = false)
+      return streamCompletionInternal(
+        prompt = userPrompt,
+        systemInstruction = systemPrompt,
+        samplerConfig = LlmSamplerConfig(),
+        stripThinking = true,
+        sanitizeRewrite = false,
+      )
     }
 
     return streamStructuredFallback(buildFallbackSparkOutput(idea))
@@ -331,23 +397,30 @@ class LiteRtLlmEngine @Inject constructor(
       val userPrompt =
         "Story: $clipTitle\nBeat role: ${beat.role.displayTitle}\nCurrent line: ${beat.narration}\n" +
           "Rewrite style: ${tone.instruction}"
-      return streamCompletionInternal(userPrompt, systemPrompt, LlmSamplerConfig(), sanitizeRewrite = true)
+      return streamCompletionInternal(
+        prompt = userPrompt,
+        systemInstruction = systemPrompt,
+        samplerConfig = LlmSamplerConfig(),
+        stripThinking = true,
+        sanitizeRewrite = true,
+      )
     }
 
     return streamStructuredFallback(buildFallbackBeatRewrite(beat, tone))
   }
 
   private fun streamStructuredFallback(text: String): Flow<LlmTokenEvent> = flow {
-    val myCancelFlag = AtomicBoolean(false)
+    val myRequest = ActiveRequest()
     mutex.withLock {
-      activeRequestCancelFlag.set(myCancelFlag)
+      if (myRequest.cancelFlag.get()) throw CancellationException("Cancelled")
+      activeRequest.set(myRequest)
       _state.update { it.copy(isGenerating = true, mode = LlmEngineMode.STRUCTURED_FALLBACK) }
       val words = text.split(" ")
       val startNs = System.nanoTime()
       val accumulated = StringBuilder()
       try {
         words.forEachIndexed { idx, word ->
-          if (myCancelFlag.get()) throw CancellationException("Cancelled")
+          if (myRequest.cancelFlag.get()) throw CancellationException("Cancelled")
           val piece = if (idx == words.lastIndex) word else "$word "
           accumulated.append(piece)
           val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000f).coerceAtLeast(0.05f)
@@ -364,16 +437,20 @@ class LiteRtLlmEngine @Inject constructor(
           ),
         )
       } finally {
-        activeRequestCancelFlag.compareAndSet(myCancelFlag, null)
+        activeRequest.compareAndSet(myRequest, null)
         _state.update { it.copy(isGenerating = false) }
       }
     }
   }.flowOn(engineDispatcher)
 
   override fun cancelGeneration() {
-    activeRequestCancelFlag.get()?.set(true)
+    val current = activeRequest.get() ?: return
+    current.cancelFlag.set(true)
     executor.execute {
-      runCatching { activeConversation?.cancelProcess() }
+      val conv = current.conversation.get()
+      if (conv != null && conv.isAlive) {
+        runCatching { conv.cancelProcess() }
+      }
     }
   }
 
@@ -387,11 +464,14 @@ class LiteRtLlmEngine @Inject constructor(
   }
 
   private fun releaseLocked() {
-    activeRequestCancelFlag.get()?.set(true)
+    activeRequest.getAndSet(null)?.let { current ->
+      current.cancelFlag.set(true)
+      current.conversation.getAndSet(null)?.let { conv ->
+        runCatching { if (conv.isAlive) conv.cancelProcess() }
+        runCatching { conv.close() }
+      }
+    }
     _state.update { it.copy(isReady = false) }
-    runCatching { activeConversation?.cancelProcess() }
-    runCatching { activeConversation?.close() }
-    activeConversation = null
     runCatching { engine?.close() }
     engine = null
     _state.update {
@@ -430,15 +510,32 @@ class LiteRtLlmEngine @Inject constructor(
 
 object SparkScriptParser {
   private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+  private val UNOPENED_THINK_PREFIX_REGEX = Regex("^[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
   private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
+  private val PARTIAL_OPEN_THINK_SUFFIX_REGEX = Regex(
+    "<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$",
+    RegexOption.IGNORE_CASE,
+  )
   private val CODE_FENCE_REGEX = Regex("```[a-zA-Z0-9_-]*")
   private val LIST_PREFIX_REGEX = Regex("^(?:\\d+[.)]|[-*•])\\s+")
 
   fun stripThinkingAndMarkdown(raw: String): String {
     var cleaned = raw.replace(THINK_BLOCK_REGEX, "")
+    if (cleaned.contains("</think>", ignoreCase = true)) {
+      cleaned = cleaned.replace(UNOPENED_THINK_PREFIX_REGEX, "")
+    }
     cleaned = cleaned.replace(UNCLOSED_THINK_REGEX, "")
+    cleaned = cleaned.replace(PARTIAL_OPEN_THINK_SUFFIX_REGEX, "")
     cleaned = cleaned.replace(CODE_FENCE_REGEX, "")
     return cleaned.trim()
+  }
+
+  internal fun stripThinkingForStreamDelta(raw: String): String {
+    var cleaned = raw.replace(THINK_BLOCK_REGEX, "")
+    cleaned = cleaned.replace(UNCLOSED_THINK_REGEX, "")
+    cleaned = cleaned.replace(PARTIAL_OPEN_THINK_SUFFIX_REGEX, "")
+    cleaned = cleaned.replace(CODE_FENCE_REGEX, "")
+    return cleaned.trimStart()
   }
 
   fun cleanRewriteOutput(raw: String): String {
