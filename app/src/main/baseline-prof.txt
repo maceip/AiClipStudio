@@ -1,0 +1,15 @@
+# Seed ART Baseline Profile for Clip Studio hot startup, Navigation 3, Room 3, and Compose UI paths.
+# Regenerate on-device with: ./gradlew :app:generateBaselineProfile
+HSPLcom/clipstudio/ClipStudioApplication;-><init>()V
+HSPLcom/clipstudio/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/clipstudio/MainActivity;->onConfigurationChanged(Landroid/content/res/Configuration;)V
+HSPLcom/clipstudio/navigation/ClipStudioAppShellKt;->ClipStudioAppShell(**)**
+HSPLcom/clipstudio/navigation/ClipStudioBackStackController;->push(Lcom/clipstudio/core/model/StudioNavKey;)V
+HSPLcom/clipstudio/core/designsystem/theme/ThemeKt;->ClipStudioTheme(**)**
+Lcom/clipstudio/core/data/db/ClipStudioDatabase;
+HSPLcom/clipstudio/core/data/repository/ClipRepository;->observeClips()Lkotlinx/coroutines/flow/Flow;
+HSPLcom/clipstudio/feature/library/LibraryScreenKt;->LibraryScreenContent(**)**
+HSPLcom/clipstudio/feature/spark/SparkScreenKt;->SparkScreenContent(**)**
+HSPLcom/clipstudio/feature/editor/EditorScreenKt;->EditorScreenContent(**)**
+Landroidx/navigation3/ui/NavDisplayKt;
+Landroidx/compose/material3/MaterialExpressiveThemeKt;

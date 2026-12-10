@@ -1,0 +1,23 @@
+plugins {
+  alias(libs.plugins.clipstudio.android.library)
+  alias(libs.plugins.clipstudio.android.hilt)
+}
+
+android {
+  namespace = "com.clipstudio.core.ml"
+}
+
+dependencies {
+  api(project(":core:model"))
+  implementation(project(":core:data"))
+
+  implementation(libs.litertlm.android)
+  implementation(libs.litert)
+  implementation(libs.litert.gpu)
+  implementation(libs.okhttp)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.hilt.work)
+  ksp(libs.androidx.hilt.compiler)
+  implementation(libs.androidx.core.ktx)
+  implementation(libs.kotlinx.coroutines.android)
+}

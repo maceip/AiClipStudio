@@ -1,0 +1,210 @@
+package com.clipstudio.core.ml.llm
+
+import android.content.Context
+import android.os.StatFs
+import androidx.hilt.work.HiltWorker
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.clipstudio.core.data.repository.ModelRepository
+import com.clipstudio.core.model.LlmModelStatus
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+/**
+ * Resumable WorkManager worker that downloads .litertlm weights using OkHttp 5 HTTP Range requests,
+ * enforces StatFs storage quota headroom, and verifies SHA-256 integrity before promoting the file.
+ */
+@HiltWorker
+class ModelDownloadWorker @AssistedInject constructor(
+  @Assisted appContext: Context,
+  @Assisted params: WorkerParameters,
+  private val okHttpClient: OkHttpClient,
+  private val modelRepository: ModelRepository,
+) : CoroutineWorker(appContext, params) {
+
+  override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    val modelId = inputData.getString(KEY_MODEL_ID) ?: return@withContext Result.failure()
+    val url = inputData.getString(KEY_DOWNLOAD_URL) ?: return@withContext Result.failure()
+    val fileName = inputData.getString(KEY_FILE_NAME) ?: return@withContext Result.failure()
+    val expectedSize = inputData.getLong(KEY_EXPECTED_SIZE, 0L)
+    val expectedSha256 = inputData.getString(KEY_EXPECTED_SHA256)?.takeIf { it.isNotBlank() }
+
+    val modelsDir = File(applicationContext.filesDir, "models").apply { mkdirs() }
+    val targetFile = File(modelsDir, fileName)
+    val partFile = File(modelsDir, "$fileName.part")
+
+    val existingBytes = if (partFile.exists()) partFile.length() else 0L
+    val remainingBytes = (expectedSize - existingBytes).coerceAtLeast(0L)
+
+    // Storage quota check with 256 MB safety headroom
+    val availableBytes = StatFs(modelsDir.absolutePath).availableBytes
+    val requiredWithHeadroom = remainingBytes + MIN_STORAGE_HEADROOM_BYTES
+    if (availableBytes < requiredWithHeadroom) {
+      val needMb = requiredWithHeadroom / (1024L * 1024L)
+      val availMb = availableBytes / (1024L * 1024L)
+      val msg = "Insufficient storage: need $needMb MB (with 256 MB headroom), only $availMb MB free"
+      modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
+      return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
+    }
+
+    modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, existingBytes, null, null)
+    setProgress(
+      workDataOf(
+        KEY_MODEL_ID to modelId,
+        KEY_DOWNLOADED_BYTES to existingBytes,
+        KEY_TOTAL_BYTES to expectedSize,
+        KEY_RESUMED_BYTES to existingBytes,
+        KEY_STAGE to if (existingBytes > 0L) "Resuming from ${existingBytes / (1024 * 1024)} MB" else "Connecting",
+      ),
+    )
+
+    val requestBuilder = Request.Builder().url(url)
+    if (existingBytes > 0L) {
+      requestBuilder.header("Range", "bytes=$existingBytes-")
+    }
+
+    val call = okHttpClient.newCall(requestBuilder.build())
+    try {
+      call.execute().use { response ->
+        if (!response.isSuccessful && response.code != 416) {
+          val msg = "Download failed (HTTP ${response.code})"
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
+          return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
+        }
+
+        val isPartialResume = response.code == 206 && existingBytes > 0L
+        val body = response.body
+        val contentLen = body.contentLength()
+        val totalBytes = when {
+          isPartialResume && contentLen > 0L -> existingBytes + contentLen
+          contentLen > 0L -> contentLen
+          else -> expectedSize.coerceAtLeast(1L)
+        }
+
+        var downloaded = if (isPartialResume) existingBytes else 0L
+        var lastEmit = downloaded
+        val buffer = ByteArray(64 * 1024)
+
+        body.byteStream().use { input ->
+          FileOutputStream(partFile, isPartialResume).use { output ->
+            while (isActive && !isStopped) {
+              val read = input.read(buffer)
+              if (read == -1) break
+              output.write(buffer, 0, read)
+              downloaded += read
+              if (downloaded - lastEmit >= 512 * 1024L || downloaded >= totalBytes) {
+                lastEmit = downloaded
+                modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, downloaded, null, null)
+                setProgress(
+                  workDataOf(
+                    KEY_MODEL_ID to modelId,
+                    KEY_DOWNLOADED_BYTES to downloaded,
+                    KEY_TOTAL_BYTES to totalBytes,
+                    KEY_RESUMED_BYTES to if (isPartialResume) existingBytes else 0L,
+                    KEY_STAGE to "Downloading",
+                  ),
+                )
+              }
+            }
+          }
+        }
+
+        if (!isActive || isStopped) {
+          // Keep .part file intact so next download attempt resumes via HTTP Range
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, downloaded, null, null)
+          return@withContext Result.failure(workDataOf(KEY_ERROR to "Download paused/cancelled"))
+        }
+
+        // SHA-256 verification pass
+        modelRepository.updateModelDownload(modelId, LlmModelStatus.VERIFYING, downloaded, null, null)
+        setProgress(
+          workDataOf(
+            KEY_MODEL_ID to modelId,
+            KEY_DOWNLOADED_BYTES to downloaded,
+            KEY_TOTAL_BYTES to totalBytes,
+            KEY_STAGE to "Verifying SHA-256",
+          ),
+        )
+        val actualSha256 = computeSha256(partFile)
+        if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
+          partFile.delete()
+          val msg = "SHA-256 verification failed (expected ${expectedSha256.take(12)}…, got ${actualSha256.take(12)}…)"
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, 0L, null, null)
+          return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
+        }
+
+        if (targetFile.exists()) targetFile.delete()
+        if (!partFile.renameTo(targetFile)) {
+          partFile.copyTo(targetFile, overwrite = true)
+          partFile.delete()
+        }
+
+        modelRepository.updateModelDownload(
+          modelId = modelId,
+          status = LlmModelStatus.INSTALLED,
+          downloadedBytes = targetFile.length(),
+          localPath = targetFile.absolutePath,
+          verifiedSha256 = actualSha256,
+        )
+
+        Result.success(
+          workDataOf(
+            KEY_MODEL_ID to modelId,
+            KEY_LOCAL_PATH to targetFile.absolutePath,
+            KEY_VERIFIED_SHA256 to actualSha256,
+          ),
+        )
+      }
+    } catch (c: CancellationException) {
+      call.cancel()
+      modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, partFile.length(), null, null)
+      throw c
+    } catch (e: Exception) {
+      modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, partFile.length(), null, null)
+      Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Network error during model download")))
+    }
+  }
+
+  companion object {
+    const val KEY_MODEL_ID = "model_id"
+    const val KEY_DOWNLOAD_URL = "download_url"
+    const val KEY_FILE_NAME = "file_name"
+    const val KEY_EXPECTED_SIZE = "expected_size"
+    const val KEY_EXPECTED_SHA256 = "expected_sha256"
+    const val KEY_DOWNLOADED_BYTES = "downloaded_bytes"
+    const val KEY_TOTAL_BYTES = "total_bytes"
+    const val KEY_RESUMED_BYTES = "resumed_bytes"
+    const val KEY_STAGE = "stage"
+    const val KEY_LOCAL_PATH = "local_path"
+    const val KEY_VERIFIED_SHA256 = "verified_sha256"
+    const val KEY_ERROR = "error"
+    const val TAG_MODEL_DOWNLOAD = "clipstudio_model_download"
+    const val MIN_STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
+
+    fun uniqueWorkName(modelId: String): String = "model_download_$modelId"
+
+    fun computeSha256(file: File): String {
+      val digest = MessageDigest.getInstance("SHA-256")
+      val buffer = ByteArray(64 * 1024)
+      FileInputStream(file).use { input ->
+        while (true) {
+          val read = input.read(buffer)
+          if (read == -1) break
+          digest.update(buffer, 0, read)
+        }
+      }
+      return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+  }
+}

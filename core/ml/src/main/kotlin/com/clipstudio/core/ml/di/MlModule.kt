@@ -1,0 +1,38 @@
+package com.clipstudio.core.ml.di
+
+import com.clipstudio.core.ml.avatar.AvatarLipSyncPipeline
+import com.clipstudio.core.ml.avatar.LiteRtAvatarLipSyncPipeline
+import com.clipstudio.core.ml.llm.LiteRtLlmEngine
+import com.clipstudio.core.ml.llm.LlmEngine
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class MlBindingsModule {
+  @Binds
+  @Singleton
+  abstract fun bindLlmEngine(impl: LiteRtLlmEngine): LlmEngine
+
+  @Binds
+  @Singleton
+  abstract fun bindAvatarPipeline(impl: LiteRtAvatarLipSyncPipeline): AvatarLipSyncPipeline
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object MlNetworkModule {
+  @Provides
+  @Singleton
+  fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(120, TimeUnit.SECONDS)
+    .followRedirects(true)
+    .build()
+}

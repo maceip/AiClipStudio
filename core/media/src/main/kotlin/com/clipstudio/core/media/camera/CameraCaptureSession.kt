@@ -1,0 +1,102 @@
+package com.clipstudio.core.media.camera
+
+import android.annotation.SuppressLint
+import android.content.Context
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import java.io.File
+
+class CameraCaptureSession(
+  private val context: Context,
+) {
+  private var videoCapture: VideoCapture<Recorder>? = null
+  private var activeRecording: Recording? = null
+  private var cameraProvider: ProcessCameraProvider? = null
+
+  fun bindToLifecycle(
+    lifecycleOwner: LifecycleOwner,
+    previewView: PreviewView,
+    lensFacing: Int = CameraSelector.LENS_FACING_BACK,
+    onError: (String) -> Unit,
+  ) {
+    val providerFuture = ProcessCameraProvider.getInstance(context)
+    providerFuture.addListener(
+      {
+        try {
+          val provider = providerFuture.get()
+          cameraProvider = provider
+          val preview = Preview.Builder().build().also {
+            it.surfaceProvider = previewView.surfaceProvider
+          }
+          val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(Quality.HD))
+            .build()
+          val capture = VideoCapture.withOutput(recorder)
+          videoCapture = capture
+
+          val selector = CameraSelector.Builder()
+            .requireLensFacing(lensFacing)
+            .build()
+
+          provider.unbindAll()
+          provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+        } catch (e: Exception) {
+          onError(e.message ?: "CameraX failed to bind preview")
+        }
+      },
+      ContextCompat.getMainExecutor(context),
+    )
+  }
+
+  @SuppressLint("MissingPermission")
+  fun startVideoCapture(
+    clipId: String,
+    withAudio: Boolean,
+    onFinalized: (Result<File>) -> Unit,
+  ) {
+    val capture = videoCapture ?: run {
+      onFinalized(Result.failure(IllegalStateException("Camera not bound")))
+      return
+    }
+    val dir = File(context.filesDir, "broll").apply { mkdirs() }
+    val outFile = File(dir, "capture_${clipId}_${System.currentTimeMillis()}.mp4")
+    val outputOptions = FileOutputOptions.Builder(outFile).build()
+
+    var pending = capture.output.prepareRecording(context, outputOptions)
+    if (withAudio) {
+      pending = pending.withAudioEnabled()
+    }
+
+    activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+      if (event is VideoRecordEvent.Finalize) {
+        activeRecording = null
+        if (event.hasError()) {
+          onFinalized(Result.failure(IllegalStateException("Capture error code ${event.error}")))
+        } else {
+          onFinalized(Result.success(outFile))
+        }
+      }
+    }
+  }
+
+  fun stopVideoCapture() {
+    activeRecording?.stop()
+    activeRecording = null
+  }
+
+  fun unbind() {
+    stopVideoCapture()
+    cameraProvider?.unbindAll()
+  }
+}

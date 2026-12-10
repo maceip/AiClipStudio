@@ -1,0 +1,6 @@
+{
+  "name": "Clip Studio",
+  "description": "On-device AI idea-to-video news clip maker with LiteRT-LM, Media3 Transformer, Navigation 3, and Material 3 Expressive adaptive design.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

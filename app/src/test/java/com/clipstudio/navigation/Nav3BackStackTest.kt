@@ -1,0 +1,133 @@
+package com.clipstudio.navigation
+
+import androidx.navigation3.runtime.NavKey
+import com.clipstudio.core.model.StudioNavKey
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class Nav3BackStackTest {
+
+  @Test
+  fun pushDeduplicatesConsecutiveIdenticalKeys() {
+    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val controller = ClipStudioBackStackController(stack)
+
+    controller.push(StudioNavKey.Editor("clip-1"))
+    controller.push(StudioNavKey.Editor("clip-1"))
+
+    assertEquals(2, controller.size)
+    assertEquals(StudioNavKey.Editor("clip-1"), controller.current)
+  }
+
+  @Test
+  fun supportingPaneStackPopsCleanlyBackToEditorAndLibrary() {
+    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val controller = ClipStudioBackStackController(stack)
+
+    controller.push(StudioNavKey.Editor("clip-1"))
+    controller.push(StudioNavKey.AvatarPreview("clip-1"))
+    assertEquals(3, controller.size)
+    assertEquals(TopLevelDestination.LIBRARY, controller.activeTopLevel)
+
+    assertTrue(controller.popBack())
+    assertEquals(StudioNavKey.Editor("clip-1"), controller.current)
+
+    assertTrue(controller.popBack())
+    assertEquals(StudioNavKey.Library, controller.current)
+
+    // Never pops below root Library destination
+    assertFalse(controller.popBack())
+    assertEquals(1, controller.size)
+  }
+
+  @Test
+  fun switchTopLevelPreservesLibraryRootAndTracksActiveTab() {
+    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val controller = ClipStudioBackStackController(stack)
+
+    controller.switchTopLevel(StudioNavKey.Settings)
+    assertEquals(2, controller.size)
+    assertEquals(StudioNavKey.Library, stack.first())
+    assertEquals(TopLevelDestination.SETTINGS, controller.activeTopLevel)
+
+    controller.push(StudioNavKey.ModelManager)
+    assertEquals(TopLevelDestination.SETTINGS, controller.activeTopLevel)
+
+    controller.switchTopLevel(StudioNavKey.RenderQueue)
+    assertEquals(2, controller.size)
+    assertEquals(TopLevelDestination.RENDER, controller.activeTopLevel)
+
+    controller.switchTopLevel(StudioNavKey.Library)
+    assertEquals(1, controller.size)
+    assertEquals(StudioNavKey.Library, controller.current)
+  }
+
+  @Test
+  fun replaceTopSwapsSparkForEditorWithoutKeepingDraftScreen() {
+    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val controller = ClipStudioBackStackController(stack)
+
+    controller.push(StudioNavKey.Spark("Solar ferries launch"))
+    controller.replaceTop(StudioNavKey.Editor("clip-new"))
+
+    assertEquals(listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-new")), stack)
+  }
+
+  @Test
+  fun expandedWindowPairsSparkWithLivePreviewSupportingPaneAndContinueToVoiceKeepsSpark() {
+    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val controller = ClipStudioBackStackController(stack)
+
+    controller.openSpark(initialIdea = "Solar ferries launch", expandedWindow = true)
+    assertEquals(
+      listOf<NavKey>(
+        StudioNavKey.Library,
+        StudioNavKey.Spark("Solar ferries launch"),
+        StudioNavKey.SparkPreview,
+      ),
+      stack,
+    )
+    assertEquals(TopLevelDestination.SPARK, controller.activeTopLevel)
+
+    controller.continueSparkToVoice("clip-42")
+    assertEquals(
+      listOf<NavKey>(
+        StudioNavKey.Library,
+        StudioNavKey.Spark("Solar ferries launch"),
+        StudioNavKey.VoiceRecord("clip-42"),
+      ),
+      stack,
+    )
+
+    // Predictive back from Voice returns cleanly to Spark with its state intact
+    assertTrue(controller.popBack())
+    assertEquals(StudioNavKey.Spark("Solar ferries launch"), controller.current)
+  }
+
+  @Test
+  fun allStudioNavKeysRoundTripViaKotlinxSerialization() {
+    val json = Json
+    val keys: List<StudioNavKey> = listOf(
+      StudioNavKey.Library,
+      StudioNavKey.Spark("City rail solar"),
+      StudioNavKey.SparkPreview,
+      StudioNavKey.Editor("clip-1"),
+      StudioNavKey.VoiceRecord("clip-1"),
+      StudioNavKey.AvatarPreview("clip-1"),
+      StudioNavKey.BrollLibrary("clip-1"),
+      StudioNavKey.RenderQueue,
+      StudioNavKey.Settings,
+      StudioNavKey.ModelManager,
+    )
+
+    keys.forEach { key ->
+      val encoded = json.encodeToString(StudioNavKey.serializer(), key)
+      val decoded = json.decodeFromString(StudioNavKey.serializer(), encoded)
+      assertEquals(key, decoded)
+    }
+  }
+}

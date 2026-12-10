@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:instructions="Clip Studio creates 4-beat on-device news video clips from a single sentence idea. Use createSparkFromIdea when the user asks to draft a news clip, turn a headline into a short video rundown, or spark a 4-beat script." />

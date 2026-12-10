@@ -1,0 +1,289 @@
+package com.clipstudio.feature.spark
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.ml.llm.LlmEngine
+import com.clipstudio.core.ml.llm.SparkScriptParser
+import com.clipstudio.core.model.ClipProject
+import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.LlmEngineState
+import com.clipstudio.core.model.LlmTokenEvent
+import com.clipstudio.core.model.RewriteTone
+import com.clipstudio.core.model.StoryBeat
+import com.clipstudio.core.model.TrimRange
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
+import javax.inject.Inject
+
+data class SparkUiState(
+  val draftClipId: String = "clip_${UUID.randomUUID().toString().take(8)}",
+  val ideaInput: String = "",
+  val deskTag: String = "BREAKING",
+  val clipTitle: String = "",
+  val beats: List<StoryBeat> = emptyList(),
+  val isGeneratingBeats: Boolean = false,
+  val streamingPreview: String = "",
+  val rewritingBeatId: String? = null,
+  val engineState: LlmEngineState = LlmEngineState(),
+  val error: String? = null,
+)
+
+sealed interface SparkIntent {
+  data class SetInitialIdea(val idea: String) : SparkIntent
+  data class UpdateIdea(val idea: String) : SparkIntent
+  data class UpdateDeskTag(val tag: String) : SparkIntent
+  data object GenerateBeats : SparkIntent
+  data object CancelGeneration : SparkIntent
+  data class EditBeatHeadline(val beatId: String, val headline: String) : SparkIntent
+  data class EditBeatNarration(val beatId: String, val narration: String) : SparkIntent
+  data class EditBeatVisualCue(val beatId: String, val visualCue: String) : SparkIntent
+  data class RewriteBeat(val beatId: String, val tone: RewriteTone) : SparkIntent
+  data class MoveBeat(val fromIndex: Int, val toIndex: Int) : SparkIntent
+  data object SaveAndOpenEditor : SparkIntent
+  data object SaveAndRecordVoice : SparkIntent
+}
+
+sealed interface SparkEffect {
+  data class NavigateToEditor(val clipId: String) : SparkEffect
+  data class NavigateToVoice(val clipId: String) : SparkEffect
+}
+
+@HiltViewModel
+class SparkViewModel @Inject constructor(
+  private val llmEngine: LlmEngine,
+  private val clipRepository: ClipRepository,
+  private val savedStateHandle: SavedStateHandle,
+  private val draftStore: SparkDraftStore,
+) : ViewModel() {
+
+  private val json = Json { ignoreUnknownKeys = true }
+
+  private val _uiState = MutableStateFlow(restoreState(savedStateHandle))
+  val uiState: StateFlow<SparkUiState> = _uiState.asStateFlow()
+
+  private val _effects = MutableSharedFlow<SparkEffect>()
+  val effects: SharedFlow<SparkEffect> = _effects.asSharedFlow()
+
+  private var generationJob: Job? = null
+
+  init {
+    draftStore.publish(_uiState.value)
+    viewModelScope.launch {
+      llmEngine.state.collect { engine ->
+        updateState(persist = false) { it.copy(engineState = engine) }
+      }
+    }
+  }
+
+  fun onIntent(intent: SparkIntent) {
+    when (intent) {
+      is SparkIntent.SetInitialIdea -> {
+        if (intent.idea.isNotBlank() && _uiState.value.ideaInput.isBlank()) {
+          updateState { it.copy(ideaInput = intent.idea) }
+        }
+      }
+      is SparkIntent.UpdateIdea -> updateState { it.copy(ideaInput = intent.idea, error = null) }
+      is SparkIntent.UpdateDeskTag -> updateState { it.copy(deskTag = intent.tag) }
+      SparkIntent.GenerateBeats -> generateFourBeats()
+      SparkIntent.CancelGeneration -> {
+        llmEngine.cancelGeneration()
+        generationJob?.cancel()
+        updateState(persist = false) { it.copy(isGeneratingBeats = false, rewritingBeatId = null) }
+      }
+      is SparkIntent.EditBeatHeadline -> updateBeat(intent.beatId) { it.copy(headline = intent.headline) }
+      is SparkIntent.EditBeatNarration -> updateBeat(intent.beatId) { it.copy(narration = intent.narration) }
+      is SparkIntent.EditBeatVisualCue -> updateBeat(intent.beatId) { it.copy(visualCue = intent.visualCue) }
+      is SparkIntent.RewriteBeat -> rewriteSingleBeat(intent.beatId, intent.tone)
+      is SparkIntent.MoveBeat -> moveBeat(intent.fromIndex, intent.toIndex)
+      SparkIntent.SaveAndOpenEditor -> persistAndNavigate(toVoice = false)
+      SparkIntent.SaveAndRecordVoice -> persistAndNavigate(toVoice = true)
+    }
+  }
+
+  private fun moveBeat(fromIndex: Int, toIndex: Int) {
+    val current = _uiState.value.beats
+    if (fromIndex == toIndex) return
+    if (fromIndex !in current.indices || toIndex !in current.indices) return
+    val mutable = current.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    val reindexed = mutable.mapIndexed { idx, beat -> beat.copy(orderIndex = idx) }
+    updateState { it.copy(beats = reindexed) }
+  }
+
+  private fun generateFourBeats() {
+    val idea = _uiState.value.ideaInput.trim()
+    if (idea.isBlank()) {
+      updateState(persist = false) { it.copy(error = "Enter a one-sentence story spark first.") }
+      return
+    }
+    generationJob?.cancel()
+    val clipId = _uiState.value.draftClipId
+    val suggestedTitle = idea.split(" ").take(8).joinToString(" ").replaceFirstChar { it.uppercase() }
+    updateState {
+      it.copy(
+        isGeneratingBeats = true,
+        streamingPreview = "",
+        clipTitle = suggestedTitle,
+        error = null,
+      )
+    }
+
+    generationJob = viewModelScope.launch {
+      llmEngine.streamSparkBeats(idea).collect { event ->
+        when (event) {
+          is LlmTokenEvent.Delta -> {
+            updateState(persist = false) { it.copy(streamingPreview = it.streamingPreview + event.text) }
+          }
+          is LlmTokenEvent.Completed -> {
+            val parsed = SparkScriptParser.parseBeats(clipId, event.fullText)
+            updateState {
+              it.copy(
+                beats = parsed,
+                isGeneratingBeats = false,
+                streamingPreview = "",
+              )
+            }
+          }
+          is LlmTokenEvent.Failed -> {
+            updateState(persist = false) { it.copy(isGeneratingBeats = false, error = event.message) }
+          }
+        }
+      }
+    }
+  }
+
+  private fun rewriteSingleBeat(beatId: String, tone: RewriteTone) {
+    val target = _uiState.value.beats.firstOrNull { it.id == beatId } ?: return
+    generationJob?.cancel()
+    updateState(persist = false) { it.copy(rewritingBeatId = beatId, error = null) }
+
+    generationJob = viewModelScope.launch {
+      val streamed = StringBuilder()
+      llmEngine.streamBeatRewrite(target, tone, _uiState.value.clipTitle).collect { event ->
+        when (event) {
+          is LlmTokenEvent.Delta -> {
+            streamed.append(event.text)
+            updateBeat(beatId, persist = false) { it.copy(narration = streamed.toString()) }
+          }
+          is LlmTokenEvent.Completed -> {
+            updateBeat(beatId, persist = true) {
+              it.copy(narration = event.fullText.ifBlank { streamed.toString() })
+            }
+            updateState(persist = false) { it.copy(rewritingBeatId = null) }
+          }
+          is LlmTokenEvent.Failed -> {
+            updateState(persist = false) { it.copy(rewritingBeatId = null, error = event.message) }
+          }
+        }
+      }
+    }
+  }
+
+  private fun updateBeat(
+    beatId: String,
+    persist: Boolean = true,
+    transform: (StoryBeat) -> StoryBeat,
+  ) {
+    updateState(persist = persist) { state ->
+      state.copy(
+        beats = state.beats.map { beat -> if (beat.id == beatId) transform(beat) else beat },
+      )
+    }
+  }
+
+  private fun persistAndNavigate(toVoice: Boolean) {
+    val state = _uiState.value
+    if (state.beats.isEmpty()) return
+    viewModelScope.launch {
+      val totalDuration = state.beats.sumOf { it.durationMs }.coerceAtLeast(12_000L)
+      val project = ClipProject(
+        id = state.draftClipId,
+        title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
+        ideaPrompt = state.ideaInput.trim(),
+        deskTag = state.deskTag,
+        status = ClipStatus.SCRIPTED,
+        beats = state.beats.mapIndexed { idx, b -> b.copy(orderIndex = idx) },
+        trimRange = TrimRange(startMs = 0L, endMs = totalDuration),
+        attachedOverlayIds = listOf("overlay-lower-third-breaking"),
+        accentSeed = state.draftClipId.hashCode(),
+      )
+      clipRepository.saveClip(project)
+      if (toVoice) {
+        _effects.emit(SparkEffect.NavigateToVoice(project.id))
+      } else {
+        _effects.emit(SparkEffect.NavigateToEditor(project.id))
+      }
+    }
+  }
+
+  private fun updateState(
+    persist: Boolean = true,
+    transform: (SparkUiState) -> SparkUiState,
+  ) {
+    val updated = _uiState.updateAndGet(transform)
+    draftStore.publish(updated)
+    if (persist) {
+      persistToSavedState(updated)
+    }
+  }
+
+  private fun persistToSavedState(state: SparkUiState) {
+    savedStateHandle[KEY_CLIP_ID] = state.draftClipId
+    savedStateHandle[KEY_IDEA] = state.ideaInput
+    savedStateHandle[KEY_DESK_TAG] = state.deskTag
+    savedStateHandle[KEY_TITLE] = state.clipTitle
+    savedStateHandle[KEY_BEATS_JSON] = runCatching {
+      json.encodeToString(state.beats)
+    }.getOrDefault("[]")
+  }
+
+  private fun restoreState(handle: SavedStateHandle): SparkUiState {
+    val savedId = handle.get<String>(KEY_CLIP_ID) ?: "clip_${UUID.randomUUID().toString().take(8)}"
+    val savedIdea = handle.get<String>(KEY_IDEA).orEmpty()
+    val savedDesk = handle.get<String>(KEY_DESK_TAG) ?: "BREAKING"
+    val savedTitle = handle.get<String>(KEY_TITLE).orEmpty()
+    val savedBeatsJson = handle.get<String>(KEY_BEATS_JSON)
+    val savedBeats = if (!savedBeatsJson.isNullOrBlank()) {
+      runCatching { json.decodeFromString<List<StoryBeat>>(savedBeatsJson) }.getOrDefault(emptyList())
+    } else {
+      emptyList()
+    }
+    return SparkUiState(
+      draftClipId = savedId,
+      ideaInput = savedIdea,
+      deskTag = savedDesk,
+      clipTitle = savedTitle,
+      beats = savedBeats,
+    )
+  }
+
+  private fun <T> MutableStateFlow<T>.updateAndGet(function: (T) -> T): T {
+    while (true) {
+      val prev = value
+      val next = function(prev)
+      if (compareAndSet(prev, next)) return next
+    }
+  }
+
+  companion object {
+    const val KEY_CLIP_ID = "spark_draft_clip_id"
+    const val KEY_IDEA = "spark_idea_input"
+    const val KEY_DESK_TAG = "spark_desk_tag"
+    const val KEY_TITLE = "spark_clip_title"
+    const val KEY_BEATS_JSON = "spark_beats_json"
+  }
+}
