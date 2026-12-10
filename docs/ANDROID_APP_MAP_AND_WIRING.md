@@ -114,21 +114,44 @@ All public `maceip` Android & ML repos were searched for S3 buckets, LiteRT patt
 
 ---
 
-## 6. Verification Snapshot (Remote Devbox Build & Asset Audit)
+## 6. Verification Snapshot (Post-Swarm Build, Model Export & Audit)
 
-- **Downloaded & SHA-256 Verified Models (`./scripts/download-models.sh --verify-only`)**: **38 / 38 valid** (**13.32 GiB** total under `artifacts/models/`, git-ignored):
+- **Downloaded & SHA-256 Verified Source Models (`./scripts/download-models.sh --verify-only`)**: **38 / 38 valid** (**13.32 GiB** total under `artifacts/models/`, git-ignored):
   - `text-llm`: `3.0G` (`Qwen3-0.6B.litertlm`, `gemma-4-E2B-it.litertlm`)
   - `audio-tts-ming`: `2.0G` (15 files: 4 `.tflite` graphs, tokenizer, embeddings, iSTFT/stop binaries, `contract.json`, `manifest.json`)
   - `audio-tts-qwen3-0.6b`: `2.1G` (`qwen3_tts_int4_v2.litertlm`)
   - `audio-tts-qwen3-1.7b`: `4.3G` (11 files: `model.safetensors`, `speech_tokenizer/model.safetensors`, tokenizer & configs)
   - `video-avatar-ditto`: `2.1G` (9 files: 6 PyTorch checkpoints, `hubert_streaming_fix_kv.onnx`, `v0.4_hubert_cfg_pytorch.pkl`, `face_landmarker.task`; zero InsightFace files)
-- **Python Conversion & Audit Scripts**: `python3 -m py_compile tools/model-pipeline/*.py scripts/download_models.py` plus `--print-plan` on `export_ditto_litert.py` and `export_qwen3_tts_litert.py` exited `0` (conversion to `.tflite` requires x86_64 Linux host with `litert-torch` & `ai-edge-litert`).
-- **Gradle Unit Tests, Roborazzi Screenshots & APK (`./gradlew ... :app:verifyRoborazziDebug :app:assembleDebug`)**: `BUILD SUCCESSFUL` (**34 / 34 tests passed, 0 failures, 0 errors, 0 skipped**):
-  - `:app:testDebugUnitTest`: `14/14` (`Nav3BackStackTest`: 6, `ClipStudioScreenshotTest`: 8)
-  - `:feature:spark:testDebugUnitTest`: `8/8` (`SparkViewModelTest`)
-  - `:core:data:testDebugUnitTest`: `5/5` (`ClipStudioDaoTest`)
-  - `:core:ml:testDebugUnitTest`: `5/5` (`SparkScriptParserAndHarnessTest`)
-  - `:feature:library:testDebugUnitTest`: `2/2` (`LibraryViewModelTest`)
-  - `:core:model:testDebugUnitTest`: `NO-SOURCE` (compiled & verified downstream)
-  - `:app:verifyRoborazziDebug`: **PASS**
-  - `:app:assembleDebug`: `app/build/outputs/apk/debug/app-debug.apk` (**169M**)
+- **Ditto 6-Subgraph x86_64 LiteRT Export & Audit (`.venv-export`, git-ignored under `artifacts/models/ditto-talkinghead-litert/`)**:
+  - `grid_sample_3d_2d_slices.py`: Numerical parity PASS vs 5D `F.grid_sample` (`max_abs_diff = 4.768e-07 <= 1.0e-05`).
+  - `inspect_tflite.py artifacts/models/ditto-talkinghead-litert`: Exit `0` across all 6 subgraphs (**0 `>4D` tensors**, **0 `Flex*` ops**):
+    - `appearance_extractor.tflite` (`3.79 MiB`, 174 ops)
+    - `motion_extractor.tflite` (`107.65 MiB`, 704 ops)
+    - `hubert_streaming.tflite` (`1387.21 MiB`, 1395 ops)
+    - `lmdm_step.tflite` (`183.95 MiB`, 2230 ops, 3 `SELECT` warns)
+    - `warp_network_2d_sliced.tflite` (`183.34 MiB`, 915 ops, 2 `SELECT` warns)
+    - `decoder_stitch.tflite` (`211.42 MiB`, 349 ops)
+- **Swarm Code Additions & Packaging**:
+  - **Wave 1**: Per-request cancellation & `<think>` stripping in `LiteRtLlmEngine`/`SparkViewModel` + `TextGenSparkLiveTest`; Ming-3.0 Kotlin frontend/Euler/iSTFT port (`core/ml/.../audio/ming/`), uncompressed `app/src/main/jniLibs/arm64-v8a/libomni_runner.so` (`45,997,952` bytes, `Stored` 0% deflate in APK), `VoiceRecordScreen` wiring, `MingAudioFrontendTest`, `AudioGenNeuralTtsLiveTest`; `PortraitCropper`, cached Ditto tensor bindings, `AvatarPreviewScreen` wiring, and `VideoAvatarDittoLiveTest`.
+  - **Wave 2**: Media3 `ClipTransformerEngine.exportStudioComposition`, `LowerThirdBitmapOverlay`, `StudioFrameCanvasGenerator`, spark-only `.mp4` rendering in `RenderClipWorker`, `packaging.jniLibs.useLegacyPackaging = false`, and `StudioCompositionPlannerTest`.
+  - **Wave 3**: `FullClipStudioHardwareE2ETest` covering Spark -> Neural TTS -> Ditto Avatar -> Media3 `.mp4` `MediaMetadataRetriever` verification.
+- **Gradle Verification (`./gradlew testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileReleaseKotlin --console=plain --max-workers=2`)**:
+  - **Unit Tests**: **49 / 49 passed, 0 failures, 0 errors, 0 skipped**:
+    - `:app`: `14/14` (`Nav3BackStackTest`: 6, `ClipStudioScreenshotTest`: 8)
+    - `:feature:spark`: `13/13` (`SparkViewModelTest`)
+    - `:core:ml`: `9/9` (`MingAudioFrontendTest`: 4, `SparkScriptParserAndHarnessTest`: 5)
+    - `:core:media`: `6/6` (`StudioCompositionPlannerTest`)
+    - `:core:data`: `5/5` (`ClipStudioDaoTest`)
+    - `:feature:library`: `2/2` (`LibraryViewModelTest`)
+  - **Roborazzi & Compilation**: `:app:verifyRoborazziDebug` **PASS** (8 golden PNGs); `:app:compileReleaseKotlin` **PASS**.
+  - **APKs**:
+    - `app/build/outputs/apk/debug/app-debug.apk`: **214M** (`223,813,851` B; `libomni_runner.so` verified `Stored` 0%)
+    - `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`: **3.7M** (`3,879,286` B)
+- **Hardware Instrumentation Status (`adb devices -l`)**: `0` devices attached on remote VM (`connectedDebugAndroidTest` not executed here). Run on an attached device via:
+  ```bash
+  ./scripts/download-models.sh --only text-llm,audio-tts-ming,audio-tts-qwen3-0.6b --push-adb
+  adb shell mkdir -p /data/local/tmp/clipstudio/models/ditto-talkinghead-litert
+  adb push artifacts/models/ditto-talkinghead-litert/*.tflite /data/local/tmp/clipstudio/models/ditto-talkinghead-litert/
+  ./gradlew :app:connectedDebugAndroidTest --console=plain
+  ```
+
