@@ -37,18 +37,41 @@ class ModelDownloadWorker @AssistedInject constructor(
     val modelId = inputData.getString(KEY_MODEL_ID) ?: return@withContext Result.failure()
     val url = inputData.getString(KEY_DOWNLOAD_URL) ?: return@withContext Result.failure()
     val fileName = inputData.getString(KEY_FILE_NAME) ?: return@withContext Result.failure()
+    val subdir = inputData.getString(KEY_SUBDIR)?.takeIf { it.isNotBlank() }
     val expectedSize = inputData.getLong(KEY_EXPECTED_SIZE, 0L)
     val expectedSha256 = inputData.getString(KEY_EXPECTED_SHA256)?.takeIf { it.isNotBlank() }
 
-    val modelsDir = File(applicationContext.filesDir, "models").apply { mkdirs() }
-    val targetFile = File(modelsDir, fileName)
-    val partFile = File(modelsDir, "$fileName.part")
+    val modelsRoot = File(applicationContext.filesDir, "models").apply { mkdirs() }
+    val baseDir = if (subdir != null) File(modelsRoot, subdir).apply { mkdirs() } else modelsRoot
+    val targetFile = File(baseDir, fileName).also { it.parentFile?.mkdirs() }
+    val partFile = File(baseDir, "$fileName.part").also { it.parentFile?.mkdirs() }
+
+    // Fast-path: already verified on disk
+    if (targetFile.isFile && expectedSize > 0L && targetFile.length() == expectedSize) {
+      val actualSha = computeSha256(targetFile)
+      if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
+        modelRepository.updateModelDownload(
+          modelId = modelId,
+          status = LlmModelStatus.INSTALLED,
+          downloadedBytes = targetFile.length(),
+          localPath = targetFile.absolutePath,
+          verifiedSha256 = actualSha,
+        )
+        return@withContext Result.success(
+          workDataOf(
+            KEY_MODEL_ID to modelId,
+            KEY_LOCAL_PATH to targetFile.absolutePath,
+            KEY_VERIFIED_SHA256 to actualSha,
+          ),
+        )
+      }
+    }
 
     val existingBytes = if (partFile.exists()) partFile.length() else 0L
     val remainingBytes = (expectedSize - existingBytes).coerceAtLeast(0L)
 
     // Storage quota check with 256 MB safety headroom
-    val availableBytes = StatFs(modelsDir.absolutePath).availableBytes
+    val availableBytes = StatFs(modelsRoot.absolutePath).availableBytes
     val requiredWithHeadroom = remainingBytes + MIN_STORAGE_HEADROOM_BYTES
     if (availableBytes < requiredWithHeadroom) {
       val needMb = requiredWithHeadroom / (1024L * 1024L)
@@ -180,6 +203,7 @@ class ModelDownloadWorker @AssistedInject constructor(
     const val KEY_MODEL_ID = "model_id"
     const val KEY_DOWNLOAD_URL = "download_url"
     const val KEY_FILE_NAME = "file_name"
+    const val KEY_SUBDIR = "subdir"
     const val KEY_EXPECTED_SIZE = "expected_size"
     const val KEY_EXPECTED_SHA256 = "expected_sha256"
     const val KEY_DOWNLOADED_BYTES = "downloaded_bytes"

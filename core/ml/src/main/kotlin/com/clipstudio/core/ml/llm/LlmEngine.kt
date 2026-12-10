@@ -33,6 +33,9 @@ interface LlmEngine {
     clipTitle: String,
   ): Flow<LlmTokenEvent>
 
+  suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend = LlmBackend.GPU): Result<Unit> =
+    Result.failure(UnsupportedOperationException("autoLoadInstalledModel not implemented"))
+
   fun cancelGeneration()
 
   suspend fun unload()

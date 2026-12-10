@@ -55,14 +55,18 @@ import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.designsystem.theme.StudioWarning
+import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.ModelDownloadManager
+import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmModelSpec
 import com.clipstudio.core.model.LlmModelStatus
+import com.clipstudio.core.model.ModelBundleSpec
 import com.clipstudio.core.model.ModelDownloadState
+import com.clipstudio.core.model.ModelModality
 import com.clipstudio.core.model.StorageQuotaInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +84,7 @@ data class ModelManagerUiState(
   val engineState: LlmEngineState = LlmEngineState(),
   val storageQuota: StorageQuotaInfo = StorageQuotaInfo(0L, 0L),
   val downloadStages: Map<String, String> = emptyMap(),
+  val modalityBundles: List<Pair<ModelBundleSpec, BundleDiskStatus>> = emptyList(),
   val message: String? = null,
 )
 
@@ -89,25 +94,28 @@ class ModelManagerViewModel @Inject constructor(
   private val settingsRepository: SettingsRepository,
   private val downloadManager: ModelDownloadManager,
   private val llmEngine: LlmEngine,
+  private val harnessRegistry: ModelHarnessRegistry,
 ) : ViewModel() {
 
   private val messageFlow = MutableStateFlow<String?>(null)
   private val quotaFlow = MutableStateFlow(downloadManager.getStorageQuota())
   private val stageMapFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+  private val bundlesFlow = MutableStateFlow<List<Pair<ModelBundleSpec, BundleDiskStatus>>>(emptyList())
 
   val uiState: StateFlow<ModelManagerUiState> = combine(
     modelRepository.observeModels(),
     settingsRepository.settings,
     llmEngine.state,
     quotaFlow,
-    combine(stageMapFlow, messageFlow) { stages, msg -> stages to msg },
-  ) { models, settings, engineState, quota, (stages, message) ->
+    combine(stageMapFlow, messageFlow, bundlesFlow) { stages, msg, bundles -> Triple(stages, msg, bundles) },
+  ) { models, settings, engineState, quota, (stages, message, bundles) ->
     ModelManagerUiState(
       models = models,
       selectedBackend = settings.preferredBackend,
       engineState = engineState,
       storageQuota = quota,
       downloadStages = stages,
+      modalityBundles = bundles,
       message = message ?: engineState.lastError,
     )
   }.stateIn(
@@ -120,11 +128,39 @@ class ModelManagerViewModel @Inject constructor(
     viewModelScope.launch {
       modelRepository.ensureSeeded()
       refreshStorageQuota()
+      refreshBundleStatuses()
     }
   }
 
   private fun refreshStorageQuota() {
     quotaFlow.value = downloadManager.getStorageQuota()
+  }
+
+  fun refreshBundleStatuses() {
+    bundlesFlow.value = harnessRegistry.bundles()
+      .filter { it.modality != ModelModality.TEXT_LLM }
+      .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
+  }
+
+  fun downloadBundle(spec: ModelBundleSpec) {
+    viewModelScope.launch {
+      messageFlow.value = "Enqueuing ${spec.displayName} via LiteRT WorkManager downloader…"
+      downloadManager.enqueueBundleDownload(spec).collect { states ->
+        val completedCount = states.values.count { it is ModelDownloadState.Completed }
+        val error = states.values.filterIsInstance<ModelDownloadState.Error>().firstOrNull()
+        if (error != null) {
+          stageMapFlow.value = stageMapFlow.value - spec.id
+          messageFlow.value = error.message
+        } else if (states.isNotEmpty()) {
+          stageMapFlow.value = stageMapFlow.value + (spec.id to "$completedCount/${states.size} verified")
+          if (completedCount == states.size) {
+            messageFlow.value = "Verified ${spec.displayName} ($completedCount files)"
+          }
+        }
+        refreshBundleStatuses()
+        refreshStorageQuota()
+      }
+    }
   }
 
   fun selectBackend(backend: LlmBackend) {
@@ -428,6 +464,70 @@ fun ModelManagerScreen(
           onLoad = { viewModel.loadModel(model) },
           onDelete = { viewModel.deleteModel(model) },
         )
+      }
+
+      if (uiState.modalityBundles.isNotEmpty()) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Audio & Video LiteRT Harness", style = MaterialTheme.typography.titleMedium)
+            ExpressiveOutlinedPillButton(
+              text = "Verify Disk",
+              onClick = { viewModel.refreshBundleStatuses() },
+            )
+          }
+        }
+        items(uiState.modalityBundles, key = { (spec, _) -> spec.id }) { (spec, status) ->
+          val stageLabel = uiState.downloadStages[spec.id]
+          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(StudioSpacing.md),
+              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(text = spec.displayName, style = MaterialTheme.typography.titleSmall)
+                  Text(
+                    text = "${spec.modality.label} · ${spec.license} · ${spec.repoId}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                StatusPill(
+                  text = if (status.ready) {
+                    "Ready (${status.presentFiles}/${status.totalFiles})"
+                  } else {
+                    "${status.presentFiles}/${status.totalFiles} files"
+                  },
+                  accentColor = if (status.ready) StudioSuccess else StudioWarning,
+                )
+              }
+              if (!stageLabel.isNullOrBlank()) {
+                Text(
+                  text = stageLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              if (!status.ready && spec.files.any { it.url.startsWith("https://") }) {
+                ExpressiveOutlinedPillButton(
+                  text = "Download Bundle (${spec.defaultTotalBytes / (1024L * 1024L)} MB)",
+                  icon = Icons.Outlined.Download,
+                  onClick = { viewModel.downloadBundle(spec) },
+                )
+              }
+            }
+          }
+        }
       }
     }
   }

@@ -9,7 +9,7 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
+build/
 /captures
 .externalNativeBuild
 .cxx
@@ -17,3 +17,15 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+artifacts/
+models/
+*.litertlm
+*.tflite
+*.pth
+*.onnx
+*.safetensors
+*.bin
+*.part
+.venv*/
+__pycache__/
+

@@ -1,0 +1,73 @@
+package com.clipstudio.core.ml.harness
+
+import com.clipstudio.core.model.ActivePipelinePhase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Callback implemented by heavyweight LiteRT / LiteRT-LM engines so the 12 GB unified RAM
+ * orchestrator can enforce strict lifecycle separation between Enrollment (~1.2 GB peak)
+ * and Runtime (~4.5-5.5 GB peak) stages on Tensor G6 devices.
+ */
+interface MemoryManagedEngine {
+  val engineKey: String
+  suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase)
+}
+
+@Singleton
+class MemoryBudgetOrchestrator @Inject constructor() {
+  private val mutex = Mutex()
+  private val registeredEngines = ConcurrentHashMap<String, MemoryManagedEngine>()
+
+  private val _phase = MutableStateFlow(ActivePipelinePhase.IDLE)
+  val phase: StateFlow<ActivePipelinePhase> = _phase.asStateFlow()
+
+  fun register(engine: MemoryManagedEngine) {
+    registeredEngines[engine.engineKey] = engine
+  }
+
+  fun unregister(engineKey: String) {
+    registeredEngines.remove(engineKey)
+  }
+
+  /**
+   * Transitions the app into [nextPhase], automatically unloading conflicting engines so
+   * enrollment and runtime subgraphs (or heavy LLM + Ditto GPU passes) never co-reside
+   * simultaneously in unified RAM.
+   */
+  suspend fun enterPhase(nextPhase: ActivePipelinePhase): ActivePipelinePhase = mutex.withLock {
+    val conflictingKeys = when (nextPhase) {
+      ActivePipelinePhase.AVATAR_ENROLLMENT -> setOf(KEY_AVATAR_RUNTIME, KEY_LLM, KEY_AUDIO_TTS)
+      ActivePipelinePhase.VOICE_ENROLLMENT -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME, KEY_LLM)
+      ActivePipelinePhase.VIDEO_AVATAR_RENDER -> setOf(KEY_AVATAR_ENROLLMENT, KEY_VOICE_ENROLLMENT, KEY_LLM)
+      ActivePipelinePhase.AUDIO_TTS_SYNTH -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME)
+      ActivePipelinePhase.TEXT_GEN -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME)
+      ActivePipelinePhase.IDLE -> emptySet()
+    }
+    conflictingKeys.forEach { key ->
+      registeredEngines[key]?.releaseForMemoryBudget(nextPhase)
+    }
+    _phase.value = nextPhase
+    nextPhase
+  }
+
+  suspend fun finishPhase(expectedPhase: ActivePipelinePhase) = mutex.withLock {
+    if (_phase.value == expectedPhase) {
+      _phase.value = ActivePipelinePhase.IDLE
+    }
+  }
+
+  companion object {
+    const val KEY_LLM = "engine_llm"
+    const val KEY_AUDIO_TTS = "engine_audio_tts"
+    const val KEY_VOICE_ENROLLMENT = "engine_voice_enrollment"
+    const val KEY_AVATAR_ENROLLMENT = "engine_avatar_enrollment"
+    const val KEY_AVATAR_RUNTIME = "engine_avatar_runtime"
+  }
+}

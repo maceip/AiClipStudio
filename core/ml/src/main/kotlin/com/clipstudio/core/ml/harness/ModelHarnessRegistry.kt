@@ -1,0 +1,361 @@
+package com.clipstudio.core.ml.harness
+
+import android.content.Context
+import com.clipstudio.core.model.BundleDiskStatus
+import com.clipstudio.core.model.DittoSubgraphSlot
+import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.model.ModelArtifactFile
+import com.clipstudio.core.model.ModelBundleSpec
+import com.clipstudio.core.model.ModelLifecycleStage
+import com.clipstudio.core.model.ModelModality
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.io.RandomAccessFile
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Single source of truth for all curated Text LLM, Audio TTS, and Video Avatar bundles.
+ * Matches `tools/model-pipeline/models-manifest.json` 1:1 and resolves both app-private
+ * storage (`filesDir/models/<bundleId>`) and adb sideload paths (`/data/local/tmp/clipstudio/models/<bundleId>`).
+ */
+@Singleton
+class ModelHarnessRegistry @Inject constructor(
+  @ApplicationContext private val context: Context,
+) {
+  fun appModelsRoot(): File = File(context.filesDir, "models").apply { mkdirs() }
+
+  fun sideloadModelsRoot(): File = File(SIDELOAD_ROOT)
+
+  fun bundles(): List<ModelBundleSpec> = Companion.allBundles()
+
+  fun findBundle(bundleId: String): ModelBundleSpec? =
+    Companion.allBundles().firstOrNull { it.id == bundleId }
+
+  fun resolveBundleDirectory(bundleId: String): File {
+    val appDir = File(appModelsRoot(), bundleId)
+    val sideloadDir = File(sideloadModelsRoot(), bundleId)
+    val mappedAlias = SIDELOAD_ALIASES[bundleId]?.let { File(sideloadModelsRoot(), it) }
+    return when {
+      appDir.isDirectory && (appDir.listFiles()?.isNotEmpty() == true) -> appDir
+      sideloadDir.isDirectory && (sideloadDir.listFiles()?.isNotEmpty() == true) -> sideloadDir
+      mappedAlias != null && mappedAlias.isDirectory && (mappedAlias.listFiles()?.isNotEmpty() == true) -> mappedAlias
+      else -> appDir
+    }
+  }
+
+  /**
+   * Resolves a single-file `.litertlm` across `filesDir/models/`, `filesDir/models/<bundleId>/`,
+   * and `/data/local/tmp/clipstudio/models/text-llm/`.
+   */
+  fun resolveSingleFileModel(fileName: String): File? {
+    val candidates = listOf(
+      File(appModelsRoot(), fileName),
+      File(File(appModelsRoot(), "text-llm"), fileName),
+      File(File(sideloadModelsRoot(), "text-llm"), fileName),
+      File(sideloadModelsRoot(), fileName),
+    )
+    return candidates.firstOrNull { it.isFile && it.length() > 0L }
+  }
+
+  fun inspectBundleOnDisk(bundleId: String): BundleDiskStatus {
+    val spec = findBundle(bundleId)
+      ?: return BundleDiskStatus(bundleId, "", false, 0, 0, listOf("Unknown bundle: $bundleId"), 0L, 0L)
+    val root = resolveBundleDirectory(bundleId)
+
+    // For locally converted Ditto LiteRT runtime subgraphs, inspect the 6 .tflite slots directly
+    if (bundleId == BUNDLE_DITTO_LITERT) {
+      val missing = mutableListOf<String>()
+      var present = 0
+      var presentBytes = 0L
+      DittoSubgraphSlot.entries.forEach { slot ->
+        val candidates = listOf(
+          File(root, slot.fileName),
+          File(File(context.filesDir, "avatar_models"), slot.fileName),
+          File(File(sideloadModelsRoot(), "ditto-talkinghead-litert"), slot.fileName),
+        )
+        val found = candidates.firstOrNull { it.isFile && it.length() > 0L && hasValidTfliteHeader(it) }
+        if (found != null) {
+          present += 1
+          presentBytes += found.length()
+        } else {
+          missing += slot.fileName
+        }
+      }
+      return BundleDiskStatus(
+        bundleId = bundleId,
+        rootPath = root.absolutePath,
+        ready = missing.isEmpty(),
+        presentFiles = present,
+        totalFiles = DittoSubgraphSlot.entries.size,
+        missingFiles = missing,
+        presentBytes = presentBytes,
+        totalBytes = presentBytes,
+      )
+    }
+
+    // For locally exported Qwen3-TTS 1.7B LiteRT subgraphs
+    if (bundleId == BUNDLE_QWEN3_TTS_1_7B_LITERT) {
+      val missing = mutableListOf<String>()
+      var present = 0
+      var presentBytes = 0L
+      QWEN3_TTS_1_7B_LITERT_FILES.forEach { name ->
+        val found = listOf(
+          File(root, name),
+          File(File(sideloadModelsRoot(), "qwen3-tts-1.7b-litert"), name),
+        ).firstOrNull { it.isFile && it.length() > 0L }
+        if (found != null) {
+          present += 1
+          presentBytes += found.length()
+        } else {
+          missing += name
+        }
+      }
+      return BundleDiskStatus(
+        bundleId = bundleId,
+        rootPath = root.absolutePath,
+        ready = missing.isEmpty(),
+        presentFiles = present,
+        totalFiles = QWEN3_TTS_1_7B_LITERT_FILES.size,
+        missingFiles = missing,
+        presentBytes = presentBytes,
+        totalBytes = presentBytes,
+      )
+    }
+
+    val expectedFiles = spec.defaultFiles
+    val missing = mutableListOf<String>()
+    var present = 0
+    var presentBytes = 0L
+    val totalBytes = expectedFiles.sumOf { it.sizeBytes }
+
+    for (artifact in expectedFiles) {
+      val resolved = if (spec.modality == ModelModality.TEXT_LLM && expectedFiles.size == 1) {
+        resolveSingleFileModel(artifact.localRelPath) ?: File(root, artifact.localRelPath)
+      } else {
+        File(root, artifact.localRelPath)
+      }
+      if (resolved.isFile && resolved.length() == artifact.sizeBytes) {
+        present += 1
+        presentBytes += resolved.length()
+      } else {
+        missing += artifact.localRelPath
+      }
+    }
+
+    return BundleDiskStatus(
+      bundleId = bundleId,
+      rootPath = root.absolutePath,
+      ready = missing.isEmpty() && expectedFiles.isNotEmpty(),
+      presentFiles = present,
+      totalFiles = expectedFiles.size,
+      missingFiles = missing,
+      presentBytes = presentBytes,
+      totalBytes = totalBytes,
+    )
+  }
+
+  fun resolveDittoSubgraphFile(slot: DittoSubgraphSlot): File? {
+    val dirs = listOf(
+      resolveBundleDirectory(BUNDLE_DITTO_LITERT),
+      File(context.filesDir, "avatar_models"),
+      File(sideloadModelsRoot(), BUNDLE_DITTO_LITERT),
+    )
+    return dirs.asSequence()
+      .map { File(it, slot.fileName) }
+      .firstOrNull { it.isFile && it.length() > 0L }
+  }
+
+  companion object {
+    const val SIDELOAD_ROOT = "/data/local/tmp/clipstudio/models"
+    const val BUNDLE_QWEN3_0_6B = "qwen3-0.6b-litertlm"
+    const val BUNDLE_GEMMA_4_E2B = "gemma-4-e2b-it-litertlm"
+    const val BUNDLE_GEMMA_4_E2B_G6 = "gemma-4-e2b-it-tensor-g6-litertlm"
+    const val BUNDLE_MING_TTS = "audio-tts-ming"
+    const val BUNDLE_QWEN3_TTS_0_6B = "audio-tts-qwen3-0.6b"
+    const val BUNDLE_QWEN3_TTS_1_7B_SOURCE = "audio-tts-qwen3-1.7b"
+    const val BUNDLE_QWEN3_TTS_1_7B_LITERT = "qwen3-tts-1.7b-litert"
+    const val BUNDLE_DITTO_SOURCE = "video-avatar-ditto"
+    const val BUNDLE_DITTO_LITERT = "ditto-talkinghead-litert"
+
+    private val SIDELOAD_ALIASES = mapOf(
+      BUNDLE_QWEN3_0_6B to "text-llm",
+      BUNDLE_GEMMA_4_E2B to "text-llm",
+      BUNDLE_GEMMA_4_E2B_G6 to "text-llm",
+    )
+
+    val QWEN3_TTS_1_7B_LITERT_FILES = listOf(
+      "text_projection.tflite",
+      "talker_int4.tflite",
+      "mtp_drafter_int8.tflite",
+      "codec_decoder.tflite",
+      "speaker_encoder.tflite",
+      "tokenizer.json",
+    )
+
+    fun hasValidTfliteHeader(file: File): Boolean {
+      if (!file.isFile || file.length() < 8L) return false
+      return runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+          val header = ByteArray(8)
+          raf.readFully(header)
+          String(header, 4, 4, Charsets.US_ASCII) == "TFL3"
+        }
+      }.getOrDefault(false)
+    }
+
+    fun allBundles(): List<ModelBundleSpec> = listOf(
+      ModelBundleSpec(
+        id = BUNDLE_QWEN3_0_6B,
+        displayName = "Qwen3 0.6B (Fast Rewriter)",
+        modality = ModelModality.TEXT_LLM,
+        repoId = "litert-community/Qwen3-0.6B",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.GPU,
+        files = listOf(
+          ModelArtifactFile(
+            id = "qwen3-0.6b-litertlm",
+            localRelPath = "Qwen3-0.6B.litertlm",
+            url = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm",
+            sizeBytes = 613_722_264L,
+            sha256 = "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108",
+          ),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_GEMMA_4_E2B,
+        displayName = "Gemma 4 E2B IT (Studio Pro)",
+        modality = ModelModality.TEXT_LLM,
+        repoId = "litert-community/gemma-4-E2B-it-litert-lm",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.GPU,
+        files = listOf(
+          ModelArtifactFile(
+            id = "gemma-4-e2b-it-litertlm",
+            localRelPath = "gemma-4-E2B-it.litertlm",
+            url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+            sizeBytes = 2_588_147_712L,
+            sha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+          ),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_GEMMA_4_E2B_G6,
+        displayName = "Gemma 4 E2B IT (Tensor G6 AOT)",
+        modality = ModelModality.TEXT_LLM,
+        repoId = "litert-community/gemma-4-E2B-it-litert-lm",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.NPU,
+        files = listOf(
+          ModelArtifactFile(
+            id = "gemma-4-e2b-it-tensor-g6-litertlm",
+            localRelPath = "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+            url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+            sizeBytes = 3_453_960_202L,
+            sha256 = "d6cbe8d625f4965a8c32565f65ae774d19598d0d967a4c2101a7e04988daaf58",
+          ),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_MING_TTS,
+        displayName = "Ming-3.0-tts-0.5B (LiteRT 44.1 kHz)",
+        modality = ModelModality.AUDIO_TTS,
+        repoId = "litert-community/Ming-3.0-tts-0.5B",
+        license = "MIT",
+        preferredBackend = LlmBackend.GPU,
+        files = listOf(
+          ModelArtifactFile("ming-lm2", "lm2_wfp16.tflite", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/lm2_wfp16.tflite", 716_899_024L, "e023da757dff2945962eca2e23ff09573376a12220f9b33ba8042448d779d562"),
+          ModelArtifactFile("ming-agg", "agg_r4b_wfp16.tflite", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/agg_r4b_wfp16.tflite", 203_752_128L, "5188d360e0c393898b6221e52996c8b06526c45f162ed9a2201573fb4c78c1e0"),
+          ModelArtifactFile("ming-flow", "flow_r4b_s10_wfp16.tflite", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/flow_r4b_s10_wfp16.tflite", 204_500_864L, "9b6aed11d7086b54e78ac0282b8354d7843aec565fe3ada9a5ad7eb92bef0868"),
+          ModelArtifactFile("ming-dec", "dec_c16_wfp16.tflite", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/dec_c16_wfp16.tflite", 722_909_248L, "4d4a6ef61230451c710ca06fffcf90c2d2c7645bddcc7d69d42c2a1c9af9fa0a"),
+          ModelArtifactFile("ming-embed-tokens", "embed_tokens_f16.bin", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/embed_tokens_f16.bin", 272_269_312L, "85f2682f649a94501d9759f5a5053a850d3910a3f02ce28c23771b0a2f15a273"),
+          ModelArtifactFile("ming-stop-head", "stop_head.bin", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/stop_head.bin", 7_176L, "c31ad4d6bc42107d6d4e28af210d2b4edce8a9a072637c6d241170b9011d909a"),
+          ModelArtifactFile("ming-temb", "temb_epss10.bin", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/temb_epss10.bin", 40_960L, "cb3b832859e22bfa00203fe46a6b9008484c9f115b7096697c3564c1ca9328d2"),
+          ModelArtifactFile("ming-istft-window", "istft_window.bin", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/istft_window.bin", 14_112L, "1e1daeb1138f1ff220fc6f1e1e45c377a3ef7de4458105e32934c29ba2b8d5f9"),
+          ModelArtifactFile("ming-char-classes", "char_classes.bin", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/char_classes.bin", 13_540L, "b12ac7f70eea66c531bbd89779f8d7af710eadceece190b9ebd1dc7d593f11d3"),
+          ModelArtifactFile("ming-tokenizer-json", "tokenizer.json", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/tokenizer.json", 11_431_389L, "87d54ca3b44ea2f822ba39a0a45cb1b61644bd6606d9d3536dea75367bffb06d"),
+          ModelArtifactFile("ming-tokenizer-added", "tokenizer_added.txt", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/tokenizer_added.txt", 1_344L, "088313bd84664c79f4bd6e9d3fff5d6020961ff7aa8d409981b0e95b1eca3ff3"),
+          ModelArtifactFile("ming-tokenizer-merges", "tokenizer_merges.txt", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/tokenizer_merges.txt", 1_671_839L, "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+          ModelArtifactFile("ming-tokenizer-vocab", "tokenizer_vocab.txt", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/tokenizer_vocab.txt", 1_521_126L, "479c920073825cc49357a884b9b26adcfd96155beb2ea068666c6d991065859f"),
+          ModelArtifactFile("ming-contract", "contract.json", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/contract.json", 17_123L, "1fdd51b55f30a5432c5d8be60dee43558b77d60455701057dac4670f0812bc22"),
+          ModelArtifactFile("ming-manifest", "manifest.json", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/manifest.json", 9_242L, "46859d9aa118eedbb80f2254503d59e0c8574a1ae9f022e9b2650dea0f122101"),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_QWEN3_TTS_0_6B,
+        displayName = "Qwen3-TTS 0.6B Base (LiteRT-LM INT4 v2)",
+        modality = ModelModality.AUDIO_TTS,
+        repoId = "litert-community/Qwen3-TTS-12Hz-0.6B-Base",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.GPU,
+        files = listOf(
+          ModelArtifactFile(
+            id = "qwen3-tts-0.6b-int4-v2",
+            localRelPath = "qwen3_tts_int4_v2.litertlm",
+            url = "https://huggingface.co/litert-community/Qwen3-TTS-12Hz-0.6B-Base/resolve/main/qwen3_tts_int4_v2.litertlm",
+            sizeBytes = 2_237_911_040L,
+            sha256 = "516a09d05911b2a1681e810b24b120a894099f288ddf6db307a8be6be315e49f",
+          ),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_QWEN3_TTS_1_7B_SOURCE,
+        displayName = "Qwen3-TTS 1.7B Base (Voice Cloning Source)",
+        modality = ModelModality.AUDIO_TTS,
+        repoId = "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.CPU,
+        files = listOf(
+          ModelArtifactFile("qwen3-tts-1.7b-config", "config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/config.json", 4_494L, "b4f01752d15a488abde3e1ab44723ae4f4b9e68a4037257b098b3737893cc1f9"),
+          ModelArtifactFile("qwen3-tts-1.7b-gen-config", "generation_config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/generation_config.json", 245L, "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"),
+          ModelArtifactFile("qwen3-tts-1.7b-weights", "model.safetensors", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/model.safetensors", 3_857_413_744L, "38fc7fc51c5e776e840414b6fd443962e9411b9654888fd7913e4da643cb857c"),
+          ModelArtifactFile("qwen3-tts-1.7b-vocab", "vocab.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/vocab.json", 2_776_833L, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+          ModelArtifactFile("qwen3-tts-1.7b-merges", "merges.txt", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/merges.txt", 1_671_839L, "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"),
+          ModelArtifactFile("qwen3-tts-1.7b-tok-config", "tokenizer_config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/tokenizer_config.json", 7_344L, "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"),
+          ModelArtifactFile("qwen3-tts-1.7b-preproc", "preprocessor_config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/preprocessor_config.json", 127L, "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119"),
+          ModelArtifactFile("qwen3-tts-1.7b-speech-tok-cfg", "speech_tokenizer/config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/speech_tokenizer/config.json", 2_336L, "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"),
+          ModelArtifactFile("qwen3-tts-1.7b-speech-tok-cfg2", "speech_tokenizer/configuration.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/speech_tokenizer/configuration.json", 76L, "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"),
+          ModelArtifactFile("qwen3-tts-1.7b-speech-tok-preproc", "speech_tokenizer/preprocessor_config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/speech_tokenizer/preprocessor_config.json", 234L, "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"),
+          ModelArtifactFile("qwen3-tts-1.7b-speech-tok-weights", "speech_tokenizer/model.safetensors", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/speech_tokenizer/model.safetensors", 682_293_092L, "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_QWEN3_TTS_1_7B_LITERT,
+        displayName = "Qwen3-TTS 1.7B Base (Converted LiteRT)",
+        modality = ModelModality.AUDIO_TTS,
+        repoId = "local/tools/model-pipeline/export_qwen3_tts_litert.py",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.GPU,
+        files = emptyList(),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_DITTO_SOURCE,
+        displayName = "Ditto TalkingHead PyTorch Source (InsightFace Stripped)",
+        modality = ModelModality.VIDEO_AVATAR,
+        repoId = "digital-avatar/ditto-talkinghead",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.GPU,
+        files = listOf(
+          ModelArtifactFile("ditto-appearance", "ditto_pytorch/models/appearance_extractor.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/appearance_extractor.pth", 3_387_959L, "5279bb8654293dbdf327030b397f107237dd9212fb11dd75b83dfb635211ceb5", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-motion", "ditto_pytorch/models/motion_extractor.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/motion_extractor.pth", 112_545_506L, "251e6a94ad667a1d0c69526d292677165110ef7f0cf0f6d199f0e414e8aa0ca5", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-lmdm", "ditto_pytorch/models/lmdm_v0.4_hubert.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/lmdm_v0.4_hubert.pth", 191_247_715L, "40ef5aa80b76e9fc45a0f606cdd507bbeb09d3d078b016ac61fc47e369be8c94", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-warp", "ditto_pytorch/models/warp_network.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/warp_network.pth", 182_180_086L, "2f61a6f265fe344f14132364859a78bdbbc2068577170693da57fb96d636e282", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-decoder", "ditto_pytorch/models/decoder.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/decoder.pth", 221_813_590L, "4780afc7909a9f84e24c01d73b31a555ef651521a1fe3b2429bd04534d992aee", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-stitch", "ditto_pytorch/models/stitch_network.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/stitch_network.pth", 2_393_098L, "3652d5a3f95099141a56986aaddec92fadf0a73c87a20fac9a2c07c32b28b611", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-cfg-pytorch", "ditto_cfg/v0.4_hubert_cfg_pytorch.pkl", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_cfg/v0.4_hubert_cfg_pytorch.pkl", 31_002L, "8e4c9ecb8dbb5aa4d22cb3f9b2c6ceabc62499b04af5fe074826d5b1044c4146", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.CPU),
+          ModelArtifactFile("ditto-hubert-onnx", "ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/aux_models/hubert_streaming_fix_kv.onnx", 1_460_740_880L, "04cd6c7c388aaf99cdea8d4599cefede9930e60d6051abd5a33c791aeb931697", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.CPU),
+          ModelArtifactFile("ditto-face-landmarker", "ditto_pytorch/aux_models/face_landmarker.task", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/aux_models/face_landmarker.task", 3_758_596L, "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.CPU),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_DITTO_LITERT,
+        displayName = "Ditto TalkingHead 6-Subgraph LiteRT (2D-Sliced GPU)",
+        modality = ModelModality.VIDEO_AVATAR,
+        repoId = "local/tools/model-pipeline/export_ditto_litert.py",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.GPU,
+        files = emptyList(),
+      ),
+    )
+  }
+}

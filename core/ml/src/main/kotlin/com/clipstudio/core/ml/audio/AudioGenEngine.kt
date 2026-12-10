@@ -1,0 +1,33 @@
+package com.clipstudio.core.ml.audio
+
+import com.clipstudio.core.model.AudioGenEngineState
+import com.clipstudio.core.model.AudioSynthesisRequest
+import com.clipstudio.core.model.AudioSynthesisResult
+import com.clipstudio.core.model.LlmBackend
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+
+/**
+ * On-device Neural TTS Audio Generation harness bridging:
+ *  - `litert-community/Ming-3.0-tts-0.5B` (4 pre-converted LiteRT `.tflite` graphs @ 44.1 kHz)
+ *  - `litert-community/Qwen3-TTS-12Hz-0.6B-Base` (`.litertlm` via `libomni_runner.so` @ 24 kHz)
+ *  - `Qwen/Qwen3-TTS-12Hz-1.7B-Base` (exported 4-subgraph + `speaker_encoder.tflite` voice cloning)
+ */
+interface AudioGenEngine {
+  val state: StateFlow<AudioGenEngineState>
+
+  suspend fun loadBundle(
+    bundleId: String,
+    accelerator: LlmBackend = LlmBackend.GPU,
+  ): Result<Unit>
+
+  suspend fun enrollVoiceReference(
+    referenceWavPath: String,
+    referenceTranscript: String = "",
+    profileId: String = "default_voice",
+  ): Result<File>
+
+  suspend fun synthesizeBeat(request: AudioSynthesisRequest): Result<AudioSynthesisResult>
+
+  suspend fun unload()
+}

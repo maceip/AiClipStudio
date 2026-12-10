@@ -158,11 +158,88 @@ class SparkViewModelTest {
       cancelAndIgnoreRemainingEvents()
     }
   }
+
+  @Test
+  fun rapidMultiBeatRewriteTapsQueueAndCompleteWithoutCancellingEachOther() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 20L
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    assertEquals(4, beats.size)
+    val untouchedBeat3Narration = beats[3].narration
+
+    // Fire 3 rewrite buttons in rapid succession without waiting
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[2].id, RewriteTone.CALMER))
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertEquals("Punchier rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
+    assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
+    assertEquals("Calmer rewrite for ${beats[2].role.displayTitle}.", finalState.beats[2].narration)
+    assertEquals(untouchedBeat3Narration, finalState.beats[3].narration)
+  }
+
+  @Test
+  fun cancelSingleBeatRewriteRollsBackOnlyTargetBeatAndLeavesQueueIntact() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 50L
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    val originalBeat0Narration = beats[0].narration
+
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.MORE_FORMAL))
+
+    // Let beat 0 emit its first streaming chunk, then cancel ONLY beat 0
+    testScheduler.advanceTimeBy(60L)
+    testScheduler.runCurrent()
+    assertTrue(viewModel.uiState.value.beats[0].narration != originalBeat0Narration)
+    viewModel.onIntent(SparkIntent.CancelBeatRewrite(beats[0].id))
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertEquals(originalBeat0Narration, finalState.beats[0].narration)
+    assertEquals("More formal rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
+  }
+
+  @Test
+  fun rapidRetapOnSameBeatSupersedesPreviousToneWithoutDroppingQueuedState() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 20L
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.CALMER))
+
+    val queuedState = viewModel.uiState.value
+    assertTrue(beats[0].id in queuedState.queuedRewriteBeatIds)
+    assertEquals(RewriteTone.CALMER, queuedState.activeRewriteTones[beats[0].id])
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertTrue(finalState.activeRewriteTones.isEmpty())
+    assertEquals("Calmer rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
+    assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
+  }
 }
 
 private class FakeLlmEngine : LlmEngine {
   override val state: StateFlow<LlmEngineState> = MutableStateFlow(LlmEngineState())
   var cancelled = false
+  var tokenDelayMs: Long = 0L
 
   override suspend fun loadModel(
     modelId: String,
@@ -195,8 +272,19 @@ private class FakeLlmEngine : LlmEngine {
     tone: RewriteTone,
     clipTitle: String,
   ): Flow<LlmTokenEvent> = flow {
-    emit(LlmTokenEvent.Delta("Punchier hook "))
-    emit(LlmTokenEvent.Completed("Punchier hook rewrite on-device.", 18, LlmEngineMode.LITERT_ON_DEVICE))
+    if (tokenDelayMs > 0L) {
+      kotlinx.coroutines.delay(tokenDelayMs)
+    }
+    emit(LlmTokenEvent.Delta("${tone.label} "))
+    if (tokenDelayMs > 0L) {
+      kotlinx.coroutines.delay(tokenDelayMs)
+    }
+    val finalText = if (tone == RewriteTone.PUNCHIER && tokenDelayMs == 0L) {
+      "Punchier hook rewrite on-device."
+    } else {
+      "${tone.label} rewrite for ${beat.role.displayTitle}."
+    }
+    emit(LlmTokenEvent.Completed(finalText, 18, LlmEngineMode.LITERT_ON_DEVICE))
   }
 
   override fun cancelGeneration() {

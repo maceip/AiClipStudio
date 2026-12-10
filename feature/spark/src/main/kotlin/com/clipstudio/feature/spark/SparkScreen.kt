@@ -367,18 +367,23 @@ fun SparkScreenContent(
 
         itemsIndexed(uiState.beats, key = { _, b -> b.id }) { index, beat ->
           val isDragging = draggingIndex == index
+          val isRewriting = beat.id in uiState.rewritingBeatIds || uiState.rewritingBeatId == beat.id
+          val isQueued = beat.id in uiState.queuedRewriteBeatIds && !isRewriting
           EditableBeatCard(
             beat = beat,
             index = index,
             totalCount = uiState.beats.size,
-            isRewriting = uiState.rewritingBeatId == beat.id,
+            isRewriting = isRewriting,
+            isQueued = isQueued,
+            activeTone = uiState.activeRewriteTones[beat.id],
+            beatError = uiState.beatErrors[beat.id],
             isDragging = isDragging,
             dragTranslationY = if (isDragging) dragOffsetY else 0f,
             onHeadlineChange = { onIntent(SparkIntent.EditBeatHeadline(beat.id, it)) },
             onNarrationChange = { onIntent(SparkIntent.EditBeatNarration(beat.id, it)) },
             onVisualCueChange = { onIntent(SparkIntent.EditBeatVisualCue(beat.id, it)) },
             onRewrite = { tone -> onIntent(SparkIntent.RewriteBeat(beat.id, tone)) },
-            onCancelRewrite = { onIntent(SparkIntent.CancelGeneration) },
+            onCancelRewrite = { onIntent(SparkIntent.CancelBeatRewrite(beat.id)) },
             onMoveUp = {
               if (index > 0) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -457,6 +462,9 @@ private fun EditableBeatCard(
   index: Int,
   totalCount: Int,
   isRewriting: Boolean,
+  isQueued: Boolean,
+  activeTone: RewriteTone?,
+  beatError: String?,
   isDragging: Boolean,
   dragTranslationY: Float,
   onHeadlineChange: (String) -> Unit,
@@ -573,11 +581,29 @@ private fun EditableBeatCard(
           horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
         ) {
           StatusPill(
-            text = "Streaming ${activeToneLabel ?: "rewrite"}…",
+            text = "Streaming ${activeTone?.label ?: activeToneLabel ?: "rewrite"}…",
             accentColor = StudioInfo,
           )
         }
         ExpressiveWavyProgressBar(progress = null)
+      } else if (isQueued) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+        ) {
+          StatusPill(
+            text = "Queued (${activeTone?.label ?: activeToneLabel ?: "rewrite"})…",
+            accentColor = StudioInfo,
+          )
+        }
+      }
+
+      if (!beatError.isNullOrBlank()) {
+        Text(
+          text = beatError,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+        )
       }
 
       OutlinedTextField(
@@ -626,12 +652,13 @@ private fun EditableBeatCard(
       }
 
       LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-        if (isRewriting) {
+        if (isRewriting || isQueued) {
           item {
             AssistChip(
               onClick = onCancelRewrite,
               leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Stop Rewrite") },
+              label = { Text(if (isRewriting) "Stop Rewrite" else "Cancel Queued") },
+              modifier = Modifier.testTag("cancel_rewrite_beat_$index"),
             )
           }
         } else {

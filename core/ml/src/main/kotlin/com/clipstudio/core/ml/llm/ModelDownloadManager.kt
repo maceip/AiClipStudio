@@ -11,13 +11,19 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.clipstudio.core.data.repository.ModelRepository
+import com.clipstudio.core.ml.harness.ModelHarnessRegistry
+import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.LlmModelSpec
 import com.clipstudio.core.model.LlmModelStatus
+import com.clipstudio.core.model.ModelArtifactFile
+import com.clipstudio.core.model.ModelBundleSpec
 import com.clipstudio.core.model.ModelDownloadState
 import com.clipstudio.core.model.StorageQuotaInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -29,6 +35,7 @@ import javax.inject.Singleton
 class ModelDownloadManager @Inject constructor(
   @ApplicationContext private val context: Context,
   private val modelRepository: ModelRepository,
+  private val harnessRegistry: ModelHarnessRegistry,
 ) {
   private val modelsDir: File
     get() = File(context.filesDir, "models").apply { mkdirs() }
@@ -39,7 +46,7 @@ class ModelDownloadManager @Inject constructor(
   fun getStorageQuota(): StorageQuotaInfo {
     val dir = modelsDir
     val available = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
-    val used = dir.listFiles()?.sumOf { it.length() } ?: 0L
+    val used = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     return StorageQuotaInfo(
       availableBytes = available,
       modelsUsedBytes = used,
@@ -58,7 +65,7 @@ class ModelDownloadManager @Inject constructor(
 
     if (!quota.hasSpaceFor(remainingBytes)) {
       val needMb = (remainingBytes + quota.minHeadroomBytes) / (1024L * 1024L)
-      return kotlinx.coroutines.flow.flowOf(
+      return flowOf(
         ModelDownloadState.Error(
           modelId = spec.id,
           message = "Not enough storage: needs $needMb MB free, available ${quota.availableMb} MB",
@@ -93,6 +100,99 @@ class ModelDownloadManager @Inject constructor(
     )
 
     return observeDownload(spec.id)
+  }
+
+  /**
+   * Enqueues all default artifacts of a multi-file [ModelBundleSpec] (e.g. Ming-3.0-tts-0.5B,
+   * Qwen3-TTS-12Hz-1.7B-Base, Ditto PyTorch source) using the same WorkManager Range + SHA-256 worker.
+   */
+  fun enqueueBundleDownload(bundle: ModelBundleSpec): Flow<Map<String, ModelDownloadState>> {
+    val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
+    if (files.isEmpty()) {
+      return flowOf(
+        mapOf(
+          bundle.id to ModelDownloadState.Error(
+            modelId = bundle.id,
+            message = "Local export required via ${bundle.repoId} (or adb push to ${harnessRegistry.sideloadModelsRoot().absolutePath}/${bundle.id})",
+          ),
+        ),
+      )
+    }
+
+    val quota = getStorageQuota()
+    val bundleDir = File(modelsDir, bundle.id).apply { mkdirs() }
+    val remainingBytes = files.sumOf { artifact ->
+      val target = File(bundleDir, artifact.localRelPath)
+      if (target.isFile && target.length() == artifact.sizeBytes) {
+        0L
+      } else {
+        val part = File(bundleDir, "${artifact.localRelPath}.part")
+        val partBytes = if (part.isFile) part.length() else 0L
+        (artifact.sizeBytes - partBytes).coerceAtLeast(0L)
+      }
+    }
+
+    if (!quota.hasSpaceFor(remainingBytes)) {
+      val needMb = (remainingBytes + quota.minHeadroomBytes) / (1024L * 1024L)
+      return flowOf(
+        mapOf(
+          bundle.id to ModelDownloadState.Error(
+            modelId = bundle.id,
+            message = "Not enough storage for ${bundle.displayName}: needs $needMb MB free, available ${quota.availableMb} MB",
+          ),
+        ),
+      )
+    }
+
+    val constraints = Constraints.Builder()
+      .setRequiredNetworkType(NetworkType.CONNECTED)
+      .setRequiresStorageNotLow(true)
+      .build()
+
+    val flows = files.map { artifact ->
+      enqueueSingleBundleArtifact(bundle.id, artifact, constraints)
+    }
+    return combine(flows) { states ->
+      files.mapIndexed { idx, f -> f.id to states[idx] }.toMap()
+    }
+  }
+
+  private fun enqueueSingleBundleArtifact(
+    bundleId: String,
+    artifact: ModelArtifactFile,
+    constraints: Constraints,
+  ): Flow<ModelDownloadState> {
+    val uniqueId = "${bundleId}__${artifact.id}"
+    val input = workDataOf(
+      ModelDownloadWorker.KEY_MODEL_ID to uniqueId,
+      ModelDownloadWorker.KEY_DOWNLOAD_URL to artifact.url,
+      ModelDownloadWorker.KEY_FILE_NAME to artifact.localRelPath,
+      ModelDownloadWorker.KEY_SUBDIR to bundleId,
+      ModelDownloadWorker.KEY_EXPECTED_SIZE to artifact.sizeBytes,
+      ModelDownloadWorker.KEY_EXPECTED_SHA256 to artifact.sha256,
+    )
+    val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+      .setInputData(input)
+      .setConstraints(constraints)
+      .addTag(ModelDownloadWorker.TAG_MODEL_DOWNLOAD)
+      .addTag("bundle_$bundleId")
+      .build()
+
+    workManager.enqueueUniqueWork(
+      ModelDownloadWorker.uniqueWorkName(uniqueId),
+      ExistingWorkPolicy.KEEP,
+      request,
+    )
+    return observeDownload(uniqueId)
+  }
+
+  fun observeBundleStatus(bundleId: String): Flow<BundleDiskStatus> =
+    workManager.getWorkInfosByTagFlow("bundle_$bundleId").map {
+      harnessRegistry.inspectBundleOnDisk(bundleId)
+    }
+
+  fun cancelBundleDownload(bundleId: String) {
+    workManager.cancelAllWorkByTag("bundle_$bundleId")
   }
 
   fun observeDownload(modelId: String): Flow<ModelDownloadState> =
