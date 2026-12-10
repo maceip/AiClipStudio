@@ -474,7 +474,15 @@ fun EditorScreenContent(
                 onClick = { onOpenVoice(clipId) },
                 leadingIcon = { Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 label = {
-                  Text(if (clip?.voiceoverPath != null) "Voice (Recorded)" else "Voice / TTS")
+                  val voiced = clip?.voicedBeatCount ?: 0
+                  val total = clip?.beats?.size ?: 0
+                  Text(
+                    when {
+                      voiced > 0 -> "Voice ($voiced/$total)"
+                      clip?.voiceoverPath != null -> "Voice (Recorded)"
+                      else -> "Voice / TTS"
+                    },
+                  )
                 },
                 modifier = Modifier.testTag("editor_voice_chip"),
               )
@@ -483,7 +491,9 @@ fun EditorScreenContent(
               AssistChip(
                 onClick = { onOpenAvatar(clipId) },
                 leadingIcon = { Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Avatar Lip-Sync") },
+                label = {
+                  Text(if (uiState.avatarEnrolledOnDisk) "Avatar (Enrolled)" else "Avatar Lip-Sync")
+                },
                 modifier = Modifier.testTag("editor_avatar_chip"),
               )
             }
@@ -705,6 +715,54 @@ fun EditorScreenContent(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            val plan = uiState.compositionSummary
+            val beatCount = plan?.audioSegments?.size ?: uiState.totalBeatCount.coerceAtLeast(1)
+            val voicedTracks = plan?.voicedSegmentCount ?: uiState.voicedBeatCount
+            val videoTrackLabel = if (uiState.hasSourceVideo) {
+              "Source Video (${formatTimecode(uiState.trimRange.durationMs)})"
+            } else {
+              "Generated ${uiState.selectedResolution.width}×${uiState.selectedResolution.height} Studio Canvas"
+            }
+            val audioTrackLabel = if (voicedTracks > 0) {
+              "$voicedTracks/$beatCount beat WAVs + silence sync"
+            } else {
+              "$beatCount silence-synced beat tracks (AAC)"
+            }
+            val overlayLabel = buildString {
+              append(if (uiState.burnInLowerThird) "Chartreuse #C4F82A Lower-Third" else "Lower-Third Off")
+              if (uiState.avatarEnrolledOnDisk) append(" · Ditto Enrolled")
+            }
+            StudioHairlineCard(
+              containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("editor_export_composition_summary"),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(StudioSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text("Multi-Track MP4 Composition", style = MaterialTheme.typography.labelLarge)
+                Text(
+                  text = "V1: $videoTrackLabel",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = "A1: $audioTrackLabel",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = "FX: $overlayLabel",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
 
             Text("Aspect & Resolution", style = MaterialTheme.typography.labelLarge)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {

@@ -72,6 +72,12 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+
+  packaging {
+    jniLibs {
+      useLegacyPackaging = false
+    }
+  }
 }
 
 secrets {
@@ -137,4 +143,18 @@ dependencies {
   testImplementation(libs.roborazzi.junit.rule)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
+
+  androidTestImplementation(project(":core:model"))
+  androidTestImplementation(project(":core:data"))
+  androidTestImplementation(project(":core:ml"))
+  androidTestImplementation(project(":core:media"))
+  androidTestImplementation(project(":feature:spark"))
+  androidTestImplementation(platform(libs.androidx.compose.bom))
+  androidTestImplementation(libs.junit)
+  androidTestImplementation(libs.androidx.junit)
+  androidTestImplementation(libs.androidx.core)
+  androidTestImplementation(libs.androidx.runner)
+  androidTestImplementation(libs.androidx.espresso.core)
+  androidTestImplementation(libs.kotlinx.coroutines.test)
+  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

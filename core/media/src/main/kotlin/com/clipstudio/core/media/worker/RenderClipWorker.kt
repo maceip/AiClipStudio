@@ -20,8 +20,8 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.RenderQueueRepository
-import com.clipstudio.core.media.transformer.ClipExportRequest
 import com.clipstudio.core.media.transformer.ClipTransformerEngine
+import com.clipstudio.core.media.transformer.StudioCompositionExportRequest
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.RenderJob
@@ -32,12 +32,15 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -70,118 +73,102 @@ class RenderClipWorker @AssistedInject constructor(
     val resolutionName = inputData.getString(KEY_RESOLUTION) ?: ExportResolution.HD_1080_VERTICAL.name
     val resolution = runCatching { ExportResolution.valueOf(resolutionName) }
       .getOrDefault(ExportResolution.HD_1080_VERTICAL)
+    val frameRateName = inputData.getString(KEY_FRAME_RATE) ?: ExportFrameRate.FPS_30.name
+    val frameRate = runCatching { ExportFrameRate.valueOf(frameRateName) }
+      .getOrDefault(ExportFrameRate.FPS_30)
+    val burnInLowerThird = inputData.getBoolean(KEY_BURN_IN_LOWER_THIRD, true)
 
     val clip = clipRepository.getClip(clipId) ?: run {
       renderQueueRepository.updateJobState(jobId, RenderStatus.FAILED, 0, errorMessage = "Clip not found")
       return Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to "Clip not found"))
     }
 
-    promoteToForeground(clip.title, 0, "Starting Media3 Transformer")
-    emitProgress(jobId, clip.title, 2, "Preparing timeline & effects")
+    val beatAudioCount = clip.beats.size.coerceAtLeast(1)
+    val voicedBeatCount = clip.voicedBeatCount
+    val voiceHint = if (voicedBeatCount > 0) " ($voicedBeatCount voiced)" else ""
+    val initialStage =
+      "Compositing $beatAudioCount beat audio tracks + lower-third overlays$voiceHint · ${resolution.width}x${resolution.height}"
+
+    promoteToForeground(clip.title, 0, initialStage)
+    emitProgress(jobId, clip.title, 2, initialStage)
+
+    if (isStopped) {
+      renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0)
+      return Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to "Cancelled"))
+    }
 
     val exportDir = File(applicationContext.filesDir, "exports").apply { mkdirs() }
     val outputFile = File(exportDir, "clip_${clip.id}_${System.currentTimeMillis()}.mp4")
     val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var lastDbUpdateJob: Job? = null
 
     return try {
-      if (!clip.sourceVideoUri.isNullOrBlank()) {
-        var lastNotifiedPct = -1
-        transformerEngine.exportTrimmedClip(
-          request = ClipExportRequest(
-            sourceVideoUri = clip.sourceVideoUri!!,
-            trimRange = clip.trimRange,
-            resolution = resolution,
-            outputFile = outputFile,
-          ),
-          onProgress = { pct ->
-            if (!isStopped && pct != lastNotifiedPct) {
-              val shouldNotifyForeground = pct - lastNotifiedPct >= 4 || pct == 100
-              lastNotifiedPct = pct
-              val stage = "Transcoding H.264/AAC ($pct%)"
-              setProgressAsync(
-                workDataOf(
-                  KEY_JOB_ID to jobId,
-                  KEY_CLIP_ID to clipId,
-                  KEY_PROGRESS to pct,
-                  KEY_STAGE to stage,
-                ),
-              )
-              if (shouldNotifyForeground) {
+      var lastNotifiedPct = -1
+      transformerEngine.exportStudioComposition(
+        request = StudioCompositionExportRequest(
+          clip = clip,
+          resolution = resolution,
+          frameRate = frameRate,
+          outputFile = outputFile,
+          burnInLowerThird = burnInLowerThird,
+        ),
+        onProgress = { pct ->
+          if (!isStopped && pct != lastNotifiedPct) {
+            val shouldNotifyForeground = pct - lastNotifiedPct >= 4 || pct == 100
+            lastNotifiedPct = pct
+            val stage =
+              "Compositing $beatAudioCount beat audio tracks + lower-third overlays$voiceHint · ${resolution.width}x${resolution.height} ($pct%)"
+            setProgressAsync(
+              workDataOf(
+                KEY_JOB_ID to jobId,
+                KEY_CLIP_ID to clipId,
+                KEY_PROGRESS to pct,
+                KEY_STAGE to stage,
+              ),
+            )
+            if (shouldNotifyForeground) {
+              runCatching {
                 setForegroundAsync(createForegroundInfo(clip.title, pct, stage))
               }
-              progressScope.launch {
+            }
+            if (pct < 100) {
+              lastDbUpdateJob = progressScope.launch {
                 renderQueueRepository.updateJobState(jobId, RenderStatus.RUNNING, pct)
               }
             }
-          },
-        )
-        emitProgress(jobId, clip.title, 100, "Finalizing MP4 container")
-        renderQueueRepository.updateJobState(
-          jobId = jobId,
-          status = RenderStatus.COMPLETED,
-          progressPercent = 100,
-          outputPath = outputFile.absolutePath,
-        )
-        clipRepository.markClipRendered(clip.id)
-        Result.success(
-          workDataOf(
-            KEY_JOB_ID to jobId,
-            KEY_PROGRESS to 100,
-            KEY_STAGE to "Completed",
-            KEY_OUTPUT_PATH to outputFile.absolutePath,
-          ),
-        )
-      } else {
-        // Composite beat storyboard manifest & narration bundle when no raw MP4 video track is attached
-        val packageFile = File(exportDir, "clip_${clip.id}_${System.currentTimeMillis()}.studio.json")
-        val stages = listOf(
-          15 to "Validating 4-beat rundown",
-          35 to "Applying trim range (${clip.trimRange.startMs}ms–${clip.trimRange.endMs}ms)",
-          58 to "Compositing ${clip.attachedOverlayIds.size} broadcast overlays",
-          80 to "Packing narration & avatar metadata",
-          96 to "Writing studio export bundle",
-        )
-        for ((pct, stage) in stages) {
-          if (isStopped) {
-            renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, pct)
-            return Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to "Cancelled"))
           }
-          emitProgress(jobId, clip.title, pct, stage)
-          delay(280L)
-        }
-        val manifest = buildString {
-          appendLine("{")
-          appendLine("  \"clipId\": \"${clip.id}\",")
-          appendLine("  \"title\": \"${clip.title.replace("\"", "'")}\",")
-          appendLine("  \"resolution\": \"${resolution.width}x${resolution.height}\",")
-          appendLine("  \"trimStartMs\": ${clip.trimRange.startMs},")
-          appendLine("  \"trimEndMs\": ${clip.trimRange.endMs},")
-          appendLine("  \"beats\": ${clip.beats.size},")
-          appendLine("  \"overlays\": ${clip.attachedOverlayIds.size}")
-          appendLine("}")
-        }
-        packageFile.writeText(manifest)
-        emitProgress(jobId, clip.title, 100, "Completed")
-        renderQueueRepository.updateJobState(
-          jobId = jobId,
-          status = RenderStatus.COMPLETED,
-          progressPercent = 100,
-          outputPath = packageFile.absolutePath,
-        )
-        clipRepository.markClipRendered(clip.id)
-        Result.success(
-          workDataOf(
-            KEY_JOB_ID to jobId,
-            KEY_PROGRESS to 100,
-            KEY_STAGE to "Completed",
-            KEY_OUTPUT_PATH to packageFile.absolutePath,
-          ),
-        )
+        },
+      )
+
+      lastDbUpdateJob?.cancelAndJoin()
+      if (!outputFile.isFile || outputFile.length() <= 0L) {
+        error("Media3 Transformer produced empty MP4 output at ${outputFile.absolutePath}")
       }
+
+      emitProgress(jobId, clip.title, 100, "Finalizing H.264/AAC MP4 (${resolution.width}x${resolution.height})")
+      renderQueueRepository.updateJobState(
+        jobId = jobId,
+        status = RenderStatus.COMPLETED,
+        progressPercent = 100,
+        outputPath = outputFile.absolutePath,
+      )
+      clipRepository.markClipRendered(clip.id)
+      Result.success(
+        workDataOf(
+          KEY_JOB_ID to jobId,
+          KEY_PROGRESS to 100,
+          KEY_STAGE to "Completed",
+          KEY_OUTPUT_PATH to outputFile.absolutePath,
+        ),
+      )
     } catch (c: CancellationException) {
-      renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0, errorMessage = "Cancelled by user")
+      withContext(NonCancellable) {
+        lastDbUpdateJob?.cancel()
+        renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0, errorMessage = "Cancelled by user")
+      }
       throw c
     } catch (e: Exception) {
+      lastDbUpdateJob?.cancel()
       val status = if (isStopped) RenderStatus.CANCELLED else RenderStatus.FAILED
       renderQueueRepository.updateJobState(
         jobId = jobId,
@@ -250,6 +237,8 @@ class RenderClipWorker @AssistedInject constructor(
     const val KEY_CLIP_ID = "clip_id"
     const val KEY_CLIP_TITLE = "clip_title"
     const val KEY_RESOLUTION = "resolution"
+    const val KEY_FRAME_RATE = "frame_rate"
+    const val KEY_BURN_IN_LOWER_THIRD = "burn_in_lower_third"
     const val KEY_PROGRESS = "progress"
     const val KEY_STAGE = "stage"
     const val KEY_OUTPUT_PATH = "output_path"
@@ -264,11 +253,17 @@ class RenderScheduler @Inject constructor(
   @ApplicationContext private val context: Context,
   private val renderQueueRepository: RenderQueueRepository,
 ) {
+  fun isAvatarEnrolled(clipId: String): Boolean {
+    val dir = File(context.filesDir, "enrollments/avatar/$clipId")
+    return File(dir, "f_ref.bin").isFile && File(dir, "m_ref.bin").isFile
+  }
+
   suspend fun enqueueRender(
     clipId: String,
     clipTitle: String,
     resolution: ExportResolution,
     frameRate: ExportFrameRate,
+    burnInLowerThird: Boolean = true,
   ): RenderJob {
     val jobId = "render_${UUID.randomUUID().toString().take(8)}"
     val input = Data.Builder()
@@ -276,6 +271,8 @@ class RenderScheduler @Inject constructor(
       .putString(RenderClipWorker.KEY_CLIP_ID, clipId)
       .putString(RenderClipWorker.KEY_CLIP_TITLE, clipTitle)
       .putString(RenderClipWorker.KEY_RESOLUTION, resolution.name)
+      .putString(RenderClipWorker.KEY_FRAME_RATE, frameRate.name)
+      .putBoolean(RenderClipWorker.KEY_BURN_IN_LOWER_THIRD, burnInLowerThird)
       .build()
 
     val request = OneTimeWorkRequestBuilder<RenderClipWorker>()

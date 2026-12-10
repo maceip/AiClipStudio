@@ -29,4 +29,6 @@ dependencies {
   ksp(libs.androidx.hilt.compiler)
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.android)
+
+  testImplementation(libs.junit)
 }

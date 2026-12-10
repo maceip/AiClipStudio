@@ -64,18 +64,25 @@ import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.RenderJob
 import com.clipstudio.core.model.RenderStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 
 data class RenderQueueUiState(
   val jobs: List<RenderJob> = emptyList(),
   val workProgressByJobId: Map<String, WorkRenderProgress> = emptyMap(),
   val latestClip: ClipProject? = null,
+  val clipsById: Map<String, ClipProject> = emptyMap(),
+  val avatarEnrolledClipIds: Set<String> = emptySet(),
+  val burnInLowerThird: Boolean = true,
 )
 
 @HiltViewModel
@@ -90,11 +97,18 @@ class RenderQueueViewModel @Inject constructor(
     renderQueueRepository.observeJobs(),
     renderScheduler.observeWorkProgressByJobId(),
     clipRepository.observeClips(),
-  ) { jobs, workProgress, clips ->
+    settingsRepository.settings,
+  ) { jobs, workProgress, clips, settings ->
+    val enrolledIds = withContext(Dispatchers.IO) {
+      clips.filter { renderScheduler.isAvatarEnrolled(it.id) }.map { it.id }.toSet()
+    }
     RenderQueueUiState(
       jobs = jobs,
       workProgressByJobId = workProgress,
       latestClip = clips.firstOrNull(),
+      clipsById = clips.associateBy { it.id },
+      avatarEnrolledClipIds = enrolledIds,
+      burnInLowerThird = settings.burnInLowerThird,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -111,6 +125,7 @@ class RenderQueueViewModel @Inject constructor(
         clipTitle = clip.title,
         resolution = settings.defaultResolution,
         frameRate = settings.defaultFrameRate,
+        burnInLowerThird = settings.burnInLowerThird,
       )
     }
   }
@@ -123,11 +138,13 @@ class RenderQueueViewModel @Inject constructor(
 
   fun retryJob(job: RenderJob) {
     viewModelScope.launch {
+      val settings = settingsRepository.settings.first()
       renderScheduler.enqueueRender(
         clipId = job.clipId,
         clipTitle = job.clipTitle,
         resolution = job.resolution,
         frameRate = job.frameRate,
+        burnInLowerThird = settings.burnInLowerThird,
       )
     }
   }
@@ -216,6 +233,61 @@ fun RenderQueueScreen(
         }
       }
 
+      uiState.latestClip?.let { latest ->
+        item {
+          val hasVideo = !latest.sourceVideoUri.isNullOrBlank()
+          val beatTotal = latest.beats.size.coerceAtLeast(1)
+          val voiced = latest.voicedBeatCount
+          val hasAvatar = latest.id in uiState.avatarEnrolledClipIds
+          StudioHairlineCard(
+            onClick = { onOpenClip(latest.id) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("render_latest_composition_card"),
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(StudioSpacing.md),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Ready to Export: ${latest.title}",
+                  style = MaterialTheme.typography.titleSmall,
+                  modifier = Modifier.weight(1f),
+                )
+                StatusPill(
+                  text = if (hasVideo) "Video MP4" else "Studio Canvas MP4",
+                  accentColor = if (hasVideo) StudioSuccess else StudioInfo,
+                )
+              }
+              Text(
+                text = buildString {
+                  append("Audio: ")
+                  if (voiced > 0) {
+                    append("$voiced/$beatTotal beat WAVs + silence sync")
+                  } else if (!latest.voiceoverPath.isNullOrBlank()) {
+                    append("Clip WAV + silence sync")
+                  } else {
+                    append("$beatTotal silence-synced AAC tracks")
+                  }
+                  append(" · ")
+                  append(if (uiState.burnInLowerThird) "Lower-Third On" else "Lower-Third Off")
+                  if (hasAvatar) append(" · Ditto Avatar Enrolled")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+      }
+
       if (!notificationsGranted) {
         item {
           StudioHairlineCard(
@@ -286,6 +358,8 @@ fun RenderQueueScreen(
         items(uiState.jobs, key = { it.id }) { job ->
           RenderJobCard(
             job = job,
+            clip = uiState.clipsById[job.clipId],
+            hasAvatarEnrollment = job.clipId in uiState.avatarEnrolledClipIds,
             liveProgress = uiState.workProgressByJobId[job.id],
             onOpenClip = { onOpenClip(job.clipId) },
             onCancel = { viewModel.cancelJob(job) },
@@ -301,6 +375,8 @@ fun RenderQueueScreen(
 @Composable
 private fun RenderJobCard(
   job: RenderJob,
+  clip: ClipProject?,
+  hasAvatarEnrollment: Boolean,
   liveProgress: WorkRenderProgress?,
   onOpenClip: () -> Unit,
   onCancel: () -> Unit,
@@ -350,6 +426,22 @@ private fun RenderJobCard(
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            clip?.let { project ->
+              val videoKind = if (!project.sourceVideoUri.isNullOrBlank()) "Source Video" else "Studio Canvas"
+              val beatCount = project.beats.size.coerceAtLeast(1)
+              val voiced = project.voicedBeatCount
+              val audioKind = when {
+                voiced > 0 -> "$voiced/$beatCount beat WAVs"
+                !project.voiceoverPath.isNullOrBlank() -> "Clip WAV"
+                else -> "$beatCount silence-synced"
+              }
+              val avatarLabel = if (hasAvatarEnrollment) "Ditto Enrolled" else project.avatarStyle.label
+              Text(
+                text = "$videoKind · $audioKind · $avatarLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
         StatusPill(text = job.status.label, accentColor = statusColor)
@@ -374,8 +466,21 @@ private fun RenderJobCard(
       }
 
       job.outputPath?.let { path ->
+        val sizeSuffix = remember(path) {
+          val file = File(path)
+          if (file.isFile && file.length() > 0L) {
+            val kb = file.length() / 1024.0
+            if (kb >= 1024.0) {
+              " (${String.format(Locale.US, "%.1f", kb / 1024.0)} MB)"
+            } else {
+              " (${kb.toInt().coerceAtLeast(1)} KB)"
+            }
+          } else {
+            ""
+          }
+        }
         Text(
-          text = "Saved: ${path.substringAfterLast('/')}",
+          text = "Saved: ${path.substringAfterLast('/')}$sizeSuffix",
           style = MaterialTheme.typography.labelSmall,
           color = StudioSuccess,
         )
@@ -417,3 +522,4 @@ private fun RenderJobCard(
     }
   }
 }
+
