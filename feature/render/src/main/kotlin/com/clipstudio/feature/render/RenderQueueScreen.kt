@@ -1,5 +1,6 @@
 package com.clipstudio.feature.render
 
+import androidx.compose.runtime.rememberCoroutineScope
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -465,25 +466,66 @@ private fun RenderJobCard(
         }
       }
 
-      job.outputPath?.let { path ->
-        val sizeSuffix = remember(path) {
-          val file = File(path)
-          if (file.isFile && file.length() > 0L) {
-            val kb = file.length() / 1024.0
-            if (kb >= 1024.0) {
-              " (${String.format(Locale.US, "%.1f", kb / 1024.0)} MB)"
-            } else {
-              " (${kb.toInt().coerceAtLeast(1)} KB)"
+      if (job.status == RenderStatus.COMPLETED) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val file = remember(job.outputPath) { job.outputPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } }
+        var actionResult by remember(job.id) { mutableStateOf<String?>(null) }
+        var actionFailed by remember(job.id) { mutableStateOf(false) }
+        if (file == null) {
+          Text(
+            text = "The video file is no longer on this phone. Export it again.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("render_file_missing_${job.id}"),
+          )
+        } else {
+          Text(
+            text = "Video ready · ${String.format(Locale.US, "%.1f", file.length() / 1_048_576.0)} MB",
+            style = MaterialTheme.typography.labelMedium,
+            color = StudioSuccess,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+          ) {
+            fun attempt(block: () -> Unit) {
+              runCatching(block).onFailure {
+                actionFailed = true
+                actionResult = "No app on this phone could open the video."
+              }
             }
-          } else {
-            ""
+            ExpressiveOutlinedPillButton(
+              text = "Play",
+              onClick = { attempt { ExportActions.play(context, file) } },
+              modifier = Modifier.testTag("render_play_${job.id}"),
+            )
+            ExpressiveOutlinedPillButton(
+              text = "Share",
+              onClick = { attempt { ExportActions.share(context, file) } },
+              modifier = Modifier.testTag("render_share_${job.id}"),
+            )
+            ExpressiveOutlinedPillButton(
+              text = "Save",
+              onClick = {
+                scope.launch {
+                  val res = ExportActions.saveToGallery(context, file)
+                  actionFailed = res.isFailure
+                  actionResult = res.fold({ "Saved to your gallery: $it" }, { "Could not save: ${it.message}" })
+                }
+              },
+              modifier = Modifier.testTag("render_save_${job.id}"),
+            )
+          }
+          actionResult?.let {
+            Text(
+              text = it,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (actionFailed) MaterialTheme.colorScheme.error else StudioSuccess,
+              modifier = Modifier.testTag("render_action_result_${job.id}"),
+            )
           }
         }
-        Text(
-          text = "Saved: ${path.substringAfterLast('/')}$sizeSuffix",
-          style = MaterialTheme.typography.labelSmall,
-          color = StudioSuccess,
-        )
       }
       job.errorMessage?.let { err ->
         Text(
