@@ -155,6 +155,8 @@ dependencies {
   androidTestImplementation(project(":core:data"))
   androidTestImplementation(project(":core:ml"))
   androidTestImplementation(project(":core:media"))
+  androidTestImplementation(libs.androidx.room3.runtime)
+  androidTestImplementation(libs.androidx.work.runtime.ktx)
   androidTestImplementation(project(":feature:spark"))
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.junit)
