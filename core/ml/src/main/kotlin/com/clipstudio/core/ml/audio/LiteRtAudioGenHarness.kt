@@ -75,7 +75,9 @@ class LiteRtAudioGenHarness @Inject constructor(
 
   override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
     if (targetPhase == ActivePipelinePhase.AVATAR_ENROLLMENT) {
-      unload()
+      // Release only: the orchestrator is mid-transition and owns the phase state. Calling unload()
+      // here re-entered MemoryBudgetOrchestrator.finishPhase() and froze avatar enrollment.
+      releaseEngine()
     }
   }
 
@@ -497,12 +499,16 @@ class LiteRtAudioGenHarness @Inject constructor(
   }
 
   override suspend fun unload() {
+    releaseEngine()
+    memoryOrchestrator.finishPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
+  }
+
+  private suspend fun releaseEngine() {
     withContext(dispatcher) {
       mutex.withLock {
         releaseLocked()
       }
     }
-    memoryOrchestrator.finishPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
   }
 
   private fun releaseLocked() {

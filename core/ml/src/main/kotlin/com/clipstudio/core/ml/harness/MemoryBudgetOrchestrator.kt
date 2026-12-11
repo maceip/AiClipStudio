@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -41,7 +45,14 @@ class MemoryBudgetOrchestrator @Inject constructor() {
    * enrollment and runtime subgraphs (or heavy LLM + Ditto GPU passes) never co-reside
    * simultaneously in unified RAM.
    */
-  suspend fun enterPhase(nextPhase: ActivePipelinePhase): ActivePipelinePhase = mutex.withLock {
+  suspend fun enterPhase(nextPhase: ActivePipelinePhase): ActivePipelinePhase {
+    check(coroutineContext[TransitionMarker.Key] == null) {
+      "enterPhase($nextPhase) called from a releaseForMemoryBudget callback"
+    }
+    return enterPhaseLocked(nextPhase)
+  }
+
+  private suspend fun enterPhaseLocked(nextPhase: ActivePipelinePhase): ActivePipelinePhase = mutex.withLock {
     val conflictingKeys = when (nextPhase) {
       ActivePipelinePhase.AVATAR_ENROLLMENT -> setOf(KEY_AVATAR_RUNTIME, KEY_LLM, KEY_AUDIO_TTS)
       ActivePipelinePhase.VOICE_ENROLLMENT -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME, KEY_LLM)
@@ -50,17 +61,33 @@ class MemoryBudgetOrchestrator @Inject constructor() {
       ActivePipelinePhase.TEXT_GEN -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME)
       ActivePipelinePhase.IDLE -> emptySet()
     }
-    conflictingKeys.forEach { key ->
-      registeredEngines[key]?.releaseForMemoryBudget(nextPhase)
+    // Mark the coroutine as "inside a transition" so an engine whose release path calls back into
+    // finishPhase()/enterPhase() does not try to re-acquire this non-reentrant mutex and deadlock.
+    withContext(TransitionMarker) {
+      conflictingKeys.forEach { key ->
+        registeredEngines[key]?.releaseForMemoryBudget(nextPhase)
+      }
     }
     _phase.value = nextPhase
     nextPhase
   }
 
-  suspend fun finishPhase(expectedPhase: ActivePipelinePhase) = mutex.withLock {
-    if (_phase.value == expectedPhase) {
-      _phase.value = ActivePipelinePhase.IDLE
+  suspend fun finishPhase(expectedPhase: ActivePipelinePhase) {
+    if (coroutineContext[TransitionMarker.Key] != null) {
+      // Called from a release callback during enterPhase(): the lock is already held by this
+      // transition, which sets the next phase itself when the callbacks return.
+      if (_phase.value == expectedPhase) _phase.value = ActivePipelinePhase.IDLE
+      return
     }
+    mutex.withLock {
+      if (_phase.value == expectedPhase) {
+        _phase.value = ActivePipelinePhase.IDLE
+      }
+    }
+  }
+
+  private object TransitionMarker : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<TransitionMarker>
   }
 
   companion object {
