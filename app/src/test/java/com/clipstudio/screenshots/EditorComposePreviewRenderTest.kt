@@ -123,7 +123,7 @@ class EditorComposePreviewRenderTest {
       }
     }
     // Top-of-stack VoiceRecordScreenCleanPreview must occupy full screen; Spark must NOT appear in a top 50% pane
-    composeRule.onNodeWithText("Per-Beat Voice Booth").assertIsDisplayed()
+    composeRule.onNodeWithText("Clone your voice first").assertIsDisplayed()
     composeRule.onNodeWithText("Spark a 4-Beat Clip").assertDoesNotExist()
   }
 
