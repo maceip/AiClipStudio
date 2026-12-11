@@ -1,5 +1,10 @@
 package com.clipstudio.feature.library
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.width
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -238,11 +243,31 @@ fun LibraryScreenContent(
         }
       } else {
         items(uiState.filteredClips, key = { it.id }) { clip ->
+          var confirmDelete by remember(clip.id) { mutableStateOf(false) }
           ClipGridCard(
             clip = clip,
             onOpen = { onOpenClip(clip.id) },
-            onDelete = { onDeleteClip(clip.id) },
+            onDelete = { confirmDelete = true },
           )
+          if (confirmDelete) {
+            AlertDialog(
+              onDismissRequest = { confirmDelete = false },
+              title = { Text("Delete this clip?") },
+              text = { Text("\"${clip.title}\" and its spoken beats will be removed from this phone. This cannot be undone.") },
+              confirmButton = {
+                TextButton(
+                  onClick = {
+                    confirmDelete = false
+                    onDeleteClip(clip.id)
+                  },
+                  modifier = Modifier.testTag("library_delete_confirm"),
+                ) { Text("Delete") }
+              },
+              dismissButton = {
+                TextButton(onClick = { confirmDelete = false }, modifier = Modifier.testTag("library_delete_cancel")) { Text("Keep") }
+              },
+            )
+          }
         }
       }
     }
