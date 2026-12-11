@@ -17,6 +17,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,8 +50,6 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,7 +74,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -91,12 +95,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
 import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
@@ -926,14 +929,16 @@ fun AvatarPreviewScreenContent(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          StatusPill(
+          val readyCount = subgraphStatuses.count { it.presentOnDisk }
+          Text(
             text = when {
               ditto.isRuntimeLoaded -> "Ditto Live"
               uiState.enrolledProfile != null -> "Enrolled"
               readyCount == DittoSubgraphSlot.entries.size -> "6/6 Ready"
               else -> "$readyCount/6 Weights"
             },
-            accentColor = when {
+            style = MaterialTheme.typography.labelMedium,
+            color = when {
               ditto.isRuntimeLoaded || uiState.enrolledProfile != null -> StudioSuccess
               readyCount == DittoSubgraphSlot.entries.size -> StudioInfo
               else -> StudioWarning
@@ -1035,7 +1040,7 @@ fun AvatarPreviewScreenContent(
                 }
               }
 
-              // Top telemetry HUD
+              // Clean top telemetry text (zero rounded box/pill overlays)
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -1044,52 +1049,60 @@ fun AvatarPreviewScreenContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Surface(
-                  shape = RoundedCornerShape(8.dp),
-                  color = Color.Black.copy(alpha = 0.64f),
-                ) {
-                  val hudText = when {
-                    uiState.isCameraActive -> "FRONT SELFIE CAMERA"
-                    drivenBmp != null || ditto.lastFrameTimeMs > 0f ->
-                      "DITTO ${String.format(Locale.US, "%.1f", ditto.lastFrameTimeMs)} ms · ${uiState.activePhase.name}"
-                    uiState.enrolledProfile != null -> "CLONE ENROLLED · ${style.label.uppercase(Locale.US)}"
-                    else -> "DITTO 256×256 · ${readyCount}/6 READY"
-                  }
-                  Text(
-                    text = hudText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ChartreuseElectric,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  )
+                val hudText = when {
+                  uiState.isCameraActive -> "FRONT SELFIE CAMERA"
+                  drivenBmp != null || ditto.lastFrameTimeMs > 0f ->
+                    "DITTO ${String.format(Locale.US, "%.1f", ditto.lastFrameTimeMs)} ms · ${uiState.activePhase.name}"
+                  uiState.enrolledProfile != null -> "CLONE ENROLLED · ${style.label.uppercase(Locale.US)}"
+                  else -> "DITTO 256×256 · ${readyCount}/6 READY"
                 }
+                Text(
+                  text = hudText,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ChartreuseElectric,
+                )
                 if (uiState.isLoadingModel || ditto.isLoading) {
                   ExpressiveLoadingBadge(contained = true)
                 }
               }
+            }
 
-              // Live teleprompter caption strip
-              val currentSnippet = uiState.scriptWords
-                .drop((uiState.activeWordIndex - 3).coerceAtLeast(0))
-                .take(8)
-                .joinToString(" ")
-              if (currentSnippet.isNotBlank() && !uiState.isCameraActive) {
-                Box(
-                  modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(StudioSpacing.sm)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                  Text(
-                    text = currentSnippet,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
+            // Teleprompter strip moved BELOW preview frame so it never collides with lip-sync visual
+            if (uiState.scriptWords.isNotEmpty() && !uiState.isCameraActive) {
+              val windowStart = (uiState.activeWordIndex - 3).coerceAtLeast(0)
+              val visibleWords = uiState.scriptWords.drop(windowStart).take(10)
+              val activeRelative = uiState.activeWordIndex - windowStart
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                  .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = buildAnnotatedString {
+                    visibleWords.forEachIndexed { idx, word ->
+                      if (idx > 0) append(" ")
+                      if (idx == activeRelative) {
+                        withStyle(
+                          SpanStyle(
+                            color = ChartreuseElectric,
+                            fontWeight = FontWeight.Bold,
+                            textDecoration = TextDecoration.Underline,
+                          ),
+                        ) {
+                          append(word)
+                        }
+                      } else {
+                        append(word)
+                      }
+                    }
+                  },
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
               }
             }
 
@@ -1151,29 +1164,17 @@ fun AvatarPreviewScreenContent(
               // Beat WAV selector for PcmAudioResampler.wavToHubertWindows
               val beats = uiState.clip?.beats.orEmpty()
               if (beats.isNotEmpty()) {
+                val selectedBeat = beats.firstOrNull { it.id == uiState.selectedBeatId } ?: beats.first()
                 Text("Beat Audio Source (16 kHz HuBERT)", style = MaterialTheme.typography.labelMedium)
-                beats.chunked(2).forEach { beatPair ->
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                  ) {
-                    beatPair.forEach { beat ->
-                      val hasWav = !beat.voiceoverPath.isNullOrBlank() && File(beat.voiceoverPath!!).isFile
-                      FilterChip(
-                        selected = uiState.selectedBeatId == beat.id,
-                        onClick = { onSelectBeatForDitto(beat.id) },
-                        label = {
-                          Text(
-                            text = "B${beat.orderIndex + 1} ${beat.role.displayTitle} ${if (hasWav) "(WAV)" else ""}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                          )
-                        },
-                        modifier = Modifier.weight(1f),
-                      )
-                    }
-                  }
-                }
+                StudioUnderlineTabBar(
+                  options = beats,
+                  selectedOption = selectedBeat,
+                  labelProvider = { beat ->
+                    val hasWav = !beat.voiceoverPath.isNullOrBlank() && File(beat.voiceoverPath!!).isFile
+                    "B${beat.orderIndex + 1}${if (hasWav) " WAV" else ""}"
+                  },
+                  onSelect = { beat -> onSelectBeatForDitto(beat.id) },
+                )
               }
 
               Row(
@@ -1200,26 +1201,32 @@ fun AvatarPreviewScreenContent(
                 )
               }
 
-              @kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-              androidx.compose.foundation.layout.FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-              ) {
-                AvatarStyle.entries.forEach { option ->
-                  FilterChip(
-                    selected = style == option,
-                    onClick = { onSelectStyle(option) },
-                    label = { Text(option.label, maxLines = 1) },
-                  )
-                }
-              }
-
-              AssistChip(
-                onClick = onOpenCloneStudio,
-                leadingIcon = { Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Manage Saved Voice & Video Clones") },
+              StudioUnderlineTabBar(
+                options = AvatarStyle.entries,
+                selectedOption = style,
+                labelProvider = { it.label },
+                onSelect = onSelectStyle,
               )
+
+              Row(
+                modifier = Modifier
+                  .clickable(onClick = onOpenCloneStudio)
+                  .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.FaceRetouchingNatural,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = "Manage Saved Voice & Video Clones",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
 
               (uiState.dittoStatusMessage ?: ditto.lastError)?.let { msg ->
                 Text(
@@ -1237,7 +1244,7 @@ fun AvatarPreviewScreenContent(
         }
       }
 
-      // Ditto 6-Subgraph Breakdown Card
+      // Ditto 6-Subgraph Breakdown Card (zero hardware delegate toggle, zero status pills)
       item {
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
           Column(
@@ -1252,23 +1259,16 @@ fun AvatarPreviewScreenContent(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text("Ditto 6-Subgraph Pipeline", style = MaterialTheme.typography.titleSmall)
-              StatusPill(
+              Text(
                 text = "Phase: ${uiState.activePhase.name}",
-                accentColor = StudioInfo,
+                style = MaterialTheme.typography.labelMedium,
+                color = StudioInfo,
               )
             }
-            Text("Hardware Delegate", style = MaterialTheme.typography.labelMedium)
-            ExpressiveButtonGroupSelector(
-              options = AvatarAccelerator.entries,
-              selectedOption = uiState.selectedAccelerator,
-              labelProvider = { it.label },
-              onSelect = onSelectAccelerator,
-              testTagPrefix = "avatar_accel",
-            )
             subgraphStatuses.chunked(2).forEach { pair ->
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
               ) {
                 pair.forEach { status ->
                   val shortName = status.slot.fileName.removeSuffix(".tflite")
@@ -1290,9 +1290,10 @@ fun AvatarPreviewScreenContent(
                     status.presentOnDisk -> StudioInfo
                     else -> StudioWarning
                   }
-                  StatusPill(
-                    text = "$labelName · ${status.activeAccelerator.label} · $stateText",
-                    accentColor = accent,
+                  Text(
+                    text = "$labelName · $stateText",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
                     modifier = Modifier
                       .weight(1f)
                       .testTag("ditto_subgraph_pill_$shortName"),

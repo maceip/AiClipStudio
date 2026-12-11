@@ -10,19 +10,20 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -32,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,8 +49,8 @@ import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
 import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
@@ -112,12 +114,14 @@ class SettingsViewModel @Inject constructor(
 @Composable
 fun SettingsScreen(
   onOpenModelManager: () -> Unit,
+  onBack: (() -> Unit)? = null,
   viewModel: SettingsViewModel = hiltViewModel(),
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   var autoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
+  var selectedSpeechEngine by rememberSaveable { mutableStateOf("Ming 3.0") }
 
   val unknownSourcesLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartActivityForResult(),
@@ -156,13 +160,23 @@ fun SettingsScreen(
         .windowInsetsPadding(WindowInsets.statusBars),
     ) {
       item {
-        Column {
-          Text("Studio Settings", style = MaterialTheme.typography.headlineMedium)
-          Text(
-            text = "Material 3 Expressive, Chartreuse tonal palette, on-device AI, and Media3 exports",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+              Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+            }
+          }
+          Column {
+            Text("Studio Settings", style = MaterialTheme.typography.headlineMedium)
+            Text(
+              text = "On-device AI models, speech engine, theme & Media3 exports",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
         }
       }
 
@@ -219,11 +233,15 @@ fun SettingsScreen(
                   )
                 }
               }
-              StatusPill(text = statusLabel, accentColor = statusAccent)
+              Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = statusAccent,
+              )
             }
 
             Text(
-              text = "Downloads verified AiClipStudio-debug.apk directly over HTTPS — no Google Drive or Play Store required.",
+              text = "Downloads verified AiClipStudio-debug.apk directly over HTTPS.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -367,7 +385,7 @@ fun SettingsScreen(
         }
       }
 
-      // Model Manager link card
+      // AI Models switcher link card
       item {
         StudioHairlineCard(
           onClick = onOpenModelManager,
@@ -388,17 +406,57 @@ fun SettingsScreen(
               tint = MaterialTheme.colorScheme.primary,
             )
             Column(modifier = Modifier.weight(1f)) {
-              Text("On-Device Model Manager", style = MaterialTheme.typography.titleMedium)
+              Text("AI Models", style = MaterialTheme.typography.titleMedium)
               Text(
-                text = "Resumable .litertlm downloads & SHA-256 · Backend: ${settings.preferredBackend.label}",
+                text = "Switch downloaded on-device Script, Voice & Avatar models",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
             Icon(
               Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-              contentDescription = "Open Model Manager",
+              contentDescription = "Open AI Models",
               tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
+      // Speech Engine selection (moved from Voice Clone screen per Voice_Profile.png)
+      item {
+        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              Icon(
+                Icons.Outlined.GraphicEq,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+              Text("Speech Engine", style = MaterialTheme.typography.titleMedium)
+            }
+            StudioUnderlineTabBar(
+              options = listOf("System TTS", "Ming 3.0", "Qwen3 TTS"),
+              selectedOption = selectedSpeechEngine,
+              labelProvider = { it },
+              onSelect = { selectedSpeechEngine = it },
+              testTagPrefix = "settings_speech_engine",
+            )
+            Text(
+              text = when (selectedSpeechEngine) {
+                "System TTS" -> "Built-in Android TTS fallback when neural TTS is idle"
+                "Qwen3 TTS" -> "24 kHz zero-shot neural voice cloning via speaker embedding"
+                else -> "44.1 kHz studio speech synthesis optimized for on-device inference"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         }
@@ -448,15 +506,12 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
           ) {
             Text("Default Media3 Export Preset", style = MaterialTheme.typography.titleMedium)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-              items(ExportResolution.entries) { res ->
-                FilterChip(
-                  selected = settings.defaultResolution == res,
-                  onClick = { viewModel.setDefaultResolution(res) },
-                  label = { Text(res.label) },
-                )
-              }
-            }
+            StudioUnderlineTabBar(
+              options = ExportResolution.entries,
+              selectedOption = settings.defaultResolution,
+              labelProvider = { it.label },
+              onSelect = viewModel::setDefaultResolution,
+            )
 
             ExpressiveButtonGroupSelector(
               options = ExportFrameRate.entries,

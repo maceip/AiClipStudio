@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -61,7 +62,6 @@ import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioInfo
@@ -267,6 +267,7 @@ class RenderQueueViewModel @Inject constructor(
 @Composable
 fun RenderQueueScreen(
   onOpenClip: (String) -> Unit,
+  onOpenSettings: () -> Unit = {},
   viewModel: RenderQueueViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -314,7 +315,7 @@ fun RenderQueueScreen(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 96.dp,
+        bottom = 112.dp,
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       modifier = Modifier
@@ -328,28 +329,40 @@ fun RenderQueueScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Render Queue", style = MaterialTheme.typography.headlineMedium)
-            Text(
-              text = "Media3 Transformer · WorkManager mediaProcessing foreground service",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          if (uiState.latestClip != null) {
-            ExpressivePrimaryButton(
-              text = "Render Latest",
-              icon = Icons.Outlined.MovieCreation,
-              onClick = {
-                if (notificationsGranted) {
-                  viewModel.enqueueLatestClip()
-                } else {
-                  pendingEnqueueAfterPermission = true
-                  notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-              },
-              modifier = Modifier.testTag("render_latest_button"),
-            )
+          Text(
+            text = "Render Queue",
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.weight(1f),
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            if (uiState.latestClip != null) {
+              ExpressivePrimaryButton(
+                text = "Render Latest",
+                icon = Icons.Outlined.MovieCreation,
+                onClick = {
+                  if (notificationsGranted) {
+                    viewModel.enqueueLatestClip()
+                  } else {
+                    pendingEnqueueAfterPermission = true
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  }
+                },
+                modifier = Modifier.testTag("render_latest_button"),
+              )
+            }
+            IconButton(
+              onClick = onOpenSettings,
+              modifier = Modifier.size(48.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Settings,
+                contentDescription = "Settings",
+                tint = MaterialTheme.colorScheme.onSurface,
+              )
+            }
           }
         }
       }
@@ -417,9 +430,10 @@ fun RenderQueueScreen(
                   style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.weight(1f),
                 )
-                StatusPill(
+                Text(
                   text = if (hasVideo) "Video MP4" else "Studio Canvas MP4",
-                  accentColor = if (hasVideo) StudioSuccess else StudioInfo,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (hasVideo) StudioSuccess else StudioInfo,
                 )
               }
               Text(
@@ -622,7 +636,11 @@ private fun RenderJobCard(
             }
           }
         }
-        StatusPill(text = job.status.label, accentColor = statusColor)
+        Text(
+          text = job.status.label,
+          style = MaterialTheme.typography.labelLarge,
+          color = statusColor,
+        )
       }
 
       if (job.status == RenderStatus.RUNNING || job.status == RenderStatus.QUEUED) {

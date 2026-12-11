@@ -17,15 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -51,12 +49,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
-import com.clipstudio.core.designsystem.components.BeatRoleChip
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.clipArtworkBrush
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -238,9 +235,11 @@ fun SparkLivePreviewContent(
               )
             }
           }
-          StatusPill(
+          Text(
             text = if (uiState.isGeneratingBeats) "LIVE STREAM" else uiState.deskTag,
-            accentColor = if (uiState.isGeneratingBeats) StudioInfo else StudioSuccess,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (uiState.isGeneratingBeats) StudioInfo else StudioSuccess,
           )
         }
       }
@@ -375,7 +374,12 @@ fun SparkLivePreviewContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
                   ) {
-                    BeatRoleChip(role = activeBeat.role)
+                    Text(
+                      text = activeBeat.role.displayTitle,
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      color = ChartreuseElectric,
+                    )
                     Text(
                       text = activeBeat.headline,
                       style = MaterialTheme.typography.titleSmall,
@@ -411,19 +415,16 @@ fun SparkLivePreviewContent(
         }
       }
 
-      // Beat scrubber chips synced to dragged beat order
+      // Beat scrubber tabs synced to dragged beat order
       if (uiState.beats.isNotEmpty()) {
         item {
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-            itemsIndexed(uiState.beats, key = { _, b -> b.id }) { idx, beat ->
-              FilterChip(
-                selected = idx == safeIndex,
-                onClick = { selectedBeatIndex = idx },
-                label = { Text("${idx + 1}. ${beat.role.name}") },
-                modifier = Modifier.testTag("spark_preview_beat_chip_$idx"),
-              )
-            }
-          }
+          StudioUnderlineTabBar(
+            options = uiState.beats.indices.toList(),
+            selectedOption = safeIndex,
+            labelProvider = { idx -> "${idx + 1}. ${uiState.beats[idx].role.name}" },
+            onSelect = { selectedBeatIndex = it },
+            testTagPrefix = "spark_preview_beat_chip",
+          )
         }
 
         // Storyboard rundown summary strip

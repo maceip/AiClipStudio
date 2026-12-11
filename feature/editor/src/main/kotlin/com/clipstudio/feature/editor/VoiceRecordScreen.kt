@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -30,7 +32,8 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,8 +50,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -57,12 +63,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.BeatRoleChip
 import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.components.WaveformVisualizer
 import com.clipstudio.core.designsystem.components.formatTimecode
@@ -604,11 +608,20 @@ fun VoiceRecordScreenContent(
             )
           }
           when {
-            rec.isRecording && rec.isPaused -> StatusPill(text = "PAUSED", accentColor = StudioWarning)
-            rec.isRecording -> StatusPill(text = "LIVE REC", accentColor = StudioDanger)
-            (uiState.clip?.voicedBeatCount ?: 0) > 0 -> StatusPill(
-              text = "${uiState.clip?.voicedBeatCount} Takes",
-              accentColor = StudioSuccess,
+            rec.isRecording && rec.isPaused -> Text(
+              text = "PAUSED",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioWarning,
+            )
+            rec.isRecording -> Text(
+              text = "LIVE REC",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioDanger,
+            )
+            (uiState.clip?.voicedBeatCount ?: 0) > 0 -> Text(
+              text = "${uiState.clip?.voicedBeatCount} takes",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioSuccess,
             )
           }
         }
@@ -645,10 +658,13 @@ fun VoiceRecordScreenContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            AssistChip(
-              onClick = onOpenCloneStudio,
-              leadingIcon = { Icon(Icons.Outlined.PersonPin, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Clone Studio") },
+            Text(
+              text = "Clone Studio",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier
+                .clickable(onClick = onOpenCloneStudio)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             )
           }
         }
@@ -724,25 +740,39 @@ fun VoiceRecordScreenContent(
             }
 
             Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              ExpressivePrimaryButton(
-                text = if (rec.isRecording) "Stop & Save" else "Record Beat",
-                icon = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
+              Button(
                 onClick = onToggleRecord,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.primary,
+                  contentColor = if (rec.isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(0.dp),
                 modifier = Modifier
-                  .weight(1f)
+                  .size(72.dp)
+                  .semantics {
+                    contentDescription = if (rec.isRecording) "Stop & Save" else "Record Beat"
+                  }
                   .testTag("voice_record_toggle_button"),
-              )
+              ) {
+                Icon(
+                  imageVector = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
+                  contentDescription = null,
+                  modifier = Modifier.size(30.dp),
+                )
+              }
               if (rec.isRecording) {
                 ExpressiveOutlinedPillButton(
                   text = if (rec.isPaused) "Resume" else "Pause",
                   icon = if (rec.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                   onClick = onTogglePauseResume,
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("voice_pause_resume_button"),
+                  modifier = Modifier.testTag("voice_pause_resume_button"),
                 )
               } else {
                 val activeTakePath = selectedBeat?.voiceoverPath ?: uiState.clip?.voiceoverPath
@@ -752,7 +782,6 @@ fun VoiceRecordScreenContent(
                   icon = if (isPlayingThis) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                   enabled = !activeTakePath.isNullOrBlank(),
                   onClick = { onToggleBeatPlayback(activeTakePath) },
-                  modifier = Modifier.weight(1f),
                 )
               }
             }
@@ -798,14 +827,15 @@ fun VoiceRecordScreenContent(
               if (engineState.isLoading || engineState.isSynthesizing || uiState.isSynthesizingTts || uiState.isEnrollingVoice) {
                 ExpressiveLoadingBadge(contained = false)
               } else {
-                val (pillText, pillColor) = when {
+                val (statusText, statusColor) = when {
                   engineState.lastError != null -> "Error" to StudioDanger
                   engineState.isReady -> "${engineState.backend.name} · ${String.format(Locale.US, "%.1f", engineState.sampleRateHz / 1000f)} kHz" to StudioSuccess
                   else -> "Idle" to MaterialTheme.colorScheme.onSurfaceVariant
                 }
-                StatusPill(
-                  text = pillText,
-                  accentColor = pillColor,
+                Text(
+                  text = statusText,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = statusColor,
                   modifier = Modifier.testTag("voice_audio_engine_status"),
                 )
               }
@@ -822,19 +852,21 @@ fun VoiceRecordScreenContent(
 
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               if (engineState.isReady && engineState.activeBundleId != null) {
-                StatusPill(
+                Text(
                   text = "Loaded: ${engineState.activeBundleId}",
-                  accentColor = StudioSuccess,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioSuccess,
                 )
               }
               if (clone.hasVoiceClone) {
-                StatusPill(
+                Text(
                   text = "Voice Clone Ready",
-                  accentColor = StudioInfo,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioInfo,
                 )
               }
             }
@@ -937,7 +969,11 @@ fun VoiceRecordScreenContent(
                 horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
                 modifier = Modifier.weight(1f),
               ) {
-                BeatRoleChip(role = beat.role)
+                Text(
+                  text = beat.role.displayTitle,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                )
                 Text(
                   text = beat.headline,
                   style = MaterialTheme.typography.titleSmall,
@@ -947,9 +983,21 @@ fun VoiceRecordScreenContent(
                 )
               }
               when {
-                isRecordingThisBeat -> StatusPill(text = if (rec.isPaused) "Paused" else "Recording", accentColor = StudioDanger)
-                !beat.voiceoverPath.isNullOrBlank() -> StatusPill(text = "Saved WAV", accentColor = StudioSuccess)
-                else -> StatusPill(text = "No Take", accentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+                isRecordingThisBeat -> Text(
+                  text = if (rec.isPaused) "Paused" else "Recording",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = StudioDanger,
+                )
+                !beat.voiceoverPath.isNullOrBlank() -> Text(
+                  text = "Saved WAV",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = StudioSuccess,
+                )
+                else -> Text(
+                  text = "No Take",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
             }
 
@@ -957,27 +1005,50 @@ fun VoiceRecordScreenContent(
 
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.md),
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               if (!beat.voiceoverPath.isNullOrBlank()) {
-                AssistChip(
-                  onClick = { onToggleBeatPlayback(beat.voiceoverPath) },
-                  leadingIcon = {
-                    Icon(
-                      if (isPlayingThisBeat) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                  },
-                  label = { Text(if (isPlayingThisBeat) "Stop" else "Play Beat") },
+                Row(
+                  modifier = Modifier
+                    .clickable { onToggleBeatPlayback(beat.voiceoverPath) }
+                    .padding(vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    if (isPlayingThisBeat) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = if (isPlayingThisBeat) "Stop" else "Play Beat",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+              Row(
+                modifier = Modifier
+                  .clickable { onRetakeBeat(beat) }
+                  .padding(vertical = 6.dp)
+                  .testTag("voice_retake_beat_${beat.orderIndex}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  Icons.Outlined.Refresh,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = if (beat.voiceoverPath != null) "Retake" else "Record Beat",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurface,
                 )
               }
-              AssistChip(
-                onClick = { onRetakeBeat(beat) },
-                leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(if (beat.voiceoverPath != null) "Retake" else "Record Beat") },
-                modifier = Modifier.testTag("voice_retake_beat_${beat.orderIndex}"),
-              )
             }
           }
         }

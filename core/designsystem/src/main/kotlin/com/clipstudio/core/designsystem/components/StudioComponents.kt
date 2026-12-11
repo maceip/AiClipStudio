@@ -4,6 +4,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -84,8 +87,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1689,4 +1694,135 @@ fun formatTimecode(ms: Long): String {
   val seconds = totalSeconds % 60L
   val tenths = (clamped % 1000L) / 100L
   return String.format(Locale.US, "%02d:%02d.%d", minutes, seconds, tenths)
+}
+
+@Composable
+fun <T> StudioUnderlineTabBar(
+  options: List<T>,
+  selectedOption: T,
+  labelProvider: (T) -> String,
+  onSelect: (T) -> Unit,
+  modifier: Modifier = Modifier,
+  testTagPrefix: String? = null,
+  largeStyle: Boolean = false,
+) {
+  Column(modifier = modifier.fillMaxWidth()) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .selectableGroup(),
+      horizontalArrangement = Arrangement.spacedBy(22.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      options.forEachIndexed { idx, option ->
+        val selected = option == selectedOption
+        val activeColor = MaterialTheme.colorScheme.primary
+        val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
+        Column(
+          modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .clickable { onSelect(option) }
+            .semantics {
+              this.selected = selected
+              this.role = Role.Tab
+            }
+            .let { base ->
+              if (testTagPrefix != null) base.testTag("${testTagPrefix}_${idx}") else base
+            }
+            .padding(vertical = 8.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Text(
+            text = labelProvider(option),
+            style = if (largeStyle) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) activeColor else inactiveColor,
+            maxLines = 1,
+            softWrap = false,
+          )
+          Spacer(Modifier.height(6.dp))
+          Box(
+            modifier = Modifier
+              .width(32.dp)
+              .height(2.dp)
+              .background(if (selected) activeColor else Color.Transparent),
+          )
+        }
+      }
+    }
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(1.dp)
+        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    )
+  }
+}
+
+@Composable
+fun StudioRadioOptionRow(
+  title: String,
+  subtitle: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  trailingActionText: String? = null,
+  trailingActionColor: Color = MaterialTheme.colorScheme.primary,
+  onTrailingActionClick: (() -> Unit)? = null,
+) {
+  Row(
+    modifier = modifier
+      .fillMaxWidth()
+      .defaultMinSize(minHeight = 48.dp)
+      .clickable(onClick = onClick)
+      .padding(vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      val ringColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+      Box(
+        modifier = Modifier
+          .size(18.dp)
+          .border(2.dp, ringColor, CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (selected) {
+          Box(
+            modifier = Modifier
+              .size(9.dp)
+              .background(ringColor, CircleShape),
+          )
+        }
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+    if (!trailingActionText.isNullOrBlank() && onTrailingActionClick != null) {
+      Text(
+        text = trailingActionText,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = trailingActionColor,
+        modifier = Modifier
+          .clickable(onClick = onTrailingActionClick)
+          .padding(horizontal = 8.dp, vertical = 6.dp),
+      )
+    }
+  }
 }

@@ -4,6 +4,7 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,60 +19,51 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.FaceRetouchingNatural
-import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.clipstudio.core.designsystem.components.ClipStatusBadge
 import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.clipArtworkBrush
 import com.clipstudio.core.designsystem.components.formatTimecode
-import com.clipstudio.core.designsystem.theme.ChartreuseElectric
 import com.clipstudio.core.designsystem.theme.LocalNavAnimatedVisibilityScope
 import com.clipstudio.core.designsystem.theme.LocalSharedTransitionScope
-import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
-import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
-import com.clipstudio.core.model.LlmEngineMode
 
 @Composable
 fun LibraryScreen(
@@ -79,6 +71,7 @@ fun LibraryScreen(
   onNewSpark: (String) -> Unit,
   onOpenModelManager: () -> Unit,
   onOpenCloneStudio: () -> Unit = {},
+  onOpenSettings: () -> Unit = {},
   viewModel: LibraryViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -95,6 +88,7 @@ fun LibraryScreen(
     onStatusFilterSelect = { viewModel.onIntent(LibraryIntent.SelectStatusFilter(it)) },
     onDeleteClip = { viewModel.onIntent(LibraryIntent.DeleteClip(it)) },
     onOpenCloneStudio = onOpenCloneStudio,
+    onOpenSettings = onOpenSettings,
   )
 }
 
@@ -109,21 +103,14 @@ fun LibraryScreenContent(
   onStatusFilterSelect: (ClipStatus?) -> Unit,
   onDeleteClip: (String) -> Unit,
   onOpenCloneStudio: () -> Unit = {},
+  onOpenSettings: () -> Unit = {},
 ) {
+  var sparkPrompt by rememberSaveable { mutableStateOf("") }
+  val filterOptions = listOf<ClipStatus?>(null, ClipStatus.SCRIPTED, ClipStatus.VOICED, ClipStatus.RENDERED)
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
-    floatingActionButton = {
-      FloatingActionButton(
-        onClick = { onNewSpark("") },
-        containerColor = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.testTag("library_spark_fab"),
-      ) {
-        Icon(Icons.Rounded.AutoAwesome, contentDescription = "Create new Spark clip")
-      }
-    },
   ) { innerPadding ->
     LazyVerticalGrid(
       columns = GridCells.Adaptive(minSize = 260.dp),
@@ -131,7 +118,7 @@ fun LibraryScreenContent(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 96.dp,
+        bottom = 112.dp,
       ),
       horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
@@ -141,16 +128,63 @@ fun LibraryScreenContent(
         .windowInsetsPadding(WindowInsets.statusBars),
     ) {
       item(span = { GridItemSpan(maxLineSpan) }) {
-        LibraryHeaderBanner(
-          clipCount = uiState.clips.size,
-          engineReady = uiState.llmEngineState.mode == LlmEngineMode.LITERT_ON_DEVICE,
-          backendLabel = uiState.llmEngineState.backend.label,
-          hasVoiceClone = uiState.hasVoiceClone,
-          hasVideoClone = uiState.hasVideoClone,
-          onOpenModelManager = onOpenModelManager,
-          onOpenCloneStudio = onOpenCloneStudio,
-          onQuickSpark = { onNewSpark("") },
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "Clip Studio",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("library_settings_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Settings,
+              contentDescription = "Settings",
+              tint = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+      }
+
+      item(span = { GridItemSpan(maxLineSpan) }) {
+        StudioHairlineCard(
+          containerColor = MaterialTheme.colorScheme.surface,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            OutlinedTextField(
+              value = sparkPrompt,
+              onValueChange = { sparkPrompt = it },
+              placeholder = { Text("Write a sentence to turn into a 4-beat clip…") },
+              minLines = 2,
+              maxLines = 3,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_spark_input"),
+            )
+            ExpressivePrimaryButton(
+              text = "Generate",
+              onClick = { onNewSpark(sparkPrompt.trim()) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("header_new_spark_button"),
+            )
+          }
+        }
       }
 
       item(span = { GridItemSpan(maxLineSpan) }) {
@@ -158,7 +192,7 @@ fun LibraryScreenContent(
           OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Search clips, desks, or beat scripts") },
+            placeholder = { Text("Search clips or scripts…") },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search clips") },
             singleLine = true,
             shape = CircleShape,
@@ -171,27 +205,13 @@ fun LibraryScreenContent(
               .testTag("library_search_input"),
           )
 
-          LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-          ) {
-            item {
-              FilterChip(
-                selected = uiState.selectedStatus == null,
-                onClick = { onStatusFilterSelect(null) },
-                label = { Text("All (${uiState.clips.size})") },
-              )
-            }
-            items(ClipStatus.entries) { status ->
-              FilterChip(
-                selected = uiState.selectedStatus == status,
-                onClick = {
-                  val next = if (uiState.selectedStatus == status) null else status
-                  onStatusFilterSelect(next)
-                },
-                label = { Text(status.label) },
-              )
-            }
-          }
+          StudioUnderlineTabBar(
+            options = filterOptions,
+            selectedOption = uiState.selectedStatus,
+            labelProvider = { status -> status?.label ?: "All" },
+            onSelect = onStatusFilterSelect,
+            testTagPrefix = "library_filter_tab",
+          )
         }
       }
 
@@ -223,13 +243,12 @@ fun LibraryScreenContent(
                 modifier = Modifier.size(36.dp),
               )
               Text(
-                text = "No news clips match this filter yet",
+                text = "No clips match this filter yet",
                 style = MaterialTheme.typography.titleMedium,
               )
               ExpressivePrimaryButton(
-                text = "Spark a 4-beat clip",
-                icon = Icons.Outlined.AutoAwesome,
-                onClick = { onNewSpark("") },
+                text = "Generate",
+                onClick = { onNewSpark(sparkPrompt.trim()) },
                 modifier = Modifier.testTag("empty_library_spark_button"),
               )
             }
@@ -241,145 +260,6 @@ fun LibraryScreenContent(
             clip = clip,
             onOpen = { onOpenClip(clip.id) },
             onDelete = { onDeleteClip(clip.id) },
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun LibraryHeaderBanner(
-  clipCount: Int,
-  engineReady: Boolean,
-  backendLabel: String,
-  hasVoiceClone: Boolean,
-  hasVideoClone: Boolean,
-  onOpenModelManager: () -> Unit,
-  onOpenCloneStudio: () -> Unit,
-  onQuickSpark: () -> Unit,
-) {
-  StudioHairlineCard(
-    containerColor = MaterialTheme.colorScheme.surface,
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(StudioSpacing.md),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Clip Studio",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = "$clipCount stories · On-device production",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Surface(
-          onClick = onOpenModelManager,
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.surfaceContainer,
-          modifier = Modifier.testTag("library_model_badge"),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-          ) {
-            Icon(
-              Icons.Outlined.Memory,
-              contentDescription = "On-device AI model status",
-              tint = if (engineReady) StudioSuccess else MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(15.dp),
-            )
-            Text(
-              text = if (engineReady) "LiteRT · ${backendLabel.substringBefore(" ")}" else "Models",
-              style = MaterialTheme.typography.labelSmall,
-              maxLines = 1,
-            )
-          }
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        StatusPill(
-          text = if (engineReady) "LiteRT-LM Active" else "Local Studio Ready",
-          accentColor = if (engineReady) StudioSuccess else MaterialTheme.colorScheme.primary,
-        )
-        ExpressivePrimaryButton(
-          text = "New Spark",
-          icon = Icons.Rounded.AutoAwesome,
-          onClick = onQuickSpark,
-          modifier = Modifier.testTag("header_new_spark_button"),
-        )
-      }
-
-      Surface(
-        onClick = onOpenCloneStudio,
-        shape = RoundedCornerShape(12.dp),
-        color = if (hasVoiceClone && hasVideoClone) {
-          StudioSuccess.copy(alpha = 0.14f)
-        } else {
-          StudioInfo.copy(alpha = 0.12f)
-        },
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("library_clone_studio_badge"),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(
-              Icons.Outlined.FaceRetouchingNatural,
-              contentDescription = "Open Clone Studio",
-              tint = if (hasVoiceClone && hasVideoClone) StudioSuccess else MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(16.dp),
-            )
-            Text(
-              text = when {
-                hasVoiceClone && hasVideoClone -> "Voice & Video Ready"
-                hasVoiceClone -> "Voice Ready · Add Video"
-                hasVideoClone -> "Video Ready · Add Voice"
-                else -> "Set up Voice & Video"
-              },
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-          Text(
-            text = "Clone Studio",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
           )
         }
       }
@@ -420,17 +300,6 @@ private fun ClipGridCard(
     Modifier
   }
 
-  val sharedDeskModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-    with(sharedTransitionScope) {
-      Modifier.sharedBounds(
-        sharedContentState = rememberSharedContentState(key = "clip_desk_${clip.id}"),
-        animatedVisibilityScope = animatedVisibilityScope,
-      )
-    }
-  } else {
-    Modifier
-  }
-
   StudioHairlineCard(
     onClick = onOpen,
     modifier = Modifier
@@ -441,88 +310,25 @@ private fun ClipGridCard(
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .height(148.dp)
+          .height(112.dp)
           .then(sharedThumbModifier)
           .background(clipArtworkBrush(clip.accentSeed))
-          .padding(StudioSpacing.sm),
+          .padding(StudioSpacing.md),
+        contentAlignment = Alignment.BottomStart,
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = ChartreuseElectric,
-            modifier = sharedDeskModifier,
-          ) {
-            Text(
-              text = clip.deskTag,
-              style = MaterialTheme.typography.labelSmall,
-              color = Color(0xFF141F00),
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-          }
-          Surface(
-            shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.52f),
-          ) {
-            Text(
-              text = formatTimecode(clip.trimRange.durationMs),
-              style = MaterialTheme.typography.labelSmall,
-              color = Color.White,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-          }
-        }
-
-        Row(
-          modifier = Modifier
-            .align(Alignment.BottomStart)
-            .fillMaxWidth(),
-          verticalAlignment = Alignment.Bottom,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-          ) {
-            Text(
-              text = clip.beats.firstOrNull()?.headline ?: clip.title,
-              style = MaterialTheme.typography.titleMedium,
-              color = Color.White,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text = "${clip.beats.size} beats · ${clip.attachedOverlayIds.size} overlays",
-              style = MaterialTheme.typography.labelSmall,
-              color = Color.White.copy(alpha = 0.78f),
-              maxLines = 1,
-            )
-          }
-
-          Surface(
-            shape = CircleShape,
-            color = ChartreuseElectric.copy(alpha = 0.92f),
-            modifier = Modifier.size(34.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                Icons.Rounded.PlayArrow,
-                contentDescription = "Open clip in editor",
-                tint = Color(0xFF141F00),
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
+        Text(
+          text = clip.beats.firstOrNull()?.headline ?: clip.title,
+          style = MaterialTheme.typography.titleMedium,
+          color = Color.White,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
 
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(StudioSpacing.sm),
+          .padding(StudioSpacing.md),
         verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
       ) {
         Text(
@@ -533,10 +339,10 @@ private fun ClipGridCard(
           modifier = sharedTitleModifier,
         )
         Text(
-          text = clip.ideaPrompt,
+          text = "${formatTimecode(clip.trimRange.durationMs)} · ${clip.beats.size} beats · ${clip.status.label}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 2,
+          maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
         Row(
@@ -544,7 +350,26 @@ private fun ClipGridCard(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          ClipStatusBadge(status = clip.status)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+              .clickable(onClick = onOpen)
+              .padding(vertical = 6.dp),
+          ) {
+            Icon(
+              Icons.Rounded.PlayArrow,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "Open",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
           IconButton(
             onClick = onDelete,
             modifier = Modifier.size(48.dp),
@@ -582,18 +407,17 @@ fun LibraryDetailPlaceholder(onStartSpark: () -> Unit) {
         modifier = Modifier.size(44.dp),
       )
       Text(
-        text = "Select a news clip to edit",
+        text = "Select a clip to edit",
         style = MaterialTheme.typography.headlineSmall,
       )
       Text(
-        text = "Open any story from the library pane or spark a fresh 4-beat script on device.",
+        text = "Open a saved story or generate a new 4-beat script on device.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
       Spacer(Modifier.height(StudioSpacing.xs))
       ExpressivePrimaryButton(
-        text = "Spark New Story",
-        icon = Icons.Rounded.AutoAwesome,
+        text = "Generate",
         onClick = onStartSpark,
       )
     }

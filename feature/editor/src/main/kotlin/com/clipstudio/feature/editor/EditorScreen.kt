@@ -20,8 +20,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,15 +27,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,18 +46,17 @@ import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingToolbarDefaults
-import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,29 +67,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import com.clipstudio.core.designsystem.components.BeatRoleChip
-import com.clipstudio.core.designsystem.components.ClipStatusBadge
 import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.ExpressiveSplitActionButton
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.clipArtworkBrush
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -144,7 +137,7 @@ fun EditorScreen(
   )
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun EditorScreenContent(
   clipId: String,
@@ -328,35 +321,22 @@ fun EditorScreenContent(
                 }
               }
             }
-            ExpressiveSplitActionButton(
-              primaryLabel = "Export",
-              primaryIcon = Icons.Outlined.MovieCreation,
-              onPrimaryClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
-              menuItems = listOf(
-                "Quick 9:16 1080p Render" to {
-                  onIntent(EditorIntent.SelectResolution(ExportResolution.HD_1080_VERTICAL))
-                  launchExportWithNotificationPermission()
-                },
-                "Quick 16:9 Landscape Render" to {
-                  onIntent(EditorIntent.SelectResolution(ExportResolution.HD_1080_LANDSCAPE))
-                  launchExportWithNotificationPermission()
-                },
-                "Configure Export Sheet…" to {
-                  onIntent(EditorIntent.SetExportSheetVisible(true))
-                },
-              ),
-              primaryTestTag = "editor_export_button",
+            ExpressivePrimaryButton(
+              text = "Export",
+              icon = Icons.Outlined.MovieCreation,
+              onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
+              modifier = Modifier.testTag("editor_export_button"),
             )
           }
         }
 
-        // Video preview stage with sharedBounds morph from Library clip card thumbnail
+        // Expanded Video Preview Stage (reclaims wasted chip rows, zero pills/badges) + Clean 2-Row Transport
         item {
           StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
             Box(
               modifier = Modifier
                 .fillMaxWidth()
-                .height(228.dp)
+                .height(296.dp)
                 .then(sharedThumbModifier)
                 .background(clipArtworkBrush(clip?.accentSeed ?: 0)),
             ) {
@@ -381,61 +361,33 @@ fun EditorScreenContent(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                       .align(Alignment.Center)
-                      .size(116.dp)
-                      .clip(RoundedCornerShape(18.dp))
-                      .border(2.dp, ChartreuseElectric, RoundedCornerShape(18.dp)),
+                      .size(144.dp)
+                      .clip(RoundedCornerShape(22.dp))
+                      .border(2.dp, ChartreuseElectric, RoundedCornerShape(22.dp)),
                   )
                 }
               }
 
-              Column(
-                modifier = Modifier
-                  .fillMaxSize()
-                  .padding(StudioSpacing.md),
-                verticalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = ChartreuseElectric,
-                    modifier = sharedDeskModifier,
-                  ) {
-                    Text(
-                      text = clip?.deskTag ?: "STUDIO",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = Color(0xFF141F00),
-                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              uiState.activeBeat?.let { beat ->
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                      Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                      ),
                     )
-                  }
-                  clip?.let { ClipStatusBadge(status = it.status) }
-                }
-
-                uiState.activeBeat?.let { beat ->
-                  Column(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .clip(RoundedCornerShape(12.dp))
-                      .background(Color.Black.copy(alpha = 0.62f))
-                      .padding(StudioSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                  ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                    ) {
-                      BeatRoleChip(role = beat.role)
-                      Text(
-                        text = beat.headline,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ChartreuseElectric,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                    }
+                    .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
+                ) {
+                  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = beat.headline,
+                      style = MaterialTheme.typography.labelLarge,
+                      color = ChartreuseElectric,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                       text = beat.narration,
                       style = MaterialTheme.typography.bodySmall,
@@ -448,19 +400,22 @@ fun EditorScreenContent(
               }
             }
 
-            // Transport bar with M3 Expressive connected ButtonGroup playback speed selector
+            // Clean 2-row Transport right under expanded Preview
             Column(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = StudioSpacing.sm, vertical = StudioSpacing.xs),
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.xs),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                   IconButton(
                     onClick = { onIntent(EditorIntent.TogglePlayPause) },
                     modifier = Modifier
@@ -475,79 +430,29 @@ fun EditorScreenContent(
                   }
                   Text(
                     text = "${formatTimecode(uiState.playerState.positionMs)} / ${formatTimecode(uiState.trimRange.endMs)}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                   )
                 }
-
-                ExpressiveButtonGroupSelector(
-                  options = listOf(1f, 1.25f, 1.5f),
-                  selectedOption = uiState.playerState.playbackSpeed,
-                  labelProvider = { if (it == 1f) "1x" else "${it}x" },
-                  onSelect = { speed -> onIntent(EditorIntent.SetPlaybackSpeed(speed)) },
-                  modifier = Modifier.width(184.dp),
-                  testTagPrefix = "editor_speed",
+                Text(
+                  text = "${uiState.voicedBeatCount}/${uiState.totalBeatCount.coerceAtLeast(1)} voiced",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (uiState.voicedBeatCount > 0) StudioSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
+
+              ExpressiveButtonGroupSelector(
+                options = listOf(1f, 1.25f, 1.5f),
+                selectedOption = uiState.playerState.playbackSpeed,
+                labelProvider = { if (it == 1f) "1x" else "${it}x" },
+                onSelect = { speed -> onIntent(EditorIntent.SetPlaybackSpeed(speed)) },
+                modifier = Modifier.fillMaxWidth(),
+                testTagPrefix = "editor_speed",
+              )
             }
           }
         }
 
-        // Full-screen studio tool triggers (Phone) / Supporting panes (Tablet/Desktop)
-        item {
-          @OptIn(ExperimentalLayoutApi::class)
-          FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            AssistChip(
-              onClick = { onOpenVoice(clipId) },
-              leadingIcon = { Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(18.dp)) },
-              label = {
-                val voiced = clip?.voicedBeatCount ?: 0
-                val total = clip?.beats?.size ?: 0
-                Text(
-                  when {
-                    voiced > 0 -> "Voice ($voiced/$total)"
-                    clip?.voiceoverPath != null -> "Voice (Recorded)"
-                    else -> "Voice / TTS"
-                  },
-                )
-              },
-              modifier = Modifier.testTag("editor_voice_chip"),
-            )
-            AssistChip(
-              onClick = { onOpenAvatar(clipId) },
-              leadingIcon = { Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = null, modifier = Modifier.size(18.dp)) },
-              label = {
-                Text(if (uiState.avatarEnrolledOnDisk) "Video Clone ✓" else "Video Clone")
-              },
-              modifier = Modifier.testTag("editor_avatar_chip"),
-            )
-            AssistChip(
-              onClick = { onOpenCloneStudio(0) },
-              leadingIcon = { Icon(Icons.Outlined.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
-              label = {
-                Text(
-                  when {
-                    uiState.voiceCloneReady && uiState.avatarEnrolledOnDisk -> "Clones ✓"
-                    uiState.voiceCloneReady || uiState.avatarEnrolledOnDisk -> "Clone Studio"
-                    else -> "Create Clones"
-                  },
-                )
-              },
-              modifier = Modifier.testTag("editor_clone_studio_chip"),
-            )
-            AssistChip(
-              onClick = { onOpenBroll(clipId) },
-              leadingIcon = { Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(18.dp)) },
-              label = { Text("B-Roll (${uiState.attachedAssets.size})") },
-              modifier = Modifier.testTag("editor_broll_chip"),
-            )
-          }
-        }
-
-        // Interactive Multi-Track Timeline + Precision Frame-Accurate Trimmer
+        // Interactive Multi-Track Timeline directly below Preview & Transport
         item {
           MultiTrackTimelineCard(
             beats = clip?.beats.orEmpty(),
@@ -581,9 +486,57 @@ fun EditorScreenContent(
           )
         }
 
+        // Flat inline hairline studio action strip (replaces stacked duplicate chip rows & floating toolbar)
+        item {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              EditorInlineToolAction(
+                icon = Icons.Outlined.Mic,
+                label = "Voice",
+                highlighted = (clip?.voicedBeatCount ?: 0) > 0 || clip?.voiceoverPath != null,
+                onClick = { onOpenVoice(clipId) },
+                modifier = Modifier.testTag("editor_voice_chip"),
+              )
+              EditorInlineToolAction(
+                icon = Icons.Outlined.FaceRetouchingNatural,
+                label = "Avatar",
+                highlighted = uiState.avatarEnrolledOnDisk,
+                onClick = { onOpenAvatar(clipId) },
+                modifier = Modifier.testTag("editor_avatar_chip"),
+              )
+              EditorInlineToolAction(
+                icon = Icons.Outlined.PersonPin,
+                label = "Clones",
+                highlighted = uiState.voiceCloneReady && uiState.avatarEnrolledOnDisk,
+                onClick = { onOpenCloneStudio(0) },
+                modifier = Modifier.testTag("editor_clone_studio_chip"),
+              )
+              EditorInlineToolAction(
+                icon = Icons.Outlined.Layers,
+                label = "B-Roll (${uiState.attachedAssets.size})",
+                highlighted = uiState.attachedAssets.isNotEmpty(),
+                onClick = { onOpenBroll(clipId) },
+                modifier = Modifier.testTag("editor_broll_chip"),
+              )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+          }
+        }
+
         uiState.statusMessage?.let { msg ->
           item {
-            StatusPill(text = msg, accentColor = StudioSuccess)
+            Text(
+              text = msg,
+              style = MaterialTheme.typography.bodySmall,
+              color = StudioSuccess,
+            )
           }
         }
 
@@ -597,9 +550,10 @@ fun EditorScreenContent(
             ) {
               Text("Story Beats on Timeline", style = MaterialTheme.typography.titleMedium)
               if (clip.voicedBeatCount > 0) {
-                StatusPill(
+                Text(
                   text = "${clip.voicedBeatCount}/${clip.beats.size} voiced",
-                  accentColor = StudioSuccess,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = StudioSuccess,
                 )
               }
             }
@@ -628,12 +582,17 @@ fun EditorScreenContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
               ) {
-                BeatRoleChip(role = beat.role)
                 Column(modifier = Modifier.weight(1f)) {
                   Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
+                    Text(
+                      text = beat.role.displayTitle,
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
                     Text(
                       text = beat.headline,
                       style = MaterialTheme.typography.titleSmall,
@@ -670,244 +629,199 @@ fun EditorScreenContent(
       }
     }
 
-    // Material 3 Expressive HorizontalFloatingToolbar for quick timeline studio tools
-    if (!uiState.showExportSheet && !showDiscardPrompt) {
-      HorizontalFloatingToolbar(
-        expanded = true,
-        colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .windowInsetsPadding(WindowInsets.navigationBars)
-          .offset(y = -FloatingToolbarDefaults.ScreenOffset)
-          .zIndex(1f)
-          .testTag("editor_floating_toolbar"),
-        leadingContent = {
-          IconButton(onClick = { onOpenVoice(clipId) }) {
-            Icon(Icons.Outlined.Mic, contentDescription = "Open Voice Recorder")
-          }
-          IconButton(onClick = { onOpenAvatar(clipId) }) {
-            Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = "Open Avatar Lip-Sync")
-          }
+    if (uiState.showExportSheet) {
+      EditorExportModalSheet(
+        uiState = uiState,
+        onSelectResolution = { res -> onIntent(EditorIntent.SelectResolution(res)) },
+        onSelectFrameRate = { fps -> onIntent(EditorIntent.SelectFrameRate(fps)) },
+        onDismiss = { onIntent(EditorIntent.SetExportSheetVisible(false)) },
+        onStartRender = { launchExportWithNotificationPermission() },
+      )
+    }
+
+    if (showDiscardPrompt) {
+      AlertDialog(
+        onDismissRequest = { showDiscardPrompt = false },
+        title = { Text("Save timeline trim edits?") },
+        text = {
+          Text(
+            "Your updated in/out points (${formatTimecode(uiState.trimRange.startMs)} – ${formatTimecode(uiState.trimRange.endMs)}) have not been written yet.",
+          )
         },
-        trailingContent = {
-          IconButton(onClick = { onOpenBroll(clipId) }) {
-            Icon(Icons.Outlined.Layers, contentDescription = "Open B-Roll Library")
-          }
-          IconButton(onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) }) {
-            Icon(Icons.Outlined.MovieCreation, contentDescription = "Open Export Sheet")
-          }
-        },
-        content = {
-          FilledIconButton(
-            onClick = { onIntent(EditorIntent.TogglePlayPause) },
-            modifier = Modifier.width(56.dp),
+        dismissButton = {
+          TextButton(
+            onClick = {
+              showDiscardPrompt = false
+              onNavigateBack()
+            },
           ) {
-            Icon(
-              imageVector = if (uiState.playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-              contentDescription = if (uiState.playerState.isPlaying) "Pause" else "Play",
-            )
+            Text("Discard")
+          }
+        },
+        confirmButton = {
+          TextButton(
+            onClick = {
+              onIntent(EditorIntent.CommitTrimRange)
+              showDiscardPrompt = false
+              onNavigateBack()
+            },
+          ) {
+            Text("Save & Exit")
           }
         },
       )
     }
+  }
+}
 
-    // Predictive-back-driven Export Sheet overlay
-    AnimatedVisibility(
-      visible = uiState.showExportSheet,
-      enter = fadeIn() + slideInVertically { it / 2 },
-      exit = fadeOut() + slideOutVertically { it / 2 },
+@Composable
+private fun EditorInlineToolAction(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  highlighted: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val contentColor = if (highlighted) {
+    MaterialTheme.colorScheme.primary
+  } else {
+    MaterialTheme.colorScheme.onSurfaceVariant
+  }
+  Row(
+    modifier = modifier
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(onClick = onClick)
+      .padding(horizontal = 8.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = label,
+      tint = contentColor,
+      modifier = Modifier.size(16.dp),
+    )
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      color = contentColor,
+      maxLines = 1,
+    )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditorExportModalSheet(
+  uiState: EditorUiState,
+  onSelectResolution: (ExportResolution) -> Unit,
+  onSelectFrameRate: (ExportFrameRate) -> Unit,
+  onDismiss: () -> Unit,
+  onStartRender: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+  ) {
+    Column(
       modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .zIndex(2f),
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = StudioSpacing.lg)
+        .padding(bottom = StudioSpacing.lg),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
     ) {
-      Box(
+      Text("Export Video", style = MaterialTheme.typography.headlineSmall)
+      Text(
+        text = "Renders in a Media3 background service with progress notifications.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      val plan = uiState.compositionSummary
+      val beatCount = plan?.audioSegments?.size ?: uiState.totalBeatCount.coerceAtLeast(1)
+      val voicedTracks = plan?.voicedSegmentCount ?: uiState.voicedBeatCount
+      val videoTrackLabel = if (uiState.hasSourceVideo) {
+        "Source Video (${formatTimecode(uiState.trimRange.durationMs)})"
+      } else {
+        "Generated ${uiState.selectedResolution.width}×${uiState.selectedResolution.height} Studio Canvas"
+      }
+      val audioTrackLabel = if (voicedTracks > 0) {
+        "$voicedTracks/$beatCount beat WAVs + silence sync"
+      } else {
+        "$beatCount silence-synced beat tracks (AAC)"
+      }
+      val overlayLabel = buildString {
+        append(if (uiState.burnInLowerThird) "Chartreuse #C4F82A Lower-Third" else "Lower-Third Off")
+        if (uiState.avatarEnrolledOnDisk) append(" · Ditto Enrolled")
+      }
+      StudioHairlineCard(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
-          .fillMaxSize()
-          .background(Color.Black.copy(alpha = 0.45f * (1f - sheetBackProgress)))
-          .clickable { onIntent(EditorIntent.SetExportSheetVisible(false)) },
-        contentAlignment = Alignment.BottomCenter,
+          .fillMaxWidth()
+          .testTag("editor_export_composition_summary"),
       ) {
-        Surface(
-          shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-          color = MaterialTheme.colorScheme.surface,
-          tonalElevation = 2.dp,
+        Column(
           modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = false) {}
-            .graphicsLayer {
-              translationY = sheetBackProgress * 180f
-              val scale = 1f - sheetBackProgress * 0.05f
-              scaleX = scale
-              scaleY = scale
-            },
+            .padding(StudioSpacing.sm),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .windowInsetsPadding(WindowInsets.navigationBars)
-              .padding(StudioSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            Text("Export with Media3 Transformer", style = MaterialTheme.typography.headlineSmall)
-            Text(
-              text = "Runs in a WorkManager mediaProcessing foreground service with live progress notifications.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            val plan = uiState.compositionSummary
-            val beatCount = plan?.audioSegments?.size ?: uiState.totalBeatCount.coerceAtLeast(1)
-            val voicedTracks = plan?.voicedSegmentCount ?: uiState.voicedBeatCount
-            val videoTrackLabel = if (uiState.hasSourceVideo) {
-              "Source Video (${formatTimecode(uiState.trimRange.durationMs)})"
-            } else {
-              "Generated ${uiState.selectedResolution.width}×${uiState.selectedResolution.height} Studio Canvas"
-            }
-            val audioTrackLabel = if (voicedTracks > 0) {
-              "$voicedTracks/$beatCount beat WAVs + silence sync"
-            } else {
-              "$beatCount silence-synced beat tracks (AAC)"
-            }
-            val overlayLabel = buildString {
-              append(if (uiState.burnInLowerThird) "Chartreuse #C4F82A Lower-Third" else "Lower-Third Off")
-              if (uiState.avatarEnrolledOnDisk) append(" · Ditto Enrolled")
-            }
-            StudioHairlineCard(
-              containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("editor_export_composition_summary"),
-            ) {
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(StudioSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-              ) {
-                Text("Multi-Track MP4 Composition", style = MaterialTheme.typography.labelLarge)
-                Text(
-                  text = "V1: $videoTrackLabel",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                  text = "A1: $audioTrackLabel",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                  text = "FX: $overlayLabel",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.primary,
-                )
-              }
-            }
-
-            Text("Aspect & Resolution", style = MaterialTheme.typography.labelLarge)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-              items(ExportResolution.entries) { res ->
-                FilterChip(
-                  selected = uiState.selectedResolution == res,
-                  onClick = { onIntent(EditorIntent.SelectResolution(res)) },
-                  label = { Text(res.label) },
-                )
-              }
-            }
-
-            Text("Frame Rate", style = MaterialTheme.typography.labelLarge)
-            ExpressiveButtonGroupSelector(
-              options = ExportFrameRate.entries,
-              selectedOption = uiState.selectedFrameRate,
-              labelProvider = { it.label },
-              onSelect = { fps -> onIntent(EditorIntent.SelectFrameRate(fps)) },
-            )
-
-            Spacer(Modifier.height(StudioSpacing.xs))
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            ) {
-              ExpressiveOutlinedPillButton(
-                text = "Cancel",
-                onClick = { onIntent(EditorIntent.SetExportSheetVisible(false)) },
-                modifier = Modifier.weight(1f),
-              )
-              ExpressivePrimaryButton(
-                text = "Start Render",
-                icon = Icons.Outlined.MovieCreation,
-                enabled = !uiState.isEnqueuingRender,
-                onClick = { launchExportWithNotificationPermission() },
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("confirm_enqueue_render_button"),
-              )
-            }
-          }
+          Text("Multi-Track MP4 Composition", style = MaterialTheme.typography.labelLarge)
+          Text(
+            text = "V1: $videoTrackLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "A1: $audioTrackLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "FX: $overlayLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
         }
       }
-    }
 
-    // Unsaved trim confirmation sheet triggered by predictive back
-    AnimatedVisibility(
-      visible = showDiscardPrompt,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .zIndex(2f),
-    ) {
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(Color.Black.copy(alpha = 0.45f))
-          .clickable { showDiscardPrompt = false },
-        contentAlignment = Alignment.BottomCenter,
+      Text("Aspect & Resolution", style = MaterialTheme.typography.labelLarge)
+      StudioUnderlineTabBar(
+        options = ExportResolution.entries,
+        selectedOption = uiState.selectedResolution,
+        labelProvider = { it.label },
+        onSelect = onSelectResolution,
+      )
+
+      Text("Frame Rate", style = MaterialTheme.typography.labelLarge)
+      ExpressiveButtonGroupSelector(
+        options = ExportFrameRate.entries,
+        selectedOption = uiState.selectedFrameRate,
+        labelProvider = { it.label },
+        onSelect = onSelectFrameRate,
+      )
+
+      Spacer(Modifier.height(StudioSpacing.xs))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
       ) {
-        Surface(
-          shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-          color = MaterialTheme.colorScheme.surface,
+        ExpressiveOutlinedPillButton(
+          text = "Cancel",
+          onClick = onDismiss,
+          modifier = Modifier.weight(1f),
+        )
+        ExpressivePrimaryButton(
+          text = "Start Render",
+          icon = Icons.Outlined.MovieCreation,
+          enabled = !uiState.isEnqueuingRender,
+          onClick = onStartRender,
           modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = false) {},
-        ) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .windowInsetsPadding(WindowInsets.navigationBars)
-              .padding(StudioSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            Text("Save timeline trim edits?", style = MaterialTheme.typography.titleLarge)
-            Text(
-              text = "Your updated in/out points (${formatTimecode(uiState.trimRange.startMs)} – ${formatTimecode(uiState.trimRange.endMs)}) have not been written yet.",
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            ) {
-              ExpressiveOutlinedPillButton(
-                text = "Discard",
-                onClick = {
-                  showDiscardPrompt = false
-                  onNavigateBack()
-                },
-                modifier = Modifier.weight(1f),
-              )
-              ExpressivePrimaryButton(
-                text = "Save & Exit",
-                icon = Icons.Outlined.Check,
-                onClick = {
-                  onIntent(EditorIntent.CommitTrimRange)
-                  showDiscardPrompt = false
-                  onNavigateBack()
-                },
-                modifier = Modifier.weight(1f),
-              )
-            }
-          }
-        }
+            .weight(1f)
+            .testTag("confirm_enqueue_render_button"),
+        )
       }
     }
   }

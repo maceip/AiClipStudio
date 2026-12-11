@@ -10,10 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -44,11 +48,14 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -83,12 +90,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.WaveformVisualizer
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -798,6 +804,7 @@ fun CloneStudioScreen(
   initialTab: Int = 0,
   onOpenModelManager: () -> Unit,
   onOpenSpark: () -> Unit,
+  onOpenSettings: () -> Unit = {},
   viewModel: CloneStudioViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -857,6 +864,7 @@ fun CloneStudioScreen(
     onSelectTab = viewModel::selectTab,
     onOpenModelManager = onOpenModelManager,
     onOpenSpark = onOpenSpark,
+    onOpenSettings = onOpenSettings,
     onToggleRecordVoice = {
       if (hasMicPermission || uiState.recorderState.isRecording) {
         viewModel.startOrStopVoiceSampleRecording()
@@ -931,6 +939,7 @@ fun CloneStudioScreenContent(
   onSelectTab: (CloneStudioTab) -> Unit,
   onOpenModelManager: () -> Unit,
   onOpenSpark: () -> Unit,
+  onOpenSettings: () -> Unit = {},
   onToggleRecordVoice: () -> Unit,
   onTogglePauseRecord: () -> Unit,
   onImportWav: () -> Unit,
@@ -951,6 +960,11 @@ fun CloneStudioScreenContent(
   cameraViewContent: (@Composable () -> Unit)? = null,
 ) {
   val clone = uiState.cloneProfile
+  var voiceName by remember {
+    mutableStateOf(clone.voiceDisplayName.ifBlank { "My Studio Voice" })
+  }
+  var isEditingName by remember { mutableStateOf(false) }
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -960,7 +974,7 @@ fun CloneStudioScreenContent(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 104.dp,
+        bottom = 112.dp,
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       modifier = Modifier
@@ -975,284 +989,229 @@ fun CloneStudioScreenContent(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Clone Studio", style = MaterialTheme.typography.headlineMedium)
-            Text(
-              text = "Create your reusable Voice & Video Clones for every clip",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          StudioUnderlineTabBar(
+            options = CloneStudioTab.entries,
+            selectedOption = uiState.selectedTab,
+            labelProvider = { tab ->
+              when (tab) {
+                CloneStudioTab.VOICE -> "Voice"
+                CloneStudioTab.VIDEO -> "Avatar"
+              }
+            },
+            onSelect = onSelectTab,
+            testTagPrefix = "clone_studio_tab",
+            largeStyle = true,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("clone_studio_settings_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Settings,
+              contentDescription = "Settings",
+              tint = MaterialTheme.colorScheme.onSurface,
             )
           }
-          AssistChip(
-            onClick = onOpenModelManager,
-            leadingIcon = { Icon(Icons.Outlined.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("Models") },
-            modifier = Modifier.testTag("clone_studio_models_button"),
-          )
         }
-      }
-
-      // Reusable Creator Profile status pills
-      item {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-        ) {
-          StatusPill(
-            text = if (clone.hasVoiceClone) {
-              "Voice · ${String.format(Locale.US, "%.1f", clone.voiceRefDurationMs / 1000f)}s Ready"
-            } else {
-              "Voice · Needed"
-            },
-            accentColor = if (clone.hasVoiceClone) StudioSuccess else StudioWarning,
-            modifier = Modifier.weight(1f),
-          )
-          StatusPill(
-            text = if (clone.hasVideoClone) "Video · Enrolled" else "Video · Needed",
-            accentColor = if (clone.hasVideoClone) StudioSuccess else StudioWarning,
-            modifier = Modifier.weight(1f),
-          )
-        }
-      }
-
-      // Mode Switcher: Voice Clone vs Video Clone
-      item {
-        ExpressiveButtonGroupSelector(
-          options = CloneStudioTab.entries,
-          selectedOption = uiState.selectedTab,
-          labelProvider = { it.label },
-          onSelect = onSelectTab,
-          testTagPrefix = "clone_studio_tab",
-        )
       }
 
       if (uiState.selectedTab == CloneStudioTab.VOICE) {
-        // Active Voice Clone Summary Card
         item {
-          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
+          val rec = uiState.recorderState
+          val stagedPath = uiState.activeVoiceSamplePath
+          val hasNewTake = !rec.isRecording && !stagedPath.isNullOrBlank()
+          val canSave = !uiState.isEnrollingVoice && hasNewTake
+          val isPlayingSample = rec.isPlayingPreview && rec.playingPath == stagedPath
+
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
+          ) {
+            // Inline Rename Voice row (replaces static Creator Voice Profile wall)
+            Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(StudioSpacing.md),
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                .padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text("Creator Voice Profile", style = MaterialTheme.typography.titleMedium)
-                StatusPill(
-                  text = when {
-                    clone.hasVoiceClone && uiState.hasNeuralSpeakerEncoder -> "Neural x-vector Ready"
-                    clone.hasVoiceClone -> "Sample Saved"
-                    else -> "Step 1 Pending"
+              if (isEditingName) {
+                OutlinedTextField(
+                  value = voiceName,
+                  onValueChange = { voiceName = it },
+                  singleLine = true,
+                  trailingIcon = {
+                    IconButton(onClick = { isEditingName = false }) {
+                      Icon(Icons.Outlined.VerifiedUser, contentDescription = "Done")
+                    }
                   },
-                  accentColor = if (clone.hasVoiceClone) StudioSuccess else StudioInfo,
+                  modifier = Modifier.weight(1f),
+                )
+              } else {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .clickable { isEditingName = true },
+                ) {
+                  Text(
+                    text = voiceName,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Rename voice clone",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              Text(
+                text = formatTimecode(if (rec.elapsedMs > 0L) rec.elapsedMs else clone.voiceRefDurationMs),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+
+            StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(StudioSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+              ) {
+                OutlinedTextField(
+                  value = uiState.calibrationTranscript,
+                  onValueChange = onTranscriptChange,
+                  minLines = 2,
+                  maxLines = 4,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+
+                WaveformVisualizer(
+                  amplitudes = rec.waveformHistory,
+                  activeColor = when {
+                    rec.isRecording && rec.isPaused -> StudioWarning
+                    rec.isRecording -> StudioDanger
+                    else -> MaterialTheme.colorScheme.primary
+                  },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                )
+              }
+            }
+
+            // Large circular Mic Record button flanked by Import WAV & Play Take
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Import WAV",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                  .clickable(enabled = !rec.isRecording, onClick = onImportWav)
+                  .padding(10.dp)
+                  .testTag("clone_voice_import_button"),
+              )
+
+              Button(
+                onClick = onToggleRecordVoice,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.primary,
+                  contentColor = if (rec.isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                  .size(80.dp)
+                  .testTag("clone_voice_record_button"),
+              ) {
+                Icon(
+                  imageVector = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
+                  contentDescription = if (rec.isRecording) "Stop recording" else "Record voice sample",
+                  modifier = Modifier.size(34.dp),
                 )
               }
 
               Text(
-                text = if (uiState.hasNeuralSpeakerEncoder) {
-                  "On-device ECAPA speaker encoder ready — Qwen3-TTS extracts your timbre x-vector directly from your sample."
+                text = if (isPlayingSample) "Stop" else "Play Take",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (!stagedPath.isNullOrBlank()) {
+                  MaterialTheme.colorScheme.onSurface
                 } else {
-                  "Your voice sample is saved & drives Ditto lip-sync directly. Ming-3.0 synthesizes with its built-in studio voices until an on-device speaker encoder (.tflite) is installed."
+                  MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                  .clickable(enabled = !stagedPath.isNullOrBlank() && !rec.isRecording) {
+                    onPlayAudioPath(stagedPath)
+                  }
+                  .padding(10.dp),
               )
-
-              if (clone.hasVoiceClone) {
-                val isPlayingRef = uiState.recorderState.isPlayingPreview &&
-                  uiState.recorderState.playingPath == clone.voiceRefWavPath
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                ) {
-                  ExpressiveOutlinedPillButton(
-                    text = if (isPlayingRef) "Stop Sample" else "Play My Sample",
-                    icon = if (isPlayingRef) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                    onClick = { onPlayAudioPath(clone.voiceRefWavPath) },
-                    modifier = Modifier.weight(1f),
-                  )
-                  ExpressiveOutlinedPillButton(
-                    text = "Reset",
-                    icon = Icons.Outlined.DeleteOutline,
-                    onClick = onClearVoiceClone,
-                  )
-                }
-              }
             }
-          }
-        }
 
-        // Step 1: Record or Import Calibration Sample
-        item {
-          val rec = uiState.recorderState
-          val stagedPath = uiState.activeVoiceSamplePath
-          val canSave = !uiState.isEnrollingVoice && !rec.isRecording && !stagedPath.isNullOrBlank()
-          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(StudioSpacing.md),
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+            // Compact Emerald Save Voice Clone (active ONLY after recording/import, distinct from Record)
+            Box(
+              modifier = Modifier.fillMaxWidth(),
+              contentAlignment = Alignment.Center,
             ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text("Step 1 · Record Calibration Sample", style = MaterialTheme.typography.titleSmall)
-                Text(
-                  text = formatTimecode(rec.elapsedMs),
-                  style = MaterialTheme.typography.titleSmall,
-                  color = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.primary,
-                )
-              }
-
-              OutlinedTextField(
-                value = uiState.calibrationTranscript,
-                onValueChange = onTranscriptChange,
-                label = { Text("Read aloud cleanly (6–15s recommended)") },
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth(),
-              )
-
-              AudioLevelMeterBar(
-                level = rec.currentAmplitude,
-                peakHold = rec.peakHoldAmplitude,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(10.dp),
-              )
-
-              WaveformVisualizer(
-                amplitudes = rec.waveformHistory,
-                activeColor = when {
-                  rec.isRecording && rec.isPaused -> StudioWarning
-                  rec.isRecording -> StudioDanger
-                  else -> MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(56.dp),
-              )
-
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-              ) {
-                ExpressivePrimaryButton(
-                  text = if (rec.isRecording) "Stop Recording" else "Record Sample",
-                  icon = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
-                  onClick = onToggleRecordVoice,
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("clone_voice_record_button"),
-                )
-                if (rec.isRecording) {
-                  ExpressiveOutlinedPillButton(
-                    text = if (rec.isPaused) "Resume" else "Pause",
-                    icon = if (rec.isPaused) Icons.Rounded.PlayArrow else Icons.Outlined.Pause,
-                    onClick = onTogglePauseRecord,
-                  )
-                } else {
-                  ExpressiveOutlinedPillButton(
-                    text = "Import WAV",
-                    icon = Icons.Outlined.FolderOpen,
-                    onClick = onImportWav,
-                    modifier = Modifier.testTag("clone_voice_import_button"),
-                  )
-                }
-              }
-
-              ExpressivePrimaryButton(
-                text = if (uiState.isEnrollingVoice) "Saving Voice Clone…" else "Save Voice Clone",
-                icon = Icons.Outlined.VerifiedUser,
-                enabled = canSave,
+              Button(
                 onClick = onSaveVoiceClone,
+                enabled = canSave,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = Color(0xFF147D5B),
+                  contentColor = Color(0xFFECFDF5),
+                  disabledContainerColor = Color(0xFF1B231F),
+                  disabledContentColor = Color(0xFF6B7872),
+                ),
                 modifier = Modifier
-                  .fillMaxWidth()
+                  .height(42.dp)
                   .testTag("clone_voice_save_button"),
-              )
-
-              uiState.voiceStatusMessage?.let { msg ->
+              ) {
                 Text(
-                  text = msg,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.primary,
+                  text = if (uiState.isEnrollingVoice) "Saving…" else "Save Voice Clone",
+                  style = MaterialTheme.typography.labelLarge,
                 )
               }
             }
-          }
-        }
 
-        // Step 2: Test Speak With Neural Engine
-        item {
-          val selectedReady = uiState.bundleReadiness[uiState.selectedVoiceEngine]?.ready ?: true
-          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(StudioSpacing.md),
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text("Step 2 · Test Speech Engine", style = MaterialTheme.typography.titleSmall)
-                StatusPill(
-                  text = if (selectedReady) "Engine Ready" else "Weights Needed",
-                  accentColor = if (selectedReady) StudioSuccess else StudioWarning,
-                )
-              }
-
-              ExpressiveButtonGroupSelector(
-                options = NeuralVoiceOption.entries,
-                selectedOption = uiState.selectedVoiceEngine,
-                labelProvider = { it.label },
-                onSelect = onSelectVoiceEngine,
-              )
-
-              OutlinedTextField(
-                value = uiState.testPhrase,
-                onValueChange = onTestPhraseChange,
-                label = { Text("Type a test sentence") },
-                minLines = 2,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-              )
-
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-              ) {
-                ExpressivePrimaryButton(
-                  text = if (uiState.isSynthesizingTest) "Synthesizing…" else "Synthesize & Play",
-                  icon = Icons.Outlined.RecordVoiceOver,
-                  enabled = !uiState.isSynthesizingTest && !uiState.audioEngineState.isLoading,
-                  onClick = onSynthesizeAndPlayTest,
+            if (clone.hasVoiceClone) {
+              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                  text = "Clear Saved Voice",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
                   modifier = Modifier
-                    .weight(1f)
-                    .testTag("clone_voice_test_button"),
-                )
-                ExpressiveOutlinedPillButton(
-                  text = "Spark Script",
-                  icon = Icons.Outlined.AutoAwesome,
-                  onClick = onOpenSpark,
+                    .clickable(onClick = onClearVoiceClone)
+                    .padding(6.dp),
                 )
               }
+            }
+
+            uiState.voiceStatusMessage?.let { msg ->
+              Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
             }
           }
         }
       } else {
-        // VIDEO CLONE TAB (Ditto TalkingHead 6-Subgraph)
+        // VIDEO CLONE TAB (Ditto TalkingHead — zero status pills, zero manual download wall)
         item {
-          val dittoReady = uiState.dittoBundleStatus?.ready == true
           StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
               Box(
@@ -1264,7 +1223,6 @@ fun CloneStudioScreenContent(
                 when {
                   uiState.isCameraActive && cameraViewContent != null -> {
                     cameraViewContent()
-                    // Subtle face-framing oval overlay
                     Canvas(modifier = Modifier.fillMaxSize()) {
                       val ovalW = size.width * 0.44f
                       val ovalH = size.height * 0.68f
@@ -1279,7 +1237,7 @@ fun CloneStudioScreenContent(
                   uiState.drivenAvatarBitmap != null -> {
                     Image(
                       bitmap = uiState.drivenAvatarBitmap.asImageBitmap(),
-                      contentDescription = "Live Ditto animated video clone",
+                      contentDescription = "Animated avatar clone",
                       contentScale = ContentScale.Fit,
                       modifier = Modifier
                         .fillMaxSize()
@@ -1306,11 +1264,7 @@ fun CloneStudioScreenContent(
                       )
                       Spacer(Modifier.height(StudioSpacing.xs))
                       Text(
-                        text = when {
-                          clone.hasVideoClone -> "Video Clone Enrolled (256×256)"
-                          uiState.faceDetectedInCrop == true -> "Face Locked — ready to enroll"
-                          else -> "Portrait Cropped — ready to enroll"
-                        },
+                        text = if (clone.hasVideoClone) "Avatar enrolled" else "Portrait ready",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White,
                       )
@@ -1332,46 +1286,19 @@ fun CloneStudioScreenContent(
                       )
                       Spacer(Modifier.height(StudioSpacing.xs))
                       Text(
-                        text = "Take a front-facing selfie or pick a clear headshot photo",
+                        text = "Take a selfie or pick a portrait photo",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.88f),
-                      )
-                      Text(
-                        text = "One-time 256×256 enrollment creates your reusable Video Clone",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.6f),
                       )
                     }
                   }
                 }
-
-                // HUD Pill
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopStart)
-                    .padding(StudioSpacing.sm),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.64f),
+                if (uiState.isEnrollingAvatar || uiState.dittoState.isLoading) {
+                  Box(
+                    modifier = Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(StudioSpacing.sm),
                   ) {
-                    val label = when {
-                      uiState.isCameraActive -> "FRONT SELFIE GUIDE"
-                      uiState.isPreviewingTalkingAvatar -> "DITTO LIVE · ${String.format(Locale.US, "%.1f", uiState.dittoState.lastFrameTimeMs)} ms"
-                      clone.hasVideoClone -> "DITTO 256×256 ENROLLED"
-                      else -> "DITTO VIDEO CLONE"
-                    }
-                    Text(
-                      text = label,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = ChartreuseElectric,
-                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                  }
-                  if (uiState.isEnrollingAvatar || uiState.dittoState.isLoading) {
                     ExpressiveLoadingBadge(contained = true)
                   }
                 }
@@ -1425,16 +1352,8 @@ fun CloneStudioScreenContent(
                   }
                 }
 
-                Text("Accelerator Preference", style = MaterialTheme.typography.labelMedium)
-                ExpressiveButtonGroupSelector(
-                  options = listOf(AvatarAccelerator.GPU, AvatarAccelerator.CPU),
-                  selectedOption = if (uiState.selectedAccelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else uiState.selectedAccelerator,
-                  labelProvider = { it.label },
-                  onSelect = onSelectAccelerator,
-                )
-
                 ExpressivePrimaryButton(
-                  text = if (uiState.isEnrollingAvatar) "Enrolling Ditto Clone…" else "Create Video Clone (Ditto)",
+                  text = if (uiState.isEnrollingAvatar) "Saving Avatar…" else "Save Avatar Clone",
                   icon = Icons.Outlined.Face,
                   enabled = !uiState.isEnrollingAvatar && !uiState.dittoState.isLoading && uiState.portraitCropBitmap != null,
                   onClick = onEnrollVideoClone,
@@ -1448,7 +1367,7 @@ fun CloneStudioScreenContent(
                   horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
                 ) {
                   ExpressivePrimaryButton(
-                    text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking Clone",
+                    text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking Avatar",
                     icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
                     enabled = clone.hasVideoClone && uiState.driveableAudioPath != null && !uiState.dittoState.isLoading,
                     onClick = onToggleTalkingPreview,
@@ -1463,40 +1382,6 @@ fun CloneStudioScreenContent(
                       onClick = onClearVideoClone,
                     )
                   }
-                }
-
-                if (!dittoReady) {
-                  Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = StudioWarning.copy(alpha = 0.12f),
-                    modifier = Modifier.fillMaxWidth(),
-                  ) {
-                    Row(
-                      modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(StudioSpacing.sm),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Text(
-                        text = "Ditto models: ${uiState.dittoBundleStatus?.presentFiles ?: 0}/6 subgraphs installed",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                      )
-                      AssistChip(
-                        onClick = onOpenModelManager,
-                        label = { Text("Manage") },
-                        trailingIcon = {
-                          Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
-                        },
-                      )
-                    }
-                  }
-                } else {
-                  StatusPill(
-                    text = "Ditto TalkingHead: 6/6 subgraphs ready (${uiState.activePhase.name})",
-                    accentColor = StudioSuccess,
-                  )
                 }
 
                 uiState.avatarStatusMessage?.let { msg ->
