@@ -322,7 +322,10 @@ class VoiceRecordViewModel @Inject constructor(
     val targets = beats.filter { it.narration.isNotBlank() }
     if (targets.isEmpty()) return
     val selectedVoice = _uiState.value.selectedVoice
-    val activeSpeakerBin = _uiState.value.creatorCloneProfile.voiceSpeakerBinPath
+    // Only a voice that was really encoded for the speech model counts as a clone.
+    val activeSpeakerBin = _uiState.value.creatorCloneProfile
+      .takeIf { it.hasVoiceClone && it.voiceUsesNeuralEncoder }
+      ?.voiceSpeakerBinPath
       ?: audioGenEngine.state.value.enrolledSpeakerPath
 
     viewModelScope.launch {

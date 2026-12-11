@@ -224,37 +224,15 @@ class LiteRtAudioGenHarness @Inject constructor(
           val cachedRefWav = File(enrollDir, "ref_24k.wav")
           PcmAudioResampler.writePcm16MonoWav(cachedRefWav, 24_000, resampled24k)
 
-          val speakerEncoderFile = resolveSpeakerEncoderFile()
-
-          val outBin = File(enrollDir, "speaker_xvec.bin")
-          if (speakerEncoderFile != null) {
-            val (handle, _) = compileWithFallback(speakerEncoderFile, LlmBackend.CPU)
-            try {
-              val inCount = handle.inputs.firstOrNull()?.let { resampled24k.size } ?: resampled24k.size
-              val inputSlice = FloatArray(minOf(resampled24k.size, inCount.coerceAtLeast(16_000)))
-              System.arraycopy(resampled24k, 0, inputSlice, 0, inputSlice.size)
-              handle.inputs.first().writeFloat(inputSlice)
-              handle.model.run(handle.inputs, handle.outputs)
-              val emb = handle.outputs.first().readFloat()
-              writeFloatBin(outBin, emb)
-            } finally {
-              handle.close()
-            }
-          } else {
-            // Cache normalized 1024-dim acoustic reference signature alongside ref_24k.wav + transcript
-            val resampled16k = PcmAudioResampler.resampleLinear(decoded.samples, decoded.sampleRateHz, 16_000)
-            val descriptor = FloatArray(1024) { band ->
-              val stride = (resampled16k.size / 1024).coerceAtLeast(1)
-              val start = (band * stride).coerceAtMost(resampled16k.lastIndex)
-              val end = ((band + 1) * stride).coerceAtMost(resampled16k.size)
-              var sumSq = 0.0
-              for (i in start until end) {
-                sumSq += resampled16k[i] * resampled16k[i]
-              }
-              sqrt(sumSq / (end - start).coerceAtLeast(1)).toFloat()
-            }
-            writeFloatBin(outBin, descriptor)
-          }
+          // The clone is the reference clip encoded for Ming (prompt latents + speaker row). Without
+          // the encoder graphs there is no clone: fail instead of saving a stand-in.
+          val outBin = File(enrollDir, MING_VOICE_BIN)
+          encodeMingVoice(
+            referenceWav = cachedRefWav,
+            transcript = referenceTranscript.trim(),
+            outBin = outBin,
+            outTxt = File(enrollDir, MING_VOICE_TXT),
+          )
 
           if (referenceTranscript.isNotBlank()) {
             File(enrollDir, "ref_transcript.txt").writeText(referenceTranscript.trim())
@@ -353,6 +331,11 @@ class LiteRtAudioGenHarness @Inject constructor(
         }
       }
     }
+  }
+
+  private fun encodeMingVoice(referenceWav: File, transcript: String, outBin: File, outTxt: File) {
+    require(transcript.isNotBlank()) { "The sentence you read is needed to clone your voice." }
+    error("The voice cloning model is not installed on this phone yet.")
   }
 
   /**

@@ -353,7 +353,12 @@ fun ClipStudioAppShell() {
               CloneStudioScreen(
                 initialTab = key.initialTab,
                 onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
-                onOpenSpark = { navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet) },
+                onShowAvatarStep = {
+                  // Swap the voice step for the avatar step so Done still returns to where the user was.
+                  navController.popBack()
+                  navController.push(StudioNavKey.CloneStudio(CLONE_STUDIO_AVATAR_TAB))
+                },
+                onDone = { navController.popBack() },
               )
             }
 
