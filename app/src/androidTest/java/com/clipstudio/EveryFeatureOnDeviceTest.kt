@@ -81,7 +81,7 @@ class EveryFeatureOnDeviceTest {
         tab("Spark")
         val input = need(By.res("spark_idea_input"), 10_000, "no idea field")
         input.text = idea
-        device.pressBack() // hide keyboard
+        hideKeyboard()
         tapText(listOf("Generate 4 Beats", "Regenerate Beats"), 10_000)
         scrollUntil(By.res("spark_beat_summary_3"), 300_000, "the model did not finish 4 beats in 5 minutes")
         for (i in 0..3) {
@@ -250,6 +250,11 @@ class EveryFeatureOnDeviceTest {
       report.append("$line  (${(System.currentTimeMillis() - t0) / 1000} s, screenshot ${shot.name})\n")
     }
     Log.i("EveryFeature", report.lines().lastOrNull { it.isNotBlank() }.orEmpty())
+  }
+
+  /** Back closes the keyboard only when one is showing; otherwise it would leave the screen. */
+  private fun hideKeyboard() {
+    if (device.executeShellCommand("dumpsys input_method").contains("mInputShown=true")) device.pressBack()
   }
 
   private fun note(s: String) { report.append("      $s\n") }
