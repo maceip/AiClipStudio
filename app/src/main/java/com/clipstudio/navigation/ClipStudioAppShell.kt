@@ -184,6 +184,16 @@ class ClipStudioBackStackController(
   }
 }
 
+/**
+ * Distinct scene keys for the two adaptive strategies. Both default to `Unit`, which made NavDisplay
+ * treat the list-detail scene (Library) and the supporting-pane scene (Spark + preview) as the same
+ * scene on wide windows: the remembered scaffold state was reused across the two scaffold types and
+ * the app crashed with "SeekableTransitionState has been used in different Transitions" when opening
+ * Spark in landscape.
+ */
+private const val LIST_DETAIL_SCENE_KEY = "clipstudio-list-detail"
+private const val SUPPORTING_PANE_SCENE_KEY = "clipstudio-supporting-pane"
+
 @OptIn(ExperimentalMaterial3AdaptiveApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun ClipStudioAppShell() {
@@ -285,6 +295,7 @@ fun ClipStudioAppShell() {
           entryProvider = entryProvider {
             entry<StudioNavKey.Library>(
               metadata = ListDetailSceneStrategy.listPane(
+                sceneKey = LIST_DETAIL_SCENE_KEY,
                 detailPlaceholder = {
                   LibraryDetailPlaceholder(
                     onStartSpark = {
@@ -311,7 +322,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.Spark>(
-              metadata = SupportingPaneSceneStrategy.mainPane(),
+              metadata = SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
             ) { key ->
               CompositionLocalProvider(
                 LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
@@ -338,7 +349,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.SparkPreview>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(),
+              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
             ) {
               SparkLivePreviewPane(
                 onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
@@ -348,8 +359,8 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.Editor>(
-              metadata = ListDetailSceneStrategy.detailPane() +
-                SupportingPaneSceneStrategy.mainPane(),
+              metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY) +
+                SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
             ) { key ->
               CompositionLocalProvider(
                 LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
@@ -371,7 +382,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.VoiceRecord>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(),
+              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
             ) { key ->
               VoiceRecordScreen(
                 clipId = key.clipId,
@@ -380,7 +391,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.AvatarPreview>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(),
+              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
             ) { key ->
               AvatarPreviewScreen(
                 clipId = key.clipId,
@@ -389,7 +400,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.BrollLibrary>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(),
+              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
             ) { key ->
               BrollLibraryScreen(
                 clipId = key.clipId,
@@ -405,6 +416,7 @@ fun ClipStudioAppShell() {
 
             entry<StudioNavKey.Settings>(
               metadata = ListDetailSceneStrategy.listPane(
+                sceneKey = LIST_DETAIL_SCENE_KEY,
                 detailPlaceholder = {
                   ModelManagerScreen(onBack = null)
                 },
@@ -416,7 +428,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.ModelManager>(
-              metadata = ListDetailSceneStrategy.detailPane(),
+              metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY),
             ) {
               ModelManagerScreen(onBack = { navController.popBack() })
             }
