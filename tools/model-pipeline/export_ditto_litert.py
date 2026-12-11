@@ -653,7 +653,11 @@ def export_warp_network(ditto_repo_dir: Path, checkpoint_dir: Path, output_dir: 
             xy_slices_sparse = []
             z_slices_sparse = []
             delta_xy = delta_all[:, :2].reshape(22, 1, 1, 2)
-            delta_z = delta_all[:, 2].reshape(22, 1, 1)
+            # Tile delta_z to [22, H, W] with a nearest-neighbour resize: a plain broadcast add against
+            # the per-depth-constant z grid is rewritten to BROADCAST_TO, which the GPU delegate rejects.
+            delta_z = F.interpolate(
+                delta_all[:, 2].reshape(22, 1, 1, 1), size=(self.h, self.w), mode="nearest"
+            ).reshape(22, self.h, self.w)
             for d in range(self.depth):
                 xy_slices_sparse.append(self.identity_grid[d : d + 1, :, :, :2] + delta_xy)
                 z_slices_sparse.append(self.identity_grid[d : d + 1, :, :, 2] + delta_z)

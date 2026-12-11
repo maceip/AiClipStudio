@@ -25,6 +25,15 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+
+def _unit_clamp(x: torch.Tensor) -> torch.Tensor:
+    """min(relu(x), 1) written as relu(x) - relu(x - 1).
+
+    `relu(x).clamp(max=1)` is fused by litert-torch >= 0.11 into RELU_0_TO_1, which the LiteRT
+    OpenCL GPU delegate rejects (splitting the graph and crashing delegate init on Tensor G6).
+    """
+    return F.relu(x) - F.relu(x - 1.0)
+
 def _precompute_2d_bilinear_gather(
     xy: torch.Tensor,
     h: int,
@@ -53,10 +62,10 @@ def _precompute_2d_bilinear_gather(
     wy0 = 1.0 - wy1
 
     # Pure-float boundary indicators in {0.0, 1.0} for integer x0/x1/y0/y1
-    vx0 = F.relu(x0 + 1.0).clamp(max=1.0) * F.relu(float(w) - x0).clamp(max=1.0)
-    vx1 = F.relu(x1 + 1.0).clamp(max=1.0) * F.relu(float(w) - x1).clamp(max=1.0)
-    vy0 = F.relu(y0 + 1.0).clamp(max=1.0) * F.relu(float(h) - y0).clamp(max=1.0)
-    vy1 = F.relu(y1 + 1.0).clamp(max=1.0) * F.relu(float(h) - y1).clamp(max=1.0)
+    vx0 = _unit_clamp(x0 + 1.0) * _unit_clamp(float(w) - x0)
+    vx1 = _unit_clamp(x1 + 1.0) * _unit_clamp(float(w) - x1)
+    vy0 = _unit_clamp(y0 + 1.0) * _unit_clamp(float(h) - y0)
+    vy1 = _unit_clamp(y1 + 1.0) * _unit_clamp(float(h) - y1)
 
     x0_i = x0.clamp(0.0, float(w - 1)).to(torch.int32)
     x1_i = x1.clamp(0.0, float(w - 1)).to(torch.int32)
@@ -176,12 +185,12 @@ class GridSample3DAs2DSlices(nn.Module):
             wz0 = 1.0 - wz1
 
             # Pure-float boundary indicators in {0.0, 1.0} (zero EQUAL/SELECT_V2)
-            vx0 = F.relu(x0 + 1.0).clamp(max=1.0) * F.relu(float(w_in) - x0).clamp(max=1.0)
-            vx1 = F.relu(x1 + 1.0).clamp(max=1.0) * F.relu(float(w_in) - x1).clamp(max=1.0)
-            vy0 = F.relu(y0 + 1.0).clamp(max=1.0) * F.relu(float(h_in) - y0).clamp(max=1.0)
-            vy1 = F.relu(y1 + 1.0).clamp(max=1.0) * F.relu(float(h_in) - y1).clamp(max=1.0)
-            vz0 = F.relu(z0 + 1.0).clamp(max=1.0) * F.relu(float(d_in) - z0).clamp(max=1.0)
-            vz1 = F.relu(z1 + 1.0).clamp(max=1.0) * F.relu(float(d_in) - z1).clamp(max=1.0)
+            vx0 = _unit_clamp(x0 + 1.0) * _unit_clamp(float(w_in) - x0)
+            vx1 = _unit_clamp(x1 + 1.0) * _unit_clamp(float(w_in) - x1)
+            vy0 = _unit_clamp(y0 + 1.0) * _unit_clamp(float(h_in) - y0)
+            vy1 = _unit_clamp(y1 + 1.0) * _unit_clamp(float(h_in) - y1)
+            vz0 = _unit_clamp(z0 + 1.0) * _unit_clamp(float(d_in) - z0)
+            vz1 = _unit_clamp(z1 + 1.0) * _unit_clamp(float(d_in) - z1)
 
             x0_i = x0.clamp(0.0, float(w_in - 1)).to(torch.int32)
             x1_i = x1.clamp(0.0, float(w_in - 1)).to(torch.int32)
@@ -219,7 +228,8 @@ class GridSample3DAs2DSlices(nn.Module):
 
         b = b_grid
         if b_vol == 1 and b_grid > 1:
-            vol_slices = [s.expand(b_grid, c, h_in, w_in) for s in vol_slices]
+            # torch.cat (CONCATENATION) instead of expand: BROADCAST_TO is rejected by the LiteRT GPU delegate.
+            vol_slices = [torch.cat([s] * b_grid, dim=0) for s in vol_slices]
 
         out_slices: list[torch.Tensor] = []
         for d in range(d_out):
