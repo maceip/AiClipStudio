@@ -53,7 +53,11 @@ class Nav3BackStackTest {
 
     controller.switchTopLevel(StudioNavKey.CloneStudio(0))
     assertEquals(2, controller.size)
-    assertEquals(TopLevelDestination.CLONES, controller.activeTopLevel)
+    assertEquals(TopLevelDestination.VOICE, controller.activeTopLevel)
+
+    controller.switchTopLevel(StudioNavKey.CloneStudio(1))
+    assertEquals(2, controller.size)
+    assertEquals(TopLevelDestination.AVATAR, controller.activeTopLevel)
 
     controller.switchTopLevel(StudioNavKey.Settings)
     assertEquals(2, controller.size)
@@ -65,7 +69,7 @@ class Nav3BackStackTest {
 
     controller.switchTopLevel(StudioNavKey.RenderQueue)
     assertEquals(2, controller.size)
-    assertEquals(TopLevelDestination.RENDER, controller.activeTopLevel)
+    assertEquals(TopLevelDestination.CLIP, controller.activeTopLevel)
 
     controller.switchTopLevel(StudioNavKey.Library)
     assertEquals(1, controller.size)
@@ -165,5 +169,13 @@ class Nav3BackStackTest {
       val decoded = json.decodeFromString(StudioNavKey.serializer(), encoded)
       assertEquals(key, decoded)
     }
+  }
+
+  @Test
+  fun tabsFollowTheOrderAClipIsMade() {
+    assertEquals(
+      listOf("Library", "Spark", "Voice", "Avatar", "Clip", "Settings"),
+      TopLevelDestination.entries.map { it.label },
+    )
   }
 }
