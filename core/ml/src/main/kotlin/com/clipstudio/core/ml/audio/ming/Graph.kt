@@ -66,6 +66,13 @@ class Accelerators private constructor(
   private val ownsEnv: Boolean,
 ) : Closeable {
 
+  /**
+   * Serializes every GPU graph call made through this environment. The engine drives the LM/flow
+   * graphs and the decoder graph from two threads; on Tensor G6 two concurrent OpenCL calls on the
+   * shared environment deadlocked both threads inside TensorBuffer.writeFloat (0% CPU, forever).
+   */
+  val gpuLock = Any()
+
   override fun close() {
     if (ownsEnv) {
       runCatching { env.close() }
@@ -153,6 +160,7 @@ class Graph(
   val model: CompiledModel
   override val compileMs: Double
   override val resolvedBackend: Backend
+  private val gpuLock = acc.gpuLock
   private val ins = HashMap<String, Array<TensorBuffer>>()
   private val outs = HashMap<String, Array<TensorBuffer>>()
   private val inMaps = HashMap<String, Map<String, TensorBuffer>>()
@@ -227,7 +235,11 @@ class Graph(
    * Run [sig] with [inputs] (one `FloatArray` per `args_i`) and return the outputs listed in
    * [read] (`null` = all).
    */
-  override fun call(sig: String, inputs: Array<FloatArray>, read: IntArray?): Array<FloatArray?> {
+  override fun call(sig: String, inputs: Array<FloatArray>, read: IntArray?): Array<FloatArray?> =
+    if (resolvedBackend == Backend.CPU) callUnlocked(sig, inputs, read)
+    else synchronized(gpuLock) { callUnlocked(sig, inputs, read) }
+
+  private fun callUnlocked(sig: String, inputs: Array<FloatArray>, read: IntArray?): Array<FloatArray?> {
     val i = ins.getValue(sig)
     require(inputs.size == i.size) { "$sig takes ${i.size} inputs, got ${inputs.size}" }
     val t0 = System.nanoTime()
