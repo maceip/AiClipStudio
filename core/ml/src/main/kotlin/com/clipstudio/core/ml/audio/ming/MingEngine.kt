@@ -293,6 +293,7 @@ class MingEngine(
     ip: String? = PromptContract.defaultVoiceForLanguage(languageId),
     seed: Long = HostMath.DEFAULT_SEED,
     cancelled: () -> Boolean = { false },
+    voice: VoiceFile? = null,
   ): FloatArray {
     val fragments = frontend.prepare(text, languageId)
     require(fragments.isNotEmpty()) { "Synthesis text contains no speakable content." }
@@ -309,7 +310,8 @@ class MingEngine(
         }
       }
       generate(
-        req = Request(frag, languageId ?: "en", ip),
+        // A cloned voice replaces the built-in voice instruction (host_mirror.fixture_request).
+        req = Request(frag, languageId ?: "en", if (voice != null) null else ip, voice),
         noise = gaussianNoise(seed + idx),
         onPcm = { trimmer.push(it) },
         cancelled = cancelled,

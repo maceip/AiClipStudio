@@ -7,6 +7,7 @@ import com.clipstudio.core.ml.audio.ming.HostMath
 import com.clipstudio.core.ml.audio.ming.MingEngine
 import com.clipstudio.core.ml.audio.ming.Placement
 import com.clipstudio.core.ml.audio.ming.PromptContract
+import com.clipstudio.core.ml.audio.ming.VoiceFile
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.MemoryManagedEngine
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
@@ -315,10 +316,12 @@ class LiteRtAudioGenHarness @Inject constructor(
 
             ModelHarnessRegistry.BUNDLE_MING_TTS -> {
               val engine = mingEngine ?: error("MingEngine is not initialized for $bundleId")
+              val clonedVoice = loadMingVoiceClone(request.speakerEmbeddingPath)
               val samples = engine.synthesizeToPcm(
                 text = request.text,
                 languageId = request.languageTag,
                 ip = PromptContract.defaultVoiceForLanguage(request.languageTag),
+                voice = clonedVoice,
               )
               require(samples.isNotEmpty()) {
                 "Ming-3.0 generated zero PCM samples for '${request.beatId ?: request.clipId}'."
@@ -350,6 +353,22 @@ class LiteRtAudioGenHarness @Inject constructor(
         }
       }
     }
+  }
+
+  /**
+   * The creator's encoded voice for Ming (`ming_voice.bin` + `ming_voice.txt`, written at enrollment
+   * beside the path stored in the clone profile). Null when no voice clone is enrolled, so the
+   * built-in voice is used; a clone whose files are unreadable is an error, never a silent swap.
+   */
+  private fun loadMingVoiceClone(speakerEmbeddingPath: String?): VoiceFile? {
+    if (speakerEmbeddingPath.isNullOrBlank()) return null
+    val dir = File(speakerEmbeddingPath).parentFile ?: return null
+    val bin = File(dir, MING_VOICE_BIN)
+    val txt = File(dir, MING_VOICE_TXT)
+    check(bin.isFile && txt.isFile) {
+      "Your voice clone has not been encoded for Ming-3.0 yet. Re-record it in Clone Studio."
+    }
+    return VoiceFile.load(bin, txt)
   }
 
   private fun runOmniRunnerTts(
@@ -547,3 +566,6 @@ class LiteRtAudioGenHarness @Inject constructor(
     }
   }
 }
+
+internal const val MING_VOICE_BIN = "ming_voice.bin"
+internal const val MING_VOICE_TXT = "ming_voice.txt"
