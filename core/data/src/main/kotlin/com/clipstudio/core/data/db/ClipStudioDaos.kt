@@ -3,6 +3,7 @@ package com.clipstudio.core.data.db
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
+import androidx.room3.Upsert
 import androidx.room3.Query
 import androidx.room3.Transaction
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +25,9 @@ interface ClipProjectDao {
   @Query("SELECT COUNT(*) FROM clip_projects")
   suspend fun countClips(): Int
 
-  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  // @Upsert, not INSERT OR REPLACE: REPLACE deletes the clip row first, and the story_beats
+  // foreign key (ON DELETE CASCADE) then wipes every beat of the clip on each clip update.
+  @Upsert
   suspend fun upsertClip(clip: ClipProjectEntity)
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
