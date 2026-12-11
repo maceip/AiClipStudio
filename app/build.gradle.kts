@@ -20,6 +20,16 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val gitShortSha = providers.gradleProperty("clipstudio.buildCommit")
+      .orElse(
+        providers.exec {
+          commandLine("git", "rev-parse", "--short", "HEAD")
+          isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim().ifEmpty { "dev" } },
+      )
+      .getOrElse("dev")
+    manifestPlaceholders["buildCommitSha"] = "sha-$gitShortSha"
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -54,6 +64,9 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+      ndk {
+        abiFilters += listOf("arm64-v8a")
+      }
     }
   }
 

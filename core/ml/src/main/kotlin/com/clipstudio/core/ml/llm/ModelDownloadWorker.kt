@@ -141,7 +141,7 @@ class ModelDownloadWorker @AssistedInject constructor(
 
         if (!response.isSuccessful) {
           val msg = if (response.code == 404) {
-            "Remote release asset not found (HTTP 404). Install via Play Fast-Follow or push weights with adb."
+            "Remote model asset not found (HTTP 404). Check network connection or retry."
           } else {
             "Download failed (HTTP ${response.code})"
           }

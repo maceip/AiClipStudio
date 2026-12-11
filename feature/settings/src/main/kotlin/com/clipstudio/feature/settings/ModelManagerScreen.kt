@@ -208,15 +208,25 @@ class ModelManagerViewModel @Inject constructor(
     }
   }
 
+  fun verifyDiskNow() {
+    refreshBundleStatuses()
+    refreshStorageQuota()
+    val bundles = bundlesFlow.value
+    val readyBundles = bundles.count { it.second.ready }
+    val readyPacks = uiState.value.effectivePacks.count { it.effectiveReady }
+    messageFlow.value = "Verified disk storage: $readyBundles/${bundles.size} harnesses · $readyPacks/4 packs ready"
+  }
+
   fun launchPlayConfirmation(launcher: ActivityResultLauncher<IntentSenderRequest>) {
     if (!playAiPackDeliveryManager.launchConfirmationDialog(launcher)) {
       messageFlow.value = "No Play confirmation dialog pending."
     }
   }
 
-  fun downloadHuggingFaceDemoPack() {
+  fun downloadAllCoreModels() {
     viewModelScope.launch {
-      messageFlow.value = "Queueing direct HTTPS downloads for Qwen3 0.6B + Ming-3.0 TTS…"
+      messageFlow.value =
+        "Queueing direct HTTPS downloads for Qwen3-0.6B, Ming-3.0 TTS, and Ditto TalkingHead…"
       val qwen = uiState.value.models.firstOrNull { it.id == ModelHarnessRegistry.BUNDLE_QWEN3_0_6B }
       if (qwen != null && qwen.status != LlmModelStatus.INSTALLED && qwen.status != LlmModelStatus.LOADED) {
         startDownload(qwen)
@@ -224,6 +234,11 @@ class ModelManagerViewModel @Inject constructor(
       harnessRegistry.findBundle(ModelHarnessRegistry.BUNDLE_MING_TTS)?.let { ming ->
         if (!harnessRegistry.inspectBundleOnDisk(ming.id).ready) {
           downloadBundle(ming)
+        }
+      }
+      harnessRegistry.findBundle(ModelHarnessRegistry.BUNDLE_DITTO_LITERT)?.let { ditto ->
+        if (!harnessRegistry.inspectBundleOnDisk(ditto.id).ready) {
+          downloadBundle(ditto)
         }
       }
     }
@@ -385,12 +400,6 @@ fun ModelManagerScreen(
     if (uri != null) viewModel.importLocalWeights(uri)
   }
 
-  val playConfirmationLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.StartIntentSenderForResult(),
-  ) {
-    viewModel.syncPlayPacks()
-  }
-
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -423,7 +432,7 @@ fun ModelManagerScreen(
             Column {
               Text("On-Device Model Manager", style = MaterialTheme.typography.titleLarge)
               Text(
-                text = "Play Fast-Follow AI Packs + Direct Hugging Face HTTPS",
+                text = "Direct HTTPS Model Delivery (Hugging Face + Spaces CDN)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -440,14 +449,10 @@ fun ModelManagerScreen(
         }
       }
 
-      // Unified On-Device & Google Play Fast-Follow Model Packs Card
+      // Direct On-Device AI Models Card (1-tap WorkManager download for Text + Audio + Video)
       item {
         val packs = uiState.effectivePacks
         val readyPacks = packs.count { it.effectiveReady }
-        val needsConfirm = packs.any {
-          it.playState.status == PlayAiPackStatus.WAITING_FOR_WIFI ||
-            it.playState.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION
-        }
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
           Column(
             modifier = Modifier
@@ -465,7 +470,7 @@ fun ModelManagerScreen(
                 horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
               ) {
                 Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("On-Device AI Model Packs", style = MaterialTheme.typography.titleSmall)
+                Text("Direct On-Device AI Models", style = MaterialTheme.typography.titleSmall)
               }
               StatusPill(
                 text = "$readyPacks/${packs.size} Ready",
@@ -473,7 +478,7 @@ fun ModelManagerScreen(
               )
             }
             Text(
-              text = "Tracks weights across Play Fast-Follow packs, local app storage, and sideloaded weights.",
+              text = "Downloads verified weights directly over HTTPS (Hugging Face + Spaces CDN) with WorkManager resume — no Play Store or AAB required.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -526,20 +531,14 @@ fun ModelManagerScreen(
               horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
             ) {
               ExpressiveOutlinedPillButton(
-                text = "Sync Play Packs",
+                text = "Verify Disk",
                 icon = Icons.Outlined.Sync,
-                onClick = { viewModel.syncPlayPacks() },
+                onClick = { viewModel.verifyDiskNow() },
               )
               ExpressivePrimaryButton(
-                text = if (needsConfirm) "Allow Download Now" else "Direct HTTPS Demo",
+                text = "Download All AI Models",
                 icon = Icons.Outlined.Download,
-                onClick = {
-                  if (needsConfirm) {
-                    viewModel.launchPlayConfirmation(playConfirmationLauncher)
-                  } else {
-                    viewModel.downloadHuggingFaceDemoPack()
-                  }
-                },
+                onClick = { viewModel.downloadAllCoreModels() },
                 modifier = Modifier
                   .weight(1f)
                   .testTag("download_hf_demo_button"),

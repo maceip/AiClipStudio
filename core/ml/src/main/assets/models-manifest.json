@@ -389,13 +389,13 @@
       "id": "ditto-talkinghead-litert",
       "modality": "VIDEO_AVATAR",
       "displayName": "Ditto TalkingHead 6-Subgraph LiteRT (2D-Sliced + WI8 HuBERT)",
-      "repoId": "maceip/AiClipStudio (release ditto-litert-v1 / Play AI Pack)",
+      "repoId": "tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert",
       "license": "Apache-2.0",
       "files": [
         {
           "id": "ditto-litert-appearance",
           "localRelPath": "appearance_extractor.tflite",
-          "url": "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/appearance_extractor.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/appearance_extractor.tflite",
           "sizeBytes": 3973220,
           "sha256": "f51db5dd32ecf880db9110b5ad66966085214a0cdbb63cb97c1be6175095d7f5",
           "downloadByDefault": false
@@ -403,7 +403,7 @@
         {
           "id": "ditto-litert-motion",
           "localRelPath": "motion_extractor.tflite",
-          "url": "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/motion_extractor.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/motion_extractor.tflite",
           "sizeBytes": 112879928,
           "sha256": "327d9f4a1d037a10bba2420b8488ece8726f24eb384bad46158ce06313dc9cf9",
           "downloadByDefault": false
@@ -411,7 +411,7 @@
         {
           "id": "ditto-litert-hubert",
           "localRelPath": "hubert_streaming.tflite",
-          "url": "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/hubert_streaming.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/hubert_streaming.tflite",
           "sizeBytes": 512074304,
           "sha256": "eff421fb743a23f5450c58a10c1b66aad9432b316f468cab908cc5dd857e3c46",
           "downloadByDefault": false
@@ -419,7 +419,7 @@
         {
           "id": "ditto-litert-lmdm",
           "localRelPath": "lmdm_step.tflite",
-          "url": "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/lmdm_step.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/lmdm_step.tflite",
           "sizeBytes": 192888848,
           "sha256": "9dfb570330e89937180e9a7a504177b425c0e9b88e1c09e10e5ce27ada9ecc55",
           "downloadByDefault": false
@@ -427,7 +427,7 @@
         {
           "id": "ditto-litert-warp",
           "localRelPath": "warp_network_2d_sliced.tflite",
-          "url": "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/warp_network_2d_sliced.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/warp_network_2d_sliced.tflite",
           "sizeBytes": 192244452,
           "sha256": "c287e47eaa956c4162ed8988fc430c67dbf7c51df759b4afcab16b2b40db1ec4",
           "downloadByDefault": false
@@ -435,7 +435,7 @@
         {
           "id": "ditto-litert-decoder",
           "localRelPath": "decoder_stitch.tflite",
-          "url": "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/decoder_stitch.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch.tflite",
           "sizeBytes": 221686096,
           "sha256": "0d6408f2ebdf7f1dcba3a0211e5c8cb945a29f45eae88ce29bca788e4f06a64d",
           "downloadByDefault": false
