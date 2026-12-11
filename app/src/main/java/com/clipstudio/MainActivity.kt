@@ -5,19 +5,30 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
+import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
+import com.clipstudio.core.ml.llm.LlmEngine
+import com.clipstudio.core.model.LlmEngineMode
+import com.clipstudio.core.model.PlayAiPackStatus
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.navigation.ClipStudioAppShell
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -58,13 +69,49 @@ class MainActivity : ComponentActivity() {
   @Inject
   lateinit var settingsRepository: SettingsRepository
 
+  @Inject
+  lateinit var playAiPackDeliveryManager: PlayAiPackDeliveryManager
+
+  @Inject
+  lateinit var llmEngine: LlmEngine
+
   private val _windowConfig = MutableStateFlow(StudioWindowConfiguration())
   val windowConfig: StateFlow<StudioWindowConfiguration> = _windowConfig.asStateFlow()
+
+  private var promptedPlayConfirmation = false
+
+  private val playConfirmationLauncher = registerForActivityResult(
+    ActivityResultContracts.StartIntentSenderForResult(),
+  ) {
+    playAiPackDeliveryManager.refreshPackStates()
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     _windowConfig.value = StudioWindowConfiguration.from(resources.configuration)
     enableEdgeToEdge()
+
+    playAiPackDeliveryManager.startMonitoringAndFetchFastFollowPacks()
+    lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.STARTED) {
+        playAiPackDeliveryManager.packStates.collect { states ->
+          if (!promptedPlayConfirmation && playAiPackDeliveryManager.hasPacksNeedingUserConfirmation()) {
+            promptedPlayConfirmation = true
+            playAiPackDeliveryManager.launchConfirmationDialog(playConfirmationLauncher)
+          }
+          val textPackReady = states[PlayAiPackDeliveryManager.PACK_TEXT_QWEN3]?.status ==
+            PlayAiPackStatus.COMPLETED
+          val llmState = llmEngine.state.value
+          if (textPackReady && llmState.mode != LlmEngineMode.LITERT_ON_DEVICE && !llmState.isLoading) {
+            val preferredBackend = runCatching {
+              settingsRepository.settings.first().preferredBackend
+            }.getOrDefault(llmState.backend)
+            llmEngine.autoLoadInstalledModel(preferredBackend)
+          }
+        }
+      }
+    }
+
     setContent {
       val settings by settingsRepository.settings.collectAsStateWithLifecycle(
         initialValue = StudioSettings(),

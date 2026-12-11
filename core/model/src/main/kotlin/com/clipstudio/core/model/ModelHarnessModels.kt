@@ -37,6 +37,7 @@ data class ModelBundleSpec(
   val license: String,
   val preferredBackend: LlmBackend,
   val files: List<ModelArtifactFile>,
+  val runnableOnDevice: Boolean = true,
 ) {
   val defaultFiles: List<ModelArtifactFile>
     get() = files.filter { it.downloadByDefault }
@@ -141,4 +142,31 @@ data class VideoAvatarHarnessState(
   val subgraphs: List<DittoSubgraphStatus> = emptyList(),
   val lastFrameTimeMs: Float = 0f,
   val lastError: String? = null,
+)
+
+@Serializable
+enum class PlayAiPackStatus {
+  UNKNOWN,
+  NOT_INSTALLED,
+  PENDING,
+  WAITING_FOR_WIFI,
+  REQUIRES_USER_CONFIRMATION,
+  DOWNLOADING,
+  TRANSFERRING,
+  COMPLETED,
+  FAILED,
+  CANCELED,
+}
+
+@Serializable
+data class PlayAiPackState(
+  val packName: String,
+  val displayName: String,
+  val modality: ModelModality,
+  val status: PlayAiPackStatus = PlayAiPackStatus.UNKNOWN,
+  val bytesDownloaded: Long = 0L,
+  val totalBytesToDownload: Long = 0L,
+  val transferProgressPercent: Int = 0,
+  val assetsPath: String? = null,
+  val errorCode: Int = 0,
 )

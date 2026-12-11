@@ -87,7 +87,9 @@ class SparkScriptParserAndHarnessTest {
 
     for (bundle in bundles) {
       for (file in bundle.files) {
-        assertTrue("Non-HF URL in ${bundle.id}/${file.id}: ${file.url}", file.url.startsWith("https://huggingface.co/"))
+        val validOrigin = file.url.startsWith("https://huggingface.co/") ||
+          file.url.startsWith("https://github.com/maceip/AiClipStudio/releases/download/")
+        assertTrue("Non-curated HTTPS URL in ${bundle.id}/${file.id}: ${file.url}", validOrigin)
         assertTrue("Invalid SHA-256 in ${bundle.id}/${file.id}", shaRegex.matches(file.sha256))
         assertTrue("Non-positive size in ${bundle.id}/${file.id}", file.sizeBytes > 0L)
         for (forbidden in forbiddenTokens) {

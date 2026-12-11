@@ -2,6 +2,8 @@ package com.clipstudio.feature.settings
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +60,7 @@ import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.designsystem.theme.StudioWarning
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
+import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.ModelDownloadManager
 import com.clipstudio.core.model.BundleDiskStatus
@@ -67,6 +72,8 @@ import com.clipstudio.core.model.LlmModelStatus
 import com.clipstudio.core.model.ModelBundleSpec
 import com.clipstudio.core.model.ModelDownloadState
 import com.clipstudio.core.model.ModelModality
+import com.clipstudio.core.model.PlayAiPackState
+import com.clipstudio.core.model.PlayAiPackStatus
 import com.clipstudio.core.model.StorageQuotaInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,6 +92,7 @@ data class ModelManagerUiState(
   val storageQuota: StorageQuotaInfo = StorageQuotaInfo(0L, 0L),
   val downloadStages: Map<String, String> = emptyMap(),
   val modalityBundles: List<Pair<ModelBundleSpec, BundleDiskStatus>> = emptyList(),
+  val playPacks: List<PlayAiPackState> = emptyList(),
   val message: String? = null,
 )
 
@@ -95,6 +103,7 @@ class ModelManagerViewModel @Inject constructor(
   private val downloadManager: ModelDownloadManager,
   private val llmEngine: LlmEngine,
   private val harnessRegistry: ModelHarnessRegistry,
+  private val playAiPackDeliveryManager: PlayAiPackDeliveryManager,
 ) : ViewModel() {
 
   private val messageFlow = MutableStateFlow<String?>(null)
@@ -107,8 +116,22 @@ class ModelManagerViewModel @Inject constructor(
     settingsRepository.settings,
     llmEngine.state,
     quotaFlow,
-    combine(stageMapFlow, messageFlow, bundlesFlow) { stages, msg, bundles -> Triple(stages, msg, bundles) },
-  ) { models, settings, engineState, quota, (stages, message, bundles) ->
+    combine(
+      stageMapFlow,
+      messageFlow,
+      bundlesFlow,
+      playAiPackDeliveryManager.packStates,
+    ) { stages, msg, bundles, packs ->
+      listOf(stages, msg, bundles, packs.values.toList())
+    },
+  ) { models, settings, engineState, quota, meta ->
+    @Suppress("UNCHECKED_CAST")
+    val stages = meta[0] as Map<String, String>
+    val message = meta[1] as String?
+    @Suppress("UNCHECKED_CAST")
+    val bundles = meta[2] as List<Pair<ModelBundleSpec, BundleDiskStatus>>
+    @Suppress("UNCHECKED_CAST")
+    val packs = meta[3] as List<PlayAiPackState>
     ModelManagerUiState(
       models = models,
       selectedBackend = settings.preferredBackend,
@@ -116,19 +139,30 @@ class ModelManagerViewModel @Inject constructor(
       storageQuota = quota,
       downloadStages = stages,
       modalityBundles = bundles,
+      playPacks = packs,
       message = message ?: engineState.lastError,
     )
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5_000),
-    initialValue = ModelManagerUiState(storageQuota = downloadManager.getStorageQuota()),
+    initialValue = ModelManagerUiState(
+      storageQuota = downloadManager.getStorageQuota(),
+      playPacks = playAiPackDeliveryManager.packStates.value.values.toList(),
+    ),
   )
 
   init {
     viewModelScope.launch {
       modelRepository.ensureSeeded()
+      playAiPackDeliveryManager.refreshPackStates()
       refreshStorageQuota()
       refreshBundleStatuses()
+    }
+    viewModelScope.launch {
+      playAiPackDeliveryManager.packStates.collect {
+        refreshBundleStatuses()
+        refreshStorageQuota()
+      }
     }
   }
 
@@ -140,6 +174,44 @@ class ModelManagerViewModel @Inject constructor(
     bundlesFlow.value = harnessRegistry.bundles()
       .filter { it.modality != ModelModality.TEXT_LLM }
       .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
+      .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
+  }
+
+  fun syncPlayPacks() {
+    viewModelScope.launch {
+      messageFlow.value = "Checking Google Play Fast-Follow AI Packs…"
+      playAiPackDeliveryManager.syncAllPacks()
+        .onSuccess { states ->
+          val ready = states.values.count { it.status == PlayAiPackStatus.COMPLETED }
+          messageFlow.value = "Play AI Packs synced: $ready/${states.size} installed on device"
+        }
+        .onFailure { err ->
+          messageFlow.value = err.message ?: "Play AI Delivery unavailable on sideloaded install"
+        }
+      refreshBundleStatuses()
+      refreshStorageQuota()
+    }
+  }
+
+  fun launchPlayConfirmation(launcher: ActivityResultLauncher<IntentSenderRequest>) {
+    if (!playAiPackDeliveryManager.launchConfirmationDialog(launcher)) {
+      messageFlow.value = "No Play confirmation dialog pending."
+    }
+  }
+
+  fun downloadHuggingFaceDemoPack() {
+    viewModelScope.launch {
+      messageFlow.value = "Queueing direct HTTPS downloads for Qwen3 0.6B + Ming-3.0 TTS…"
+      val qwen = uiState.value.models.firstOrNull { it.id == ModelHarnessRegistry.BUNDLE_QWEN3_0_6B }
+      if (qwen != null && qwen.status != LlmModelStatus.INSTALLED && qwen.status != LlmModelStatus.LOADED) {
+        startDownload(qwen)
+      }
+      harnessRegistry.findBundle(ModelHarnessRegistry.BUNDLE_MING_TTS)?.let { ming ->
+        if (!harnessRegistry.inspectBundleOnDisk(ming.id).ready) {
+          downloadBundle(ming)
+        }
+      }
+    }
   }
 
   fun downloadBundle(spec: ModelBundleSpec) {
@@ -298,6 +370,12 @@ fun ModelManagerScreen(
     if (uri != null) viewModel.importLocalWeights(uri)
   }
 
+  val playConfirmationLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.StartIntentSenderForResult(),
+  ) {
+    viewModel.syncPlayPacks()
+  }
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -330,7 +408,7 @@ fun ModelManagerScreen(
             Column {
               Text("On-Device Model Manager", style = MaterialTheme.typography.titleLarge)
               Text(
-                text = "Hugging Face litert-community · Resumable Range + SHA-256",
+                text = "Play Fast-Follow AI Packs + Direct Hugging Face HTTPS",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -343,6 +421,108 @@ fun ModelManagerScreen(
               .testTag("import_litertlm_button"),
           ) {
             Icon(Icons.Outlined.FolderOpen, contentDescription = "Import local .litertlm file")
+          }
+        }
+      }
+
+      // Google Play On-Device AI Fast-Follow Packs Card
+      item {
+        val readyPacks = uiState.playPacks.count { it.status == PlayAiPackStatus.COMPLETED }
+        val needsConfirm = uiState.playPacks.any {
+          it.status == PlayAiPackStatus.WAITING_FOR_WIFI ||
+            it.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION
+        }
+        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+              ) {
+                Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Play Fast-Follow AI Packs", style = MaterialTheme.typography.titleSmall)
+              }
+              StatusPill(
+                text = "$readyPacks/${uiState.playPacks.size} Ready",
+                accentColor = if (readyPacks == uiState.playPacks.size && readyPacks > 0) StudioSuccess else StudioInfo,
+              )
+            }
+            Text(
+              text = "Installed automatically via Google Play right after app install, or pull Text + Audio directly over HTTPS when sideloaded.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            uiState.playPacks.forEach { pack ->
+              val packStatusLabel = when (pack.status) {
+                PlayAiPackStatus.COMPLETED -> "Ready"
+                PlayAiPackStatus.DOWNLOADING -> "${pack.transferProgressPercent}%"
+                PlayAiPackStatus.TRANSFERRING -> "Unpacking"
+                PlayAiPackStatus.PENDING -> "Queued"
+                PlayAiPackStatus.WAITING_FOR_WIFI -> "Wi-Fi Wait"
+                PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> "Confirm"
+                PlayAiPackStatus.NOT_INSTALLED -> "Pending"
+                PlayAiPackStatus.FAILED -> "Error ${pack.errorCode}"
+                PlayAiPackStatus.CANCELED -> "Canceled"
+                PlayAiPackStatus.UNKNOWN -> "Local/Play"
+              }
+              val accent = when (pack.status) {
+                PlayAiPackStatus.COMPLETED -> StudioSuccess
+                PlayAiPackStatus.DOWNLOADING, PlayAiPackStatus.TRANSFERRING -> StudioInfo
+                PlayAiPackStatus.FAILED -> StudioDanger
+                else -> StudioWarning
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = pack.displayName,
+                  style = MaterialTheme.typography.labelMedium,
+                  modifier = Modifier.weight(1f),
+                )
+                StatusPill(text = packStatusLabel, accentColor = accent)
+              }
+              if (pack.status == PlayAiPackStatus.DOWNLOADING || pack.status == PlayAiPackStatus.TRANSFERRING) {
+                ExpressiveWavyProgressBar(
+                  progress = (pack.transferProgressPercent.coerceIn(0, 100) / 100f),
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              ExpressiveOutlinedPillButton(
+                text = "Sync Play Packs",
+                icon = Icons.Outlined.Sync,
+                onClick = { viewModel.syncPlayPacks() },
+              )
+              ExpressivePrimaryButton(
+                text = if (needsConfirm) "Allow Download Now" else "Direct HTTPS Demo",
+                icon = Icons.Outlined.Download,
+                onClick = {
+                  if (needsConfirm) {
+                    viewModel.launchPlayConfirmation(playConfirmationLauncher)
+                  } else {
+                    viewModel.downloadHuggingFaceDemoPack()
+                  }
+                },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("download_hf_demo_button"),
+              )
+            }
           }
         }
       }
@@ -518,11 +698,17 @@ fun ModelManagerScreen(
                   color = MaterialTheme.colorScheme.primary,
                 )
               }
-              if (!status.ready && spec.files.any { it.url.startsWith("https://") }) {
+              if (!status.ready && spec.files.isNotEmpty() && spec.files.all { it.url.startsWith("https://huggingface.co/") }) {
                 ExpressiveOutlinedPillButton(
                   text = "Download Bundle (${spec.defaultTotalBytes / (1024L * 1024L)} MB)",
                   icon = Icons.Outlined.Download,
                   onClick = { viewModel.downloadBundle(spec) },
+                )
+              } else if (!status.ready && spec.id == ModelHarnessRegistry.BUNDLE_DITTO_LITERT) {
+                Text(
+                  text = "Delivered automatically via Google Play Fast-Follow (ai_pack_video_ditto), or via adb push.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
             }

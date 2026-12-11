@@ -1,9 +1,15 @@
 package com.clipstudio.core.ml.llm
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.StatFs
+import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.clipstudio.core.data.repository.ModelRepository
@@ -92,6 +98,8 @@ class ModelDownloadWorker @AssistedInject constructor(
       ),
     )
 
+    promoteToForegroundIfPossible(modelId, fileName, if (existingBytes > 0L) "Resuming download" else "Starting download")
+
     val requestBuilder = Request.Builder().url(url)
     if (existingBytes > 0L) {
       requestBuilder.header("Range", "bytes=$existingBytes-")
@@ -100,8 +108,43 @@ class ModelDownloadWorker @AssistedInject constructor(
     val call = okHttpClient.newCall(requestBuilder.build())
     try {
       call.execute().use { response ->
-        if (!response.isSuccessful && response.code != 416) {
-          val msg = "Download failed (HTTP ${response.code})"
+        if (response.code == 416) {
+          if (expectedSize > 0L && partFile.isFile && partFile.length() == expectedSize) {
+            val actualSha = computeSha256(partFile)
+            if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
+              if (targetFile.exists()) targetFile.delete()
+              if (!partFile.renameTo(targetFile)) {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
+              }
+              modelRepository.updateModelDownload(
+                modelId = modelId,
+                status = LlmModelStatus.INSTALLED,
+                downloadedBytes = targetFile.length(),
+                localPath = targetFile.absolutePath,
+                verifiedSha256 = actualSha,
+              )
+              return@withContext Result.success(
+                workDataOf(
+                  KEY_MODEL_ID to modelId,
+                  KEY_LOCAL_PATH to targetFile.absolutePath,
+                  KEY_VERIFIED_SHA256 to actualSha,
+                ),
+              )
+            }
+          }
+          partFile.delete()
+          val msg = "Resume offset expired (HTTP 416). Tap retry to download cleanly."
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, 0L, null, null)
+          return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
+        }
+
+        if (!response.isSuccessful) {
+          val msg = if (response.code == 404) {
+            "Remote release asset not found (HTTP 404). Install via Play Fast-Follow or push weights with adb."
+          } else {
+            "Download failed (HTTP ${response.code})"
+          }
           modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
           return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
         }
@@ -199,6 +242,39 @@ class ModelDownloadWorker @AssistedInject constructor(
     }
   }
 
+  private suspend fun promoteToForegroundIfPossible(
+    modelId: String,
+    fileName: String,
+    stage: String,
+  ) {
+    runCatching {
+      val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
+        val channel = NotificationChannel(
+          DOWNLOAD_CHANNEL_ID,
+          "On-Device AI Model Downloads",
+          NotificationManager.IMPORTANCE_LOW,
+        )
+        manager.createNotificationChannel(channel)
+      }
+      val notification = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setContentTitle("Downloading $fileName")
+        .setContentText(stage)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setProgress(0, 0, true)
+        .build()
+      val notificationId = modelId.hashCode().let { if (it == 0) 9001 else it }
+      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+      } else {
+        ForegroundInfo(notificationId, notification)
+      }
+      setForeground(info)
+    }
+  }
+
   companion object {
     const val KEY_MODEL_ID = "model_id"
     const val KEY_DOWNLOAD_URL = "download_url"
@@ -214,6 +290,7 @@ class ModelDownloadWorker @AssistedInject constructor(
     const val KEY_VERIFIED_SHA256 = "verified_sha256"
     const val KEY_ERROR = "error"
     const val TAG_MODEL_DOWNLOAD = "clipstudio_model_download"
+    const val DOWNLOAD_CHANNEL_ID = "clipstudio_model_downloads"
     const val MIN_STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
 
     fun uniqueWorkName(modelId: String): String = "model_download_$modelId"

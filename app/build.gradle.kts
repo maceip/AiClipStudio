@@ -78,6 +78,13 @@ android {
       useLegacyPackaging = false
     }
   }
+
+  assetPacks += setOf(
+    ":ai_pack_text_qwen3",
+    ":ai_pack_audio_ming_lm",
+    ":ai_pack_audio_ming_vocoder",
+    ":ai_pack_video_ditto",
+  )
 }
 
 secrets {

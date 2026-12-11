@@ -22,7 +22,10 @@ import javax.inject.Singleton
 @Singleton
 class ModelHarnessRegistry @Inject constructor(
   @ApplicationContext private val context: Context,
+  private val playAiPackDeliveryManager: PlayAiPackDeliveryManager,
 ) {
+  constructor(context: Context) : this(context, PlayAiPackDeliveryManager(context))
+
   fun appModelsRoot(): File = File(context.filesDir, "models").apply { mkdirs() }
 
   fun sideloadModelsRoot(): File = File(SIDELOAD_ROOT)
@@ -32,26 +35,34 @@ class ModelHarnessRegistry @Inject constructor(
   fun findBundle(bundleId: String): ModelBundleSpec? =
     Companion.allBundles().firstOrNull { it.id == bundleId }
 
+  private fun hasNonPartFiles(dir: File?): Boolean =
+    dir != null &&
+      dir.isDirectory &&
+      (dir.listFiles()?.any { !it.name.endsWith(".part") && it.name != ".gitkeep" } == true)
+
   fun resolveBundleDirectory(bundleId: String): File {
     val appDir = File(appModelsRoot(), bundleId)
+    val playDir = playAiPackDeliveryManager.resolveBundleDirectory(bundleId)
     val sideloadDir = File(sideloadModelsRoot(), bundleId)
     val mappedAlias = SIDELOAD_ALIASES[bundleId]?.let { File(sideloadModelsRoot(), it) }
     return when {
-      appDir.isDirectory && (appDir.listFiles()?.isNotEmpty() == true) -> appDir
-      sideloadDir.isDirectory && (sideloadDir.listFiles()?.isNotEmpty() == true) -> sideloadDir
-      mappedAlias != null && mappedAlias.isDirectory && (mappedAlias.listFiles()?.isNotEmpty() == true) -> mappedAlias
+      hasNonPartFiles(appDir) -> appDir
+      hasNonPartFiles(playDir) -> playDir!!
+      hasNonPartFiles(sideloadDir) -> sideloadDir
+      hasNonPartFiles(mappedAlias) -> mappedAlias!!
       else -> appDir
     }
   }
 
   /**
    * Resolves a single-file `.litertlm` across `filesDir/models/`, `filesDir/models/<bundleId>/`,
-   * and `/data/local/tmp/clipstudio/models/text-llm/`.
+   * Play Fast-Follow AI Packs, and `/data/local/tmp/clipstudio/models/text-llm/`.
    */
   fun resolveSingleFileModel(fileName: String): File? {
-    val candidates = listOf(
+    val candidates = listOfNotNull(
       File(appModelsRoot(), fileName),
       File(File(appModelsRoot(), "text-llm"), fileName),
+      playAiPackDeliveryManager.resolveTextModelFromPlayPack(fileName),
       File(File(sideloadModelsRoot(), "text-llm"), fileName),
       File(sideloadModelsRoot(), fileName),
     )
@@ -63,14 +74,16 @@ class ModelHarnessRegistry @Inject constructor(
       ?: return BundleDiskStatus(bundleId, "", false, 0, 0, listOf("Unknown bundle: $bundleId"), 0L, 0L)
     val root = resolveBundleDirectory(bundleId)
 
-    // For locally converted Ditto LiteRT runtime subgraphs, inspect the 6 .tflite slots directly
+    // For Ditto LiteRT runtime subgraphs (Play AI Pack, Direct HTTPS, or adb sideload)
     if (bundleId == BUNDLE_DITTO_LITERT) {
+      val playDir = playAiPackDeliveryManager.resolveDittoDirectoryFromPlayPack()
       val missing = mutableListOf<String>()
       var present = 0
       var presentBytes = 0L
       DittoSubgraphSlot.entries.forEach { slot ->
-        val candidates = listOf(
+        val candidates = listOfNotNull(
           File(root, slot.fileName),
+          playDir?.let { File(it, slot.fileName) },
           File(File(context.filesDir, "avatar_models"), slot.fileName),
           File(File(sideloadModelsRoot(), "ditto-talkinghead-litert"), slot.fileName),
         )
@@ -84,13 +97,13 @@ class ModelHarnessRegistry @Inject constructor(
       }
       return BundleDiskStatus(
         bundleId = bundleId,
-        rootPath = root.absolutePath,
+        rootPath = (playDir ?: root).absolutePath,
         ready = missing.isEmpty(),
         presentFiles = present,
         totalFiles = DittoSubgraphSlot.entries.size,
         missingFiles = missing,
         presentBytes = presentBytes,
-        totalBytes = presentBytes,
+        totalBytes = spec.defaultTotalBytes.coerceAtLeast(presentBytes),
       )
     }
 
@@ -156,8 +169,10 @@ class ModelHarnessRegistry @Inject constructor(
   }
 
   fun resolveDittoSubgraphFile(slot: DittoSubgraphSlot): File? {
-    val dirs = listOf(
+    val playDir = playAiPackDeliveryManager.resolveDittoDirectoryFromPlayPack()
+    val dirs = listOfNotNull(
       resolveBundleDirectory(BUNDLE_DITTO_LITERT),
+      playDir,
       File(context.filesDir, "avatar_models"),
       File(sideloadModelsRoot(), BUNDLE_DITTO_LITERT),
     )
@@ -305,6 +320,7 @@ class ModelHarnessRegistry @Inject constructor(
         repoId = "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         license = "Apache-2.0",
         preferredBackend = LlmBackend.CPU,
+        runnableOnDevice = false,
         files = listOf(
           ModelArtifactFile("qwen3-tts-1.7b-config", "config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/config.json", 4_494L, "b4f01752d15a488abde3e1ab44723ae4f4b9e68a4037257b098b3737893cc1f9"),
           ModelArtifactFile("qwen3-tts-1.7b-gen-config", "generation_config.json", "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main/generation_config.json", 245L, "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"),
@@ -326,6 +342,7 @@ class ModelHarnessRegistry @Inject constructor(
         repoId = "local/tools/model-pipeline/export_qwen3_tts_litert.py",
         license = "Apache-2.0",
         preferredBackend = LlmBackend.GPU,
+        runnableOnDevice = false,
         files = emptyList(),
       ),
       ModelBundleSpec(
@@ -335,6 +352,7 @@ class ModelHarnessRegistry @Inject constructor(
         repoId = "digital-avatar/ditto-talkinghead",
         license = "Apache-2.0",
         preferredBackend = LlmBackend.GPU,
+        runnableOnDevice = false,
         files = listOf(
           ModelArtifactFile("ditto-appearance", "ditto_pytorch/models/appearance_extractor.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/appearance_extractor.pth", 3_387_959L, "5279bb8654293dbdf327030b397f107237dd9212fb11dd75b83dfb635211ceb5", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
           ModelArtifactFile("ditto-motion", "ditto_pytorch/models/motion_extractor.pth", "https://huggingface.co/digital-avatar/ditto-talkinghead/resolve/main/ditto_pytorch/models/motion_extractor.pth", 112_545_506L, "251e6a94ad667a1d0c69526d292677165110ef7f0cf0f6d199f0e414e8aa0ca5", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
@@ -349,12 +367,20 @@ class ModelHarnessRegistry @Inject constructor(
       ),
       ModelBundleSpec(
         id = BUNDLE_DITTO_LITERT,
-        displayName = "Ditto TalkingHead 6-Subgraph LiteRT (2D-Sliced GPU)",
+        displayName = "Ditto TalkingHead 6-Subgraph LiteRT (Play Fast-Follow / 2D-Sliced)",
         modality = ModelModality.VIDEO_AVATAR,
-        repoId = "local/tools/model-pipeline/export_ditto_litert.py",
+        repoId = "maceip/AiClipStudio (Play AI Pack ai_pack_video_ditto)",
         license = "Apache-2.0",
         preferredBackend = LlmBackend.GPU,
-        files = emptyList(),
+        runnableOnDevice = true,
+        files = listOf(
+          ModelArtifactFile("ditto-litert-appearance", "appearance_extractor.tflite", "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/appearance_extractor.tflite", 3_973_220L, "f51db5dd32ecf880db9110b5ad66966085214a0cdbb63cb97c1be6175095d7f5", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-litert-motion", "motion_extractor.tflite", "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/motion_extractor.tflite", 112_879_928L, "327d9f4a1d037a10bba2420b8488ece8726f24eb384bad46158ce06313dc9cf9", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-litert-hubert", "hubert_streaming.tflite", "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/hubert_streaming.tflite", 512_074_304L, "eff421fb743a23f5450c58a10c1b66aad9432b316f468cab908cc5dd857e3c46", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.CPU),
+          ModelArtifactFile("ditto-litert-lmdm", "lmdm_step.tflite", "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/lmdm_step.tflite", 192_888_848L, "9dfb570330e89937180e9a7a504177b425c0e9b88e1c09e10e5ce27ada9ecc55", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-litert-warp", "warp_network_2d_sliced.tflite", "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/warp_network_2d_sliced.tflite", 192_244_452L, "c287e47eaa956c4162ed8988fc430c67dbf7c51df759b4afcab16b2b40db1ec4", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ditto-litert-decoder", "decoder_stitch.tflite", "https://github.com/maceip/AiClipStudio/releases/download/ditto-litert-v1/decoder_stitch.tflite", 221_686_096L, "0d6408f2ebdf7f1dcba3a0211e5c8cb945a29f45eae88ce29bca788e4f06a64d", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+        ),
       ),
     )
   }

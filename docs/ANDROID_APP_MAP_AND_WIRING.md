@@ -155,3 +155,61 @@ All public `maceip` Android & ML repos were searched for S3 buckets, LiteRT patt
   ./gradlew :app:connectedDebugAndroidTest --console=plain
   ```
 
+---
+
+## 7. Google Play for On-Device AI — Fast-Follow AI Pack Delivery
+
+To deliver all three AI modalities (Text Gen, Audio Gen, and Ditto TalkingHead Video Gen) automatically on phone right after Play Store installation—with zero workstation or `adb` required—AiClipStudio bundles four `com.android.ai-pack` modules configured with `deliveryType = "fast-follow"` and `com.google.android.play:ai-delivery:0.2.0-beta01`:
+
+### AI Pack Topology & Size Budgets (Play Limits: <= 1.5 GB/pack compressed, <= 4.0 GB total `.aab`)
+
+1. **HuBERT INT8 Weight-Only Quantization (`tools/model-pipeline/quantize_ditto_for_play.py`)**:
+   - `hubert_streaming.tflite` quantized via `ai_edge_quantizer` `weight_only_wi8_afp32()`: **`1,454,599,728` B (`1387.21 MiB`) -> `512,074,304` B (`488.35 MiB`)**.
+   - Passed `inspect_tflite.py` (`0` tensors with rank `> 4`, `0` Flex ops, `0` high-risk GPU fallback ops) and FP32 parity check (`shape=(19, 1024)`, `max_abs_diff=0.17741`, `cosine_sim=0.999249`).
+2. **Ming-3.0 Split Across Two AI Packs & Merged Zero-Copy**:
+   - Split cleanly under the 1.5 GB pack cap into `:ai_pack_audio_ming_lm` (10 files: `lm2_wfp16.tflite`, `embed_tokens_f16.bin`, tokenizers, configs) and `:ai_pack_audio_ming_vocoder` (5 files: `agg_r4b_wfp16.tflite`, `flow_r4b_s10_wfp16.tflite`, `dec_c16_wfp16.tflite`, `temb_epss10.bin`, `istft_window.bin`).
+   - `PlayAiPackDeliveryManager.mergeSplitMingPacksIfReady()` links all 15 files into `filesDir/models/audio-tts-ming` via zero-copy `Os.symlink` (`Files.createSymbolicLink` fallback), automatically replacing dangling/rotated symlinks when Play updates pack directories.
+3. **Verified `app/build/outputs/bundle/debug/app-debug.aab` Audit**:
+   - **Total `.aab` on disk**: **`3,367,048,104` B (`3.367 GB`)** (< 4.0 GB limit).
+   - `ai_pack_text_qwen3` (`Qwen3-0.6B.litertlm`, 1 asset): `613,723,233 B` raw / **`538,160,964 B` (`538.16 MB`)** compressed.
+   - `ai_pack_audio_ming_lm` (Ming LM + embeddings + tokenizer, 10 assets): `1,003,842,093 B` raw / **`765,565,454 B` (`765.57 MB`)** compressed.
+   - `ai_pack_audio_ming_vocoder` (Ming aggregator + flow + vocoder, 5 assets): `1,131,218,295 B` raw / **`871,010,562 B` (`871.01 MB`)** compressed.
+   - `ai_pack_video_ditto` (6 Ditto `.tflite` subgraphs, 6 assets): `1,235,747,834 B` raw / **`1,114,538,373 B` (`1114.54 MB`)** compressed.
+   - `base`: `223,819,061 B` raw / `77,586,043 B` (`77.59 MB`) compressed.
+
+### Runtime Orchestration & Sideloaded Fallback
+
+- **`MainActivity`** initializes `PlayAiPackDeliveryManager.startMonitoringAndFetchFastFollowPacks()` on startup, handles `Waiting for Wi-Fi` / `Requires User Confirmation` via `ActivityResultLauncher<IntentSenderRequest>`, and calls `llmEngine.autoLoadInstalledModel(...)` automatically when `ai_pack_text_qwen3` reaches `COMPLETED`.
+- **`ModelHarnessRegistry`** resolves `PlayAiPackDeliveryManager` locations alongside `filesDir/models` (filtering out partial `.part` files) and `/data/local/tmp/clipstudio/models/`. Raw source bundles (`audio-tts-qwen3-1.7b`, `video-avatar-ditto`) carry `runnableOnDevice = false`.
+- **`ModelManagerScreen`** renders per-pack Play AI Delivery statuses with `Sync Play Packs` / `Allow Download Now`, plus **`Direct HTTPS Demo`** (WorkManager + OkHttp Range + SHA-256 + `FOREGROUND_SERVICE_DATA_SYNC`) pulling Text (`Qwen3-0.6B.litertlm`) and Audio (`Ming-3.0-tts-0.5B`) directly from Hugging Face on sideloaded APKs.
+
+### Post-Change Verification (Play Fast-Follow Integration)
+
+- **Source & LiteRT Model Verification (`./scripts/download-models.sh --verify-only` + `--only ditto-talkinghead-litert --include-optional --verify-only`)**: **`38/38 valid`** + **`6/6 valid`**.
+- **Unit Tests & Roborazzi (`./gradlew testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:compileReleaseKotlin --console=plain --max-workers=2`)**:
+  - **Unit Tests**: **`52 / 52` passed (`0` failures, `0` errors, `0` skipped)**:
+    - `:app`: `14/14` (`Nav3BackStackTest`: 6, `ClipStudioScreenshotTest`: 8)
+    - `:core:data`: `5/5` (`ClipStudioDaoTest`)
+    - `:core:media`: `6/6` (`StudioCompositionPlannerTest`)
+    - `:core:ml`: `12/12` (`MingAudioFrontendTest`: 4, `PlayAiPackDeliveryTest`: 3, `SparkScriptParserAndHarnessTest`: 5)
+    - `:feature:library`: `2/2` (`LibraryViewModelTest`)
+    - `:feature:spark`: `13/13` (`SparkViewModelTest`)
+  - **APKs**: `app-debug.apk` (`223,389,280` B / `213.0 MiB`, `libomni_runner.so` `45,997,952` B `Stored` uncompressed), `app-debug-androidTest.apk` (`3,782,093` B / `3.6 MiB`).
+
+### Building `.aab` for Play Internal App Sharing / Play Console Release
+
+```bash
+# Stage packs via zero-copy hardlinks (assets stay git-ignored)
+./scripts/stage-play-ai-packs.sh
+
+# Build signed debug AAB for Play Internal App Sharing
+./gradlew :app:bundleDebug --console=plain --max-workers=2
+
+# Or build release AAB for Play Console Internal Testing (requires KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD)
+./gradlew :app:bundleRelease --console=plain --max-workers=2
+
+# Clean staged links from working tree before committing
+./scripts/stage-play-ai-packs.sh --clean
+```
+
+

@@ -28,4 +28,8 @@ models/
 *.part
 .venv*/
 __pycache__/
+ai_pack_*/src/main/assets/*
+!ai_pack_*/src/main/assets/.gitkeep
+*.aab
+*.apk
 

@@ -19,6 +19,8 @@ dependencies {
   implementation(libs.androidx.hilt.work)
   ksp(libs.androidx.hilt.compiler)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.activity.compose)
+  api(libs.play.ai.delivery)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.json)
 

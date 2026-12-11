@@ -39,4 +39,8 @@ include(":feature:editor")
 include(":feature:render")
 include(":feature:settings")
 include(":baselineprofile")
+include(":ai_pack_text_qwen3")
+include(":ai_pack_audio_ming_lm")
+include(":ai_pack_audio_ming_vocoder")
+include(":ai_pack_video_ditto")
 
