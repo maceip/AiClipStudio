@@ -22,6 +22,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.RenderQueueRepository
+import com.clipstudio.core.media.R
 import com.clipstudio.core.media.transformer.ClipTransformerEngine
 import com.clipstudio.core.media.transformer.StudioCompositionExportRequest
 import com.clipstudio.core.model.CreatorCloneProfile
@@ -226,11 +227,11 @@ class RenderClipWorker @AssistedInject constructor(
     val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
       .setContentTitle("Rendering $clipTitle")
       .setContentText(stage)
-      .setSmallIcon(android.R.drawable.stat_sys_download)
+      .setSmallIcon(R.drawable.ic_notif_render)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setProgress(100, progress.coerceIn(0, 100), progress <= 0)
-      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel Render", cancelIntent)
+      .addAction(R.drawable.ic_notif_cancel, "Cancel Render", cancelIntent)
       .build()
 
     return ForegroundInfo(

@@ -24,11 +24,10 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AssistChip
@@ -739,7 +738,7 @@ fun VoiceRecordScreenContent(
               if (rec.isRecording) {
                 ExpressiveOutlinedPillButton(
                   text = if (rec.isPaused) "Resume" else "Pause",
-                  icon = if (rec.isPaused) Icons.Rounded.PlayArrow else Icons.Outlined.Pause,
+                  icon = if (rec.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                   onClick = onTogglePauseResume,
                   modifier = Modifier
                     .weight(1f)
@@ -750,7 +749,7 @@ fun VoiceRecordScreenContent(
                 val isPlayingThis = rec.isPlayingPreview && rec.playingPath == activeTakePath
                 ExpressiveOutlinedPillButton(
                   text = if (isPlayingThis) "Stop" else "Play Take",
-                  icon = if (isPlayingThis) Icons.Outlined.Stop else Icons.Rounded.PlayArrow,
+                  icon = if (isPlayingThis) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                   enabled = !activeTakePath.isNullOrBlank(),
                   onClick = { onToggleBeatPlayback(activeTakePath) },
                   modifier = Modifier.weight(1f),
@@ -965,7 +964,7 @@ fun VoiceRecordScreenContent(
                   onClick = { onToggleBeatPlayback(beat.voiceoverPath) },
                   leadingIcon = {
                     Icon(
-                      if (isPlayingThisBeat) Icons.Outlined.Stop else Icons.Rounded.PlayArrow,
+                      if (isPlayingThisBeat) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                       contentDescription = null,
                       modifier = Modifier.size(16.dp),
                     )

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Broadcast viewfinder frame with evenOdd Play cutout for Android status bar notification silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M4.5,5.5 H19.5 A2.5,2.5 0 0 1 22,8 V16 A2.5,2.5 0 0 1 19.5,18.5 H4.5 A2.5,2.5 0 0 1 2,16 V8 A2.5,2.5 0 0 1 4.5,5.5 Z M10,8.7 V15.3 L15.8,12 Z" />
+</vector>

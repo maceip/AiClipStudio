@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Material You themed monochrome silhouette with Palm webOS subtle tilt and evenOdd play + spark cutouts -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-5"
+        android:scaleX="0.91"
+        android:scaleY="0.91">
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M30,31 H78 A7,7 0 0 1 85,38 V70 A7,7 0 0 1 78,77 H30 A7,7 0 0 1 23,70 V38 A7,7 0 0 1 30,31 Z M46,43 V65 L65,54 Z M73,37 L74.8,41.2 L79,43 L74.8,44.8 L73,49 L71.2,44.8 L67,43 L71.2,41.2 Z" />
+    </group>
+</vector>
