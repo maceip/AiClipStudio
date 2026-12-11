@@ -1,5 +1,6 @@
 package com.clipstudio.feature.library
 
+import androidx.compose.foundation.layout.width
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -283,7 +284,7 @@ private fun LibraryHeaderBanner(
             overflow = TextOverflow.Ellipsis,
           )
           Text(
-            text = "$clipCount stories · On-device production",
+            text = if (clipCount == 1) "1 clip" else "$clipCount clips",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -308,7 +309,7 @@ private fun LibraryHeaderBanner(
               modifier = Modifier.size(15.dp),
             )
             Text(
-              text = if (engineReady) "LiteRT · ${backendLabel.substringBefore(" ")}" else "Models",
+              text = "Models",
               style = MaterialTheme.typography.labelSmall,
               maxLines = 1,
             )
@@ -321,10 +322,11 @@ private fun LibraryHeaderBanner(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        StatusPill(
-          text = if (engineReady) "LiteRT-LM Active" else "Local Studio Ready",
-          accentColor = if (engineReady) StudioSuccess else MaterialTheme.colorScheme.primary,
-        )
+        if (engineReady) {
+          StatusPill(text = "Writing model loaded", accentColor = StudioSuccess)
+        } else {
+          Spacer(Modifier.width(1.dp))
+        }
         ExpressivePrimaryButton(
           text = "New Spark",
           icon = Icons.Rounded.AutoAwesome,
@@ -365,10 +367,10 @@ private fun LibraryHeaderBanner(
             )
             Text(
               text = when {
-                hasVoiceClone && hasVideoClone -> "Voice & Video Ready"
-                hasVoiceClone -> "Voice Ready · Add Video"
-                hasVideoClone -> "Video Ready · Add Voice"
-                else -> "Set up Voice & Video"
+                hasVoiceClone && hasVideoClone -> "Your voice and face are set up"
+                hasVoiceClone -> "Voice is set up · add your face"
+                hasVideoClone -> "Face is set up · add your voice"
+                else -> "Set up your voice and face"
               },
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurface,

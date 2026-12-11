@@ -603,7 +603,7 @@ fun ModelManagerScreen(
                 text = when {
                   uiState.engineState.isLoading -> "Initializing…"
                   uiState.engineState.mode == LlmEngineMode.LITERT_ON_DEVICE -> "Loaded · ${uiState.engineState.backend.name}"
-                  else -> "Fallback Active"
+                  else -> "Not loaded"
                 },
                 accentColor = if (uiState.engineState.mode == LlmEngineMode.LITERT_ON_DEVICE) StudioSuccess else StudioInfo,
               )
