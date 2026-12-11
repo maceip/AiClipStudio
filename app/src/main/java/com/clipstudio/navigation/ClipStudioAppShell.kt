@@ -8,7 +8,14 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
@@ -31,7 +38,6 @@ import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.SupportingPaneSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberSupportingPaneSceneStrategy
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -70,17 +76,12 @@ enum class TopLevelDestination(
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
 ) {
+  // Order follows how a clip is made: write it, give it a voice, give it a face, export it.
   LIBRARY(
     key = StudioNavKey.Library,
     label = "Library",
     selectedIcon = Icons.Filled.VideoLibrary,
     unselectedIcon = Icons.Outlined.VideoLibrary,
-  ),
-  CLONES(
-    key = StudioNavKey.CloneStudio(),
-    label = "Clones",
-    selectedIcon = Icons.Filled.FaceRetouchingNatural,
-    unselectedIcon = Icons.Outlined.FaceRetouchingNatural,
   ),
   SPARK(
     key = StudioNavKey.Spark(),
@@ -88,9 +89,21 @@ enum class TopLevelDestination(
     selectedIcon = Icons.Filled.AutoAwesome,
     unselectedIcon = Icons.Outlined.AutoAwesome,
   ),
-  RENDER(
+  VOICE(
+    key = StudioNavKey.CloneStudio(CLONE_STUDIO_VOICE_TAB),
+    label = "Voice",
+    selectedIcon = Icons.Filled.Mic,
+    unselectedIcon = Icons.Outlined.Mic,
+  ),
+  AVATAR(
+    key = StudioNavKey.CloneStudio(CLONE_STUDIO_AVATAR_TAB),
+    label = "Avatar",
+    selectedIcon = Icons.Filled.FaceRetouchingNatural,
+    unselectedIcon = Icons.Outlined.FaceRetouchingNatural,
+  ),
+  CLIP(
     key = StudioNavKey.RenderQueue,
-    label = "Render",
+    label = "Clip",
     selectedIcon = Icons.Filled.MovieCreation,
     unselectedIcon = Icons.Outlined.MovieCreation,
   ),
@@ -101,6 +114,9 @@ enum class TopLevelDestination(
     unselectedIcon = Icons.Outlined.Settings,
   ),
 }
+
+private const val CLONE_STUDIO_VOICE_TAB = 0
+private const val CLONE_STUDIO_AVATAR_TAB = 1
 
 internal fun computeStudioPaneDirective(
   base: PaneScaffoldDirective,
@@ -132,10 +148,11 @@ class ClipStudioBackStackController(
   val size: Int get() = backStack.size
 
   val activeTopLevel: TopLevelDestination
-    get() = when (backStack.lastOrNull()) {
-      is StudioNavKey.CloneStudio -> TopLevelDestination.CLONES
+    get() = when (val key = backStack.lastOrNull()) {
+      is StudioNavKey.CloneStudio ->
+        if (key.initialTab == CLONE_STUDIO_AVATAR_TAB) TopLevelDestination.AVATAR else TopLevelDestination.VOICE
       is StudioNavKey.Spark, is StudioNavKey.SparkPreview -> TopLevelDestination.SPARK
-      is StudioNavKey.RenderQueue -> TopLevelDestination.RENDER
+      is StudioNavKey.RenderQueue -> TopLevelDestination.CLIP
       is StudioNavKey.Settings, is StudioNavKey.ModelManager -> TopLevelDestination.SETTINGS
       else -> TopLevelDestination.LIBRARY
     }
@@ -266,32 +283,12 @@ fun ClipStudioAppShell() {
 
   SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedTransitionScope provides this) {
-      NavigationSuiteScaffold(
-        navigationSuiteItems = {
-          TopLevelDestination.entries.forEach { dest ->
-            val selected = activeTopLevel == dest
-            item(
-              selected = selected,
-              onClick = {
-                navController.switchTopLevel(
-                  target = dest.key,
-                  expandedWindow = windowConfig.isExpandedDesktopOrTablet,
-                )
-              },
-              icon = {
-                Icon(
-                  imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                  contentDescription = dest.label,
-                )
-              },
-              label = { Text(dest.label) },
-            )
-          }
-        },
-        modifier = Modifier.fillMaxSize(),
-      ) {
+      val hazeState = rememberHazeState()
+      val tabBarVisibility = remember { TabBarScrollVisibility() }
+      Box(modifier = Modifier.fillMaxSize().nestedScroll(tabBarVisibility)) {
         NavDisplay(
           backStack = backStack,
+          modifier = Modifier.fillMaxSize().hazeSource(hazeState),
           onBack = { navController.popBack() },
           sharedTransitionScope = this@SharedTransitionLayout,
           entryDecorators = listOf(
@@ -475,7 +472,20 @@ fun ClipStudioAppShell() {
               ModelManagerScreen(onBack = { navController.popBack() })
             }
           },
-          modifier = Modifier.fillMaxSize(),
+        )
+        FloatingGlassTabBar(
+          destinations = TopLevelDestination.entries,
+          active = activeTopLevel,
+          hazeState = hazeState,
+          hiddenFraction = tabBarVisibility.hiddenFraction,
+          onSelect = { dest ->
+            tabBarVisibility.show()
+            navController.switchTopLevel(
+              target = dest.key,
+              expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+            )
+          },
+          modifier = Modifier.align(Alignment.BottomCenter),
         )
       }
     }
