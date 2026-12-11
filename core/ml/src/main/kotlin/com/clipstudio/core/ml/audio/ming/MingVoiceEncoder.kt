@@ -119,6 +119,11 @@ object MingVoiceEncoder {
     return run1(env, File(dir, SPEAKER_FILE), "spk_wav", mapOf("wave" to input, "mask" to mask), 2)[0]
   }
 
+  fun speakerEmbedding(dir: File, wave: FloatArray): FloatArray {
+    val env = Environment.create()
+    return try { speakerEmbedding(env, dir, wave) } finally { runCatching { env.close() } }
+  }
+
   private fun open(env: Environment, file: File): CompiledModel {
     require(hasValidTfliteHeader(file)) { "The voice cloning model is not installed on this phone yet (${file.name})." }
     val opts = CompiledModel.Options(Accelerator.CPU).also {

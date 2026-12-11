@@ -9,7 +9,6 @@ import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.AudioSynthesisRequest
 import com.clipstudio.core.model.LlmBackend
-import com.google.ai.edge.litert.Environment
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -89,10 +88,9 @@ class VoiceCloneLiveTest {
       assertTrue("cloned speech is silent", rms(clonedPcm.samples) > 0.01)
 
       // 3) Whose voice is it?
-      val env = Environment.create()
-      val refEmb = MingVoiceEncoder.speakerEmbedding(env, modelDir, clip(PcmAudioResampler.parsePcm16MonoWav(refWav).samples))
-      val cloneEmb = MingVoiceEncoder.speakerEmbedding(env, modelDir, clip(clonedPcm.samples))
-      val builtinEmb = MingVoiceEncoder.speakerEmbedding(env, modelDir, clip(builtinPcm.samples))
+      val refEmb = MingVoiceEncoder.speakerEmbedding(modelDir, clip(PcmAudioResampler.parsePcm16MonoWav(refWav).samples))
+      val cloneEmb = MingVoiceEncoder.speakerEmbedding(modelDir, clip(clonedPcm.samples))
+      val builtinEmb = MingVoiceEncoder.speakerEmbedding(modelDir, clip(builtinPcm.samples))
       val simClone = cosine(cloneEmb, refEmb)
       val simBuiltin = cosine(builtinEmb, refEmb)
       val report = "clone_ms=$cloneMs synth_ms=${cloned.getOrThrow().inferenceTimeMs} audio_ms=${clonedPcm.durationMs} " +

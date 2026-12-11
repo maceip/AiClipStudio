@@ -1,5 +1,8 @@
 package com.clipstudio.navigation
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
@@ -285,7 +288,7 @@ fun ClipStudioAppShell() {
     CompositionLocalProvider(LocalSharedTransitionScope provides this) {
       val hazeState = rememberHazeState()
       val tabBarVisibility = remember { TabBarScrollVisibility() }
-      Box(modifier = Modifier.fillMaxSize().nestedScroll(tabBarVisibility)) {
+      Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.nestedScroll(tabBarVisibility)) {
         NavDisplay(
           backStack = backStack,
           modifier = Modifier.fillMaxSize().hazeSource(hazeState),
