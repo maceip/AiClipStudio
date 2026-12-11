@@ -139,9 +139,6 @@ class LiteRtDittoAvatarHarness @Inject constructor(
 
           val targetAccel = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
           enrollmentAppearance = compileSubgraph(appFile, targetAccel, warmUp = true)
-          // Motion extractor runs on CPU (XNNPACK): on Tensor G6 the OpenCL delegate returns all-NaN
-          // pose/keypoint outputs for real portraits, while CPU matches the PyTorch reference. It runs
-          // once per enrollment, so the latency cost is negligible.
           enrollmentMotion = compileSubgraph(motFile, targetAccel, warmUp = true)
           _state.update { it.copy(isEnrollmentLoaded = true) }
           updateSubgraphsLocked()
@@ -229,7 +226,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           runtimeHubert = compileSubgraph(hubertFile, AvatarAccelerator.CPU, warmUp = true)
           runtimeLmdm = compileSubgraph(lmdmFile, gpuOrCpu, warmUp = true)
           // Warp runs on CPU (XNNPACK): on Pixel 11 Pro XL / Tensor G6 the LiteRT OpenCL delegate accepts
-          // all 959 warp nodes and then SIGSEGVs natively during delegate init, which cannot be caught
+          // all 959 warp nodes and then SIGSEGVs natively during delegate init (FP16 and FP32 alike), which cannot be caught
           // by the GPU -> CPU cascade. Uses the slot default so it follows DittoSubgraphSlot.
           runtimeWarp = compileSubgraph(warpFile, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator, warmUp = true)
           runtimeDecoder = compileSubgraph(decoderFile, gpuOrCpu, warmUp = true)
@@ -294,7 +291,6 @@ class LiteRtDittoAvatarHarness @Inject constructor(
         hubert.inputs.first().writeFloat(pcm16kWindow6400)
         hubert.model.run(hubert.inputs, hubert.outputs)
         val audioFeat = hubert.outputs.first().readFloat()
-        logStats("fRef", fRef); logStats("mRef", mRef); logStats("kpSource", kpSource); logStats("kpCanonical", kpCanonical); logStats("hubert", audioFeat)
 
         // 2. Motion Diffusion (LMDM) -> driving keypoints [1, 1, 21, 3] (GPU)
         val kpDriving = runLmdmStep(
@@ -303,19 +299,16 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           mRef = mRef,
           kpCanonical = kpCanonical,
         )
-        logStats("kpDriving", kpDriving)
 
         // 3. 2D-Sliced 4D Warp Network -> warped [1, 256, 64, 64] (GPU)
         writeWarpInputs(warp, fRef, kpDriving, kpSource)
         warp.model.run(warp.inputs, warp.outputs)
         val warpedFeatures = warp.outputs.first().readFloat()
-        logStats("warp", warpedFeatures)
 
         // 4. Decoder + Stitch -> [1, 3, 256, 256] frame (GPU)
         decoder.inputs.first().writeFloat(fitToSize(warpedFeatures, decoder.inputSizes.firstOrNull() ?: warpedFeatures.size))
         decoder.model.run(decoder.inputs, decoder.outputs)
         val rgbOut = decoder.outputs.first().readFloat()
-        logStats("rgb", rgbOut)
 
         val bitmap = floatChwToBitmap(rgbOut, PORTRAIT_SIZE, PORTRAIT_SIZE)
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
@@ -600,12 +593,6 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     return FloatArray(targetSize).also { dst ->
       System.arraycopy(src, 0, dst, 0, minOf(src.size, targetSize))
     }
-  }
-
-  private fun logStats(tag: String, v: FloatArray) {
-    var mn = Float.MAX_VALUE; var mx = -Float.MAX_VALUE; var sum = 0.0; var bad = 0
-    for (x in v) { if (x.isNaN() || x.isInfinite()) { bad++ } else { if (x < mn) mn = x; if (x > mx) mx = x; sum += x } }
-    android.util.Log.i("DittoStats", "$tag n=${v.size} min=$mn max=$mx mean=${sum / maxOf(1, v.size - bad)} nonFinite=$bad")
   }
 
   private fun requireSubgraph(slot: DittoSubgraphSlot): File {
