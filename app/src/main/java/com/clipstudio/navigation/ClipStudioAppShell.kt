@@ -11,10 +11,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.FaceRetouchingNatural
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -22,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
 import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.navigation.BackNavigationBehavior
 import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
@@ -50,6 +53,7 @@ import com.clipstudio.core.designsystem.theme.LocalStudioMotion
 import com.clipstudio.core.model.StudioNavKey
 import com.clipstudio.feature.editor.AvatarPreviewScreen
 import com.clipstudio.feature.editor.BrollLibraryScreen
+import com.clipstudio.feature.editor.CloneStudioScreen
 import com.clipstudio.feature.editor.EditorScreen
 import com.clipstudio.feature.editor.VoiceRecordScreen
 import com.clipstudio.feature.library.LibraryDetailPlaceholder
@@ -72,6 +76,12 @@ enum class TopLevelDestination(
     selectedIcon = Icons.Filled.VideoLibrary,
     unselectedIcon = Icons.Outlined.VideoLibrary,
   ),
+  CLONES(
+    key = StudioNavKey.CloneStudio(),
+    label = "Clones",
+    selectedIcon = Icons.Filled.FaceRetouchingNatural,
+    unselectedIcon = Icons.Outlined.FaceRetouchingNatural,
+  ),
   SPARK(
     key = StudioNavKey.Spark(),
     label = "Spark",
@@ -92,6 +102,24 @@ enum class TopLevelDestination(
   ),
 }
 
+internal fun computeStudioPaneDirective(
+  base: PaneScaffoldDirective,
+  isExpandedDesktopOrTablet: Boolean,
+  isMediumOrWider: Boolean,
+): PaneScaffoldDirective {
+  val maxHorizontal = when {
+    isExpandedDesktopOrTablet -> maxOf(base.maxHorizontalPartitions, 2)
+    isMediumOrWider -> base.maxHorizontalPartitions
+    else -> 1
+  }
+  return base.copy(
+    maxHorizontalPartitions = maxHorizontal,
+    maxVerticalPartitions = 1,
+    horizontalPartitionSpacerSize = 1.dp,
+    verticalPartitionSpacerSize = 0.dp,
+  )
+}
+
 /**
  * Pure developer-owned Navigation 3 back stack state machine.
  * Operates on any [MutableList] of [NavKey] (such as Compose's `NavBackStack` or a `SnapshotStateList`)
@@ -105,6 +133,7 @@ class ClipStudioBackStackController(
 
   val activeTopLevel: TopLevelDestination
     get() = when (backStack.lastOrNull()) {
+      is StudioNavKey.CloneStudio -> TopLevelDestination.CLONES
       is StudioNavKey.Spark, is StudioNavKey.SparkPreview -> TopLevelDestination.SPARK
       is StudioNavKey.RenderQueue -> TopLevelDestination.RENDER
       is StudioNavKey.Settings, is StudioNavKey.ModelManager -> TopLevelDestination.SETTINGS
@@ -205,17 +234,18 @@ fun ClipStudioAppShell() {
 
   val windowAdaptiveInfo = currentWindowAdaptiveInfo()
   val paneDirective = remember(windowAdaptiveInfo, windowConfig) {
-    val base = calculatePaneScaffoldDirective(windowAdaptiveInfo)
-    val maxPartitions = when {
-      windowConfig.isExpandedDesktopOrTablet -> maxOf(base.maxHorizontalPartitions, 2)
-      windowConfig.isMediumOrWider -> base.maxHorizontalPartitions
-      else -> 1
-    }
-    base.copy(
-      maxHorizontalPartitions = maxPartitions,
-      horizontalPartitionSpacerSize = 1.dp,
-      verticalPartitionSpacerSize = 1.dp,
+    computeStudioPaneDirective(
+      base = calculatePaneScaffoldDirective(windowAdaptiveInfo),
+      isExpandedDesktopOrTablet = windowConfig.isExpandedDesktopOrTablet,
+      isMediumOrWider = windowConfig.isMediumOrWider,
     )
+  }
+  val subStudioPaneMetadata = remember(windowConfig.isExpandedDesktopOrTablet) {
+    if (windowConfig.isExpandedDesktopOrTablet) {
+      SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY)
+    } else {
+      emptyMap()
+    }
   }
 
   // When resizing/unfolding to >=840dp on Spark, pair the live preview supporting pane automatically
@@ -317,8 +347,17 @@ fun ClipStudioAppShell() {
                     )
                   },
                   onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                  onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
                 )
               }
+            }
+
+            entry<StudioNavKey.CloneStudio> { key ->
+              CloneStudioScreen(
+                initialTab = key.initialTab,
+                onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                onOpenSpark = { navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet) },
+              )
             }
 
             entry<StudioNavKey.Spark>(
@@ -349,7 +388,7 @@ fun ClipStudioAppShell() {
             }
 
             entry<StudioNavKey.SparkPreview>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
+              metadata = subStudioPaneMetadata,
             ) {
               SparkLivePreviewPane(
                 onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
@@ -377,30 +416,33 @@ fun ClipStudioAppShell() {
                       expandedWindow = windowConfig.isExpandedDesktopOrTablet,
                     )
                   },
+                  onOpenCloneStudio = { tab -> navController.push(StudioNavKey.CloneStudio(tab)) },
                 )
               }
             }
 
             entry<StudioNavKey.VoiceRecord>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
+              metadata = subStudioPaneMetadata,
             ) { key ->
               VoiceRecordScreen(
                 clipId = key.clipId,
                 onBack = { navController.popBack() },
+                onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
               )
             }
 
             entry<StudioNavKey.AvatarPreview>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
+              metadata = subStudioPaneMetadata,
             ) { key ->
               AvatarPreviewScreen(
                 clipId = key.clipId,
                 onBack = { navController.popBack() },
+                onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(1)) },
               )
             }
 
             entry<StudioNavKey.BrollLibrary>(
-              metadata = SupportingPaneSceneStrategy.supportingPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
+              metadata = subStudioPaneMetadata,
             ) { key ->
               BrollLibraryScreen(
                 clipId = key.clipId,

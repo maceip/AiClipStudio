@@ -46,7 +46,21 @@ class ModelDownloadManager @Inject constructor(
   fun getStorageQuota(): StorageQuotaInfo {
     val dir = modelsDir
     val available = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
-    val used = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    val seenCanonical = HashSet<String>()
+    var used = 0L
+    for (root in harnessRegistry.allModelStorageRoots()) {
+      if (!root.isDirectory || !root.canRead()) continue
+      runCatching {
+        root.walkTopDown().forEach { file ->
+          if (file.isFile && file.name != ".gitkeep") {
+            val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            if (seenCanonical.add(key)) {
+              used += file.length()
+            }
+          }
+        }
+      }
+    }
     return StorageQuotaInfo(
       availableBytes = available,
       modelsUsedBytes = used,

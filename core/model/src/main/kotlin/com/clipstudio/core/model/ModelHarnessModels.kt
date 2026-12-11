@@ -108,7 +108,38 @@ data class AvatarEnrollmentProfile(
   val cRefPath: String,
   val sourceWidth: Int = 256,
   val sourceHeight: Int = 256,
+  val portraitPngPath: String? = null,
 )
+
+@Serializable
+data class CreatorCloneProfile(
+  val voiceProfileId: String = DEFAULT_PROFILE_ID,
+  val voiceDisplayName: String = "My Voice Clone",
+  val voiceRefWavPath: String? = null,
+  val voiceSpeakerBinPath: String? = null,
+  val voiceRefTranscript: String = "",
+  val voiceRefDurationMs: Long = 0L,
+  val voiceUsesNeuralEncoder: Boolean = false,
+  val voiceEnrolledAtMs: Long = 0L,
+  val avatarProfileId: String = DEFAULT_PROFILE_ID,
+  val avatarDisplayName: String = "My Video Clone",
+  val avatarPortraitPngPath: String? = null,
+  val avatarFRefPath: String? = null,
+  val avatarMRefPath: String? = null,
+  val avatarCRefPath: String? = null,
+  val avatarFaceDetected: Boolean = false,
+  val avatarEnrolledAtMs: Long = 0L,
+) {
+  val hasVoiceClone: Boolean
+    get() = !voiceRefWavPath.isNullOrBlank() && !voiceSpeakerBinPath.isNullOrBlank()
+
+  val hasVideoClone: Boolean
+    get() = !avatarFRefPath.isNullOrBlank() && !avatarMRefPath.isNullOrBlank()
+
+  companion object {
+    const val DEFAULT_PROFILE_ID = "creator_default"
+  }
+}
 
 @Serializable
 enum class DittoSubgraphSlot(

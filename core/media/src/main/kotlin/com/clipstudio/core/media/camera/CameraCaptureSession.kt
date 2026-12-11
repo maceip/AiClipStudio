@@ -3,6 +3,8 @@ package com.clipstudio.core.media.camera
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
@@ -21,6 +23,7 @@ class CameraCaptureSession(
   private val context: Context,
 ) {
   private var videoCapture: VideoCapture<Recorder>? = null
+  private var imageCapture: ImageCapture? = null
   private var activeRecording: Recording? = null
   private var cameraProvider: ProcessCameraProvider? = null
 
@@ -44,6 +47,7 @@ class CameraCaptureSession(
             .build()
           val capture = VideoCapture.withOutput(recorder)
           videoCapture = capture
+          imageCapture = null
 
           val selector = CameraSelector.Builder()
             .requireLensFacing(lensFacing)
@@ -56,6 +60,74 @@ class CameraCaptureSession(
         }
       },
       ContextCompat.getMainExecutor(context),
+    )
+  }
+
+  fun bindPhotoCaptureToLifecycle(
+    lifecycleOwner: LifecycleOwner,
+    previewView: PreviewView,
+    lensFacing: Int = CameraSelector.LENS_FACING_FRONT,
+    onError: (String) -> Unit,
+  ) {
+    val providerFuture = ProcessCameraProvider.getInstance(context)
+    providerFuture.addListener(
+      {
+        try {
+          val provider = providerFuture.get()
+          cameraProvider = provider
+          val preview = Preview.Builder().build().also {
+            it.surfaceProvider = previewView.surfaceProvider
+          }
+          val imgCapture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+          imageCapture = imgCapture
+          videoCapture = null
+
+          val preferredSelector = CameraSelector.Builder()
+            .requireLensFacing(lensFacing)
+            .build()
+          val fallbackSelector = CameraSelector.Builder()
+            .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+            .build()
+          val selector = if (runCatching { provider.hasCamera(preferredSelector) }.getOrDefault(false)) {
+            preferredSelector
+          } else {
+            fallbackSelector
+          }
+
+          provider.unbindAll()
+          provider.bindToLifecycle(lifecycleOwner, selector, preview, imgCapture)
+        } catch (e: Exception) {
+          onError(e.message ?: "CameraX failed to bind photo preview")
+        }
+      },
+      ContextCompat.getMainExecutor(context),
+    )
+  }
+
+  fun captureSelfiePhoto(
+    outputFile: File,
+    onCaptured: (Result<File>) -> Unit,
+  ) {
+    val capture = imageCapture ?: run {
+      onCaptured(Result.failure(IllegalStateException("Selfie camera is not ready yet")))
+      return
+    }
+    outputFile.parentFile?.mkdirs()
+    val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+    capture.takePicture(
+      outputOptions,
+      ContextCompat.getMainExecutor(context),
+      object : ImageCapture.OnImageSavedCallback {
+        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+          onCaptured(Result.success(outputFile))
+        }
+
+        override fun onError(exception: ImageCaptureException) {
+          onCaptured(Result.failure(exception))
+        }
+      },
     )
   }
 
@@ -97,6 +169,8 @@ class CameraCaptureSession(
 
   fun unbind() {
     stopVideoCapture()
+    imageCapture = null
+    videoCapture = null
     cameraProvider?.unbindAll()
   }
 }

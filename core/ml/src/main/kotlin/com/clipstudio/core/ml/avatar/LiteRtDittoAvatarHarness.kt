@@ -150,9 +150,6 @@ class LiteRtDittoAvatarHarness @Inject constructor(
             Bitmap.createScaledBitmap(croppedPortraitRgba256, PORTRAIT_SIZE, PORTRAIT_SIZE, true)
           }
           val rgbTensor = bitmapToFloatChw(resized)
-          if (resized !== croppedPortraitRgba256) {
-            resized.recycle()
-          }
 
           val appSession = checkNotNull(enrollmentAppearance)
           appSession.inputs.first().writeFloat(rgbTensor)
@@ -175,6 +172,13 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           }
 
           val enrollDir = File(context.filesDir, "enrollments/avatar/$profileId").apply { mkdirs() }
+          val portraitFile = File(enrollDir, "cropped_256.png")
+          FileOutputStream(portraitFile).use { out ->
+            resized.compress(Bitmap.CompressFormat.PNG, 100, out)
+          }
+          if (resized !== croppedPortraitRgba256) {
+            resized.recycle()
+          }
           val fRefFile = File(enrollDir, "f_ref.bin").also { writeFloatBin(it, fRef) }
           val mRefFile = File(enrollDir, "m_ref.bin").also { writeFloatBin(it, mRef) }
           val cRefFile = File(enrollDir, "c_ref.bin").also { writeFloatBin(it, cRef) }
@@ -186,6 +190,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
             cRefPath = cRefFile.absolutePath,
             sourceWidth = PORTRAIT_SIZE,
             sourceHeight = PORTRAIT_SIZE,
+            portraitPngPath = portraitFile.absolutePath,
           )
           _state.update {
             it.copy(

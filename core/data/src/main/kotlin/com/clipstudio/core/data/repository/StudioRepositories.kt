@@ -1,5 +1,6 @@
 package com.clipstudio.core.data.repository
 
+import android.content.Context
 import com.clipstudio.core.data.db.BrollAssetDao
 import com.clipstudio.core.data.db.ClipProjectDao
 import com.clipstudio.core.data.db.LlmModelDao
@@ -8,10 +9,12 @@ import com.clipstudio.core.data.db.StudioSeedCatalog
 import com.clipstudio.core.data.db.toDomain
 import com.clipstudio.core.data.db.toEntity
 import com.clipstudio.core.data.prefs.StudioPreferencesDataStore
+import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.AvatarStyle
 import com.clipstudio.core.model.BrollAsset
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.LlmBackend
@@ -24,10 +27,14 @@ import com.clipstudio.core.model.StoryBeat
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.core.model.TrimRange
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -280,4 +287,173 @@ class SettingsRepository @Inject constructor(
   suspend fun setDefaultFrameRate(frameRate: ExportFrameRate) = dataStore.updateDefaultFrameRate(frameRate)
   suspend fun setAutoCaptions(enabled: Boolean) = dataStore.updateAutoCaptions(enabled)
   suspend fun setBurnInLowerThird(enabled: Boolean) = dataStore.updateBurnInLowerThird(enabled)
+}
+
+interface CreatorCloneStore {
+  val profile: Flow<CreatorCloneProfile>
+
+  suspend fun saveVoiceClone(
+    profileId: String = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+    displayName: String = "My Voice Clone",
+    refWavPath: String,
+    speakerBinPath: String,
+    transcript: String,
+    durationMs: Long,
+    usesNeuralEncoder: Boolean,
+  )
+
+  suspend fun clearVoiceClone()
+
+  suspend fun saveAvatarClone(
+    profileId: String = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+    displayName: String = "My Video Clone",
+    portraitPngPath: String,
+    fRefPath: String,
+    mRefPath: String,
+    cRefPath: String,
+    faceDetected: Boolean,
+  )
+
+  suspend fun clearAvatarClone()
+
+  fun resolveEffectiveAvatarProfile(clipId: String?): AvatarEnrollmentProfile?
+
+  fun resolveEffectiveAvatarPortraitFile(clipId: String?): File?
+}
+
+@Singleton
+class CreatorCloneRepository @Inject constructor(
+  private val dataStore: StudioPreferencesDataStore,
+  @ApplicationContext private val context: Context,
+) : CreatorCloneStore {
+
+  override val profile: Flow<CreatorCloneProfile> = dataStore.creatorCloneFlow.map { stored ->
+    val validatedWav = stored.voiceRefWavPath?.takeIf { File(it).isFile }
+    val validatedBin = stored.voiceSpeakerBinPath?.takeIf { File(it).isFile }
+
+    // Discover existing creator_default files if preferences were unset after migration
+    val fallbackVoiceDir = File(context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
+    val discoveredWav = validatedWav ?: File(fallbackVoiceDir, "ref_24k.wav").takeIf { it.isFile }?.absolutePath
+    val discoveredBin = validatedBin ?: File(fallbackVoiceDir, "speaker_xvec.bin").takeIf { it.isFile }?.absolutePath
+    val discoveredTranscript = if (stored.voiceRefTranscript.isNotBlank()) {
+      stored.voiceRefTranscript
+    } else {
+      File(fallbackVoiceDir, "ref_transcript.txt").takeIf { it.isFile }?.let {
+        runCatching { it.readText().trim() }.getOrDefault("")
+      }.orEmpty()
+    }
+
+    val validatedF = stored.avatarFRefPath?.takeIf { File(it).isFile }
+    val validatedM = stored.avatarMRefPath?.takeIf { File(it).isFile }
+    val validatedC = stored.avatarCRefPath?.takeIf { File(it).isFile }
+    val validatedPortrait = stored.avatarPortraitPngPath?.takeIf { File(it).isFile }
+
+    val fallbackAvatarDir = File(context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
+    val discoveredF = validatedF ?: File(fallbackAvatarDir, "f_ref.bin").takeIf { it.isFile }?.absolutePath
+    val discoveredM = validatedM ?: File(fallbackAvatarDir, "m_ref.bin").takeIf { it.isFile }?.absolutePath
+    val discoveredC = validatedC ?: File(fallbackAvatarDir, "c_ref.bin").takeIf { it.isFile }?.absolutePath
+    val discoveredPortrait = validatedPortrait ?: File(fallbackAvatarDir, "cropped_256.png").takeIf { it.isFile }?.absolutePath
+
+    stored.copy(
+      voiceRefWavPath = discoveredWav,
+      voiceSpeakerBinPath = discoveredBin,
+      voiceRefTranscript = discoveredTranscript,
+      avatarPortraitPngPath = discoveredPortrait,
+      avatarFRefPath = discoveredF,
+      avatarMRefPath = discoveredM,
+      avatarCRefPath = discoveredC,
+    )
+  }
+
+  override suspend fun saveVoiceClone(
+    profileId: String,
+    displayName: String,
+    refWavPath: String,
+    speakerBinPath: String,
+    transcript: String,
+    durationMs: Long,
+    usesNeuralEncoder: Boolean,
+  ) {
+    dataStore.saveVoiceClone(
+      profileId = profileId,
+      displayName = displayName,
+      refWavPath = refWavPath,
+      speakerBinPath = speakerBinPath,
+      transcript = transcript,
+      durationMs = durationMs,
+      usesNeuralEncoder = usesNeuralEncoder,
+      enrolledAtMs = System.currentTimeMillis(),
+    )
+  }
+
+  override suspend fun clearVoiceClone() {
+    withContext(Dispatchers.IO) {
+      File(context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}").deleteRecursively()
+    }
+    dataStore.clearVoiceClone()
+  }
+
+  override suspend fun saveAvatarClone(
+    profileId: String,
+    displayName: String,
+    portraitPngPath: String,
+    fRefPath: String,
+    mRefPath: String,
+    cRefPath: String,
+    faceDetected: Boolean,
+  ) {
+    dataStore.saveAvatarClone(
+      profileId = profileId,
+      displayName = displayName,
+      portraitPngPath = portraitPngPath,
+      fRefPath = fRefPath,
+      mRefPath = mRefPath,
+      cRefPath = cRefPath,
+      faceDetected = faceDetected,
+      enrolledAtMs = System.currentTimeMillis(),
+    )
+  }
+
+  override suspend fun clearAvatarClone() {
+    withContext(Dispatchers.IO) {
+      File(context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}").deleteRecursively()
+    }
+    dataStore.clearAvatarClone()
+  }
+
+  override fun resolveEffectiveAvatarProfile(clipId: String?): AvatarEnrollmentProfile? {
+    val candidates = buildList {
+      if (!clipId.isNullOrBlank()) add(clipId)
+      add(CreatorCloneProfile.DEFAULT_PROFILE_ID)
+    }
+    for (id in candidates) {
+      val dir = File(context.filesDir, "enrollments/avatar/$id")
+      val fRef = File(dir, "f_ref.bin")
+      val mRef = File(dir, "m_ref.bin")
+      val cRef = File(dir, "c_ref.bin")
+      if (fRef.isFile && mRef.isFile) {
+        val portrait = File(dir, "cropped_256.png").takeIf { it.isFile }?.absolutePath
+        return AvatarEnrollmentProfile(
+          profileId = id,
+          fRefPath = fRef.absolutePath,
+          mRefPath = mRef.absolutePath,
+          cRefPath = cRef.absolutePath,
+          portraitPngPath = portrait,
+        )
+      }
+    }
+    return null
+  }
+
+  override fun resolveEffectiveAvatarPortraitFile(clipId: String?): File? {
+    val candidates = buildList {
+      if (!clipId.isNullOrBlank()) add(clipId)
+      add(CreatorCloneProfile.DEFAULT_PROFILE_ID)
+    }
+    for (id in candidates) {
+      val portrait = File(context.filesDir, "enrollments/avatar/$id/cropped_256.png")
+      if (portrait.isFile && portrait.length() > 0L) return portrait
+    }
+    return null
+  }
 }

@@ -34,4 +34,7 @@ sealed interface StudioNavKey : NavKey {
 
   @Serializable
   data object ModelManager : StudioNavKey
+
+  @Serializable
+  data class CloneStudio(val initialTab: Int = 0) : StudioNavKey
 }

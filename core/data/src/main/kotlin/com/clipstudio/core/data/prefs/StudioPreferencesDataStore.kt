@@ -5,8 +5,10 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.LlmBackend
@@ -36,6 +38,24 @@ class StudioPreferencesDataStore @Inject constructor(
     val DEFAULT_FRAME_RATE = stringPreferencesKey("default_frame_rate")
     val AUTO_CAPTIONS = booleanPreferencesKey("auto_captions")
     val BURN_IN_LOWER_THIRD = booleanPreferencesKey("burn_in_lower_third")
+
+    val VOICE_PROFILE_ID = stringPreferencesKey("clone_voice_profile_id")
+    val VOICE_DISPLAY_NAME = stringPreferencesKey("clone_voice_display_name")
+    val VOICE_REF_WAV_PATH = stringPreferencesKey("clone_voice_ref_wav_path")
+    val VOICE_SPEAKER_BIN_PATH = stringPreferencesKey("clone_voice_speaker_bin_path")
+    val VOICE_REF_TRANSCRIPT = stringPreferencesKey("clone_voice_ref_transcript")
+    val VOICE_REF_DURATION_MS = longPreferencesKey("clone_voice_ref_duration_ms")
+    val VOICE_USES_NEURAL_ENCODER = booleanPreferencesKey("clone_voice_uses_neural_encoder")
+    val VOICE_ENROLLED_AT_MS = longPreferencesKey("clone_voice_enrolled_at_ms")
+
+    val AVATAR_PROFILE_ID = stringPreferencesKey("clone_avatar_profile_id")
+    val AVATAR_DISPLAY_NAME = stringPreferencesKey("clone_avatar_display_name")
+    val AVATAR_PORTRAIT_PNG_PATH = stringPreferencesKey("clone_avatar_portrait_png_path")
+    val AVATAR_F_REF_PATH = stringPreferencesKey("clone_avatar_f_ref_path")
+    val AVATAR_M_REF_PATH = stringPreferencesKey("clone_avatar_m_ref_path")
+    val AVATAR_C_REF_PATH = stringPreferencesKey("clone_avatar_c_ref_path")
+    val AVATAR_FACE_DETECTED = booleanPreferencesKey("clone_avatar_face_detected")
+    val AVATAR_ENROLLED_AT_MS = longPreferencesKey("clone_avatar_enrolled_at_ms")
   }
 
   val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data.map { prefs ->
@@ -58,6 +78,97 @@ class StudioPreferencesDataStore @Inject constructor(
       autoCaptionsEnabled = prefs[Keys.AUTO_CAPTIONS] ?: true,
       burnInLowerThird = prefs[Keys.BURN_IN_LOWER_THIRD] ?: true,
     )
+  }
+
+  val creatorCloneFlow: Flow<CreatorCloneProfile> = context.studioDataStore.data.map { prefs ->
+    CreatorCloneProfile(
+      voiceProfileId = prefs[Keys.VOICE_PROFILE_ID] ?: CreatorCloneProfile.DEFAULT_PROFILE_ID,
+      voiceDisplayName = prefs[Keys.VOICE_DISPLAY_NAME] ?: "My Voice Clone",
+      voiceRefWavPath = prefs[Keys.VOICE_REF_WAV_PATH],
+      voiceSpeakerBinPath = prefs[Keys.VOICE_SPEAKER_BIN_PATH],
+      voiceRefTranscript = prefs[Keys.VOICE_REF_TRANSCRIPT] ?: "",
+      voiceRefDurationMs = prefs[Keys.VOICE_REF_DURATION_MS] ?: 0L,
+      voiceUsesNeuralEncoder = prefs[Keys.VOICE_USES_NEURAL_ENCODER] ?: false,
+      voiceEnrolledAtMs = prefs[Keys.VOICE_ENROLLED_AT_MS] ?: 0L,
+      avatarProfileId = prefs[Keys.AVATAR_PROFILE_ID] ?: CreatorCloneProfile.DEFAULT_PROFILE_ID,
+      avatarDisplayName = prefs[Keys.AVATAR_DISPLAY_NAME] ?: "My Video Clone",
+      avatarPortraitPngPath = prefs[Keys.AVATAR_PORTRAIT_PNG_PATH],
+      avatarFRefPath = prefs[Keys.AVATAR_F_REF_PATH],
+      avatarMRefPath = prefs[Keys.AVATAR_M_REF_PATH],
+      avatarCRefPath = prefs[Keys.AVATAR_C_REF_PATH],
+      avatarFaceDetected = prefs[Keys.AVATAR_FACE_DETECTED] ?: false,
+      avatarEnrolledAtMs = prefs[Keys.AVATAR_ENROLLED_AT_MS] ?: 0L,
+    )
+  }
+
+  suspend fun saveVoiceClone(
+    profileId: String,
+    displayName: String,
+    refWavPath: String,
+    speakerBinPath: String,
+    transcript: String,
+    durationMs: Long,
+    usesNeuralEncoder: Boolean,
+    enrolledAtMs: Long,
+  ) {
+    context.studioDataStore.edit { prefs ->
+      prefs[Keys.VOICE_PROFILE_ID] = profileId
+      prefs[Keys.VOICE_DISPLAY_NAME] = displayName
+      prefs[Keys.VOICE_REF_WAV_PATH] = refWavPath
+      prefs[Keys.VOICE_SPEAKER_BIN_PATH] = speakerBinPath
+      prefs[Keys.VOICE_REF_TRANSCRIPT] = transcript
+      prefs[Keys.VOICE_REF_DURATION_MS] = durationMs
+      prefs[Keys.VOICE_USES_NEURAL_ENCODER] = usesNeuralEncoder
+      prefs[Keys.VOICE_ENROLLED_AT_MS] = enrolledAtMs
+    }
+  }
+
+  suspend fun clearVoiceClone() {
+    context.studioDataStore.edit { prefs ->
+      prefs.remove(Keys.VOICE_PROFILE_ID)
+      prefs.remove(Keys.VOICE_DISPLAY_NAME)
+      prefs.remove(Keys.VOICE_REF_WAV_PATH)
+      prefs.remove(Keys.VOICE_SPEAKER_BIN_PATH)
+      prefs.remove(Keys.VOICE_REF_TRANSCRIPT)
+      prefs.remove(Keys.VOICE_REF_DURATION_MS)
+      prefs.remove(Keys.VOICE_USES_NEURAL_ENCODER)
+      prefs.remove(Keys.VOICE_ENROLLED_AT_MS)
+    }
+  }
+
+  suspend fun saveAvatarClone(
+    profileId: String,
+    displayName: String,
+    portraitPngPath: String,
+    fRefPath: String,
+    mRefPath: String,
+    cRefPath: String,
+    faceDetected: Boolean,
+    enrolledAtMs: Long,
+  ) {
+    context.studioDataStore.edit { prefs ->
+      prefs[Keys.AVATAR_PROFILE_ID] = profileId
+      prefs[Keys.AVATAR_DISPLAY_NAME] = displayName
+      prefs[Keys.AVATAR_PORTRAIT_PNG_PATH] = portraitPngPath
+      prefs[Keys.AVATAR_F_REF_PATH] = fRefPath
+      prefs[Keys.AVATAR_M_REF_PATH] = mRefPath
+      prefs[Keys.AVATAR_C_REF_PATH] = cRefPath
+      prefs[Keys.AVATAR_FACE_DETECTED] = faceDetected
+      prefs[Keys.AVATAR_ENROLLED_AT_MS] = enrolledAtMs
+    }
+  }
+
+  suspend fun clearAvatarClone() {
+    context.studioDataStore.edit { prefs ->
+      prefs.remove(Keys.AVATAR_PROFILE_ID)
+      prefs.remove(Keys.AVATAR_DISPLAY_NAME)
+      prefs.remove(Keys.AVATAR_PORTRAIT_PNG_PATH)
+      prefs.remove(Keys.AVATAR_F_REF_PATH)
+      prefs.remove(Keys.AVATAR_M_REF_PATH)
+      prefs.remove(Keys.AVATAR_C_REF_PATH)
+      prefs.remove(Keys.AVATAR_FACE_DETECTED)
+      prefs.remove(Keys.AVATAR_ENROLLED_AT_MS)
+    }
   }
 
   suspend fun updateThemeMode(mode: ThemeMode) {

@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
@@ -22,6 +24,7 @@ import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.RenderQueueRepository
 import com.clipstudio.core.media.transformer.ClipTransformerEngine
 import com.clipstudio.core.media.transformer.StudioCompositionExportRequest
+import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.RenderJob
@@ -99,6 +102,10 @@ class RenderClipWorker @AssistedInject constructor(
 
     val exportDir = File(applicationContext.filesDir, "exports").apply { mkdirs() }
     val outputFile = File(exportDir, "clip_${clip.id}_${System.currentTimeMillis()}.mp4")
+    val portraitFile = resolvePortraitPngFile(applicationContext, clip.id)
+    val portraitBitmap: Bitmap? = portraitFile?.let { file ->
+      runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    }
     val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     var lastDbUpdateJob: Job? = null
 
@@ -111,6 +118,7 @@ class RenderClipWorker @AssistedInject constructor(
           frameRate = frameRate,
           outputFile = outputFile,
           burnInLowerThird = burnInLowerThird,
+          avatarPortraitBitmap = portraitBitmap,
         ),
         onProgress = { pct ->
           if (!isStopped && pct != lastNotifiedPct) {
@@ -178,6 +186,7 @@ class RenderClipWorker @AssistedInject constructor(
       )
       Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to (e.message ?: "Export failed")))
     } finally {
+      runCatching { portraitBitmap?.recycle() }
       progressScope.cancel()
     }
   }
@@ -245,6 +254,18 @@ class RenderClipWorker @AssistedInject constructor(
     const val TAG_CLIP_RENDER = "clipstudio_render"
     private const val CHANNEL_ID = "clip_studio_renders"
     private const val NOTIFICATION_BASE_ID = 4400
+
+    fun resolvePortraitPngFile(context: Context, clipId: String?): File? {
+      val candidates = buildList {
+        if (!clipId.isNullOrBlank()) add(clipId)
+        add(CreatorCloneProfile.DEFAULT_PROFILE_ID)
+      }
+      for (id in candidates) {
+        val portrait = File(context.filesDir, "enrollments/avatar/$id/cropped_256.png")
+        if (portrait.isFile && portrait.length() > 0L) return portrait
+      }
+      return null
+    }
   }
 }
 
@@ -253,10 +274,14 @@ class RenderScheduler @Inject constructor(
   @ApplicationContext private val context: Context,
   private val renderQueueRepository: RenderQueueRepository,
 ) {
-  fun isAvatarEnrolled(clipId: String): Boolean {
-    val dir = File(context.filesDir, "enrollments/avatar/$clipId")
-    return File(dir, "f_ref.bin").isFile && File(dir, "m_ref.bin").isFile
-  }
+  fun isAvatarEnrolled(clipId: String): Boolean =
+    listOf(clipId, CreatorCloneProfile.DEFAULT_PROFILE_ID).any { id ->
+      val dir = File(context.filesDir, "enrollments/avatar/$id")
+      File(dir, "f_ref.bin").isFile && File(dir, "m_ref.bin").isFile
+    }
+
+  fun resolveAvatarPortraitFile(clipId: String): File? =
+    RenderClipWorker.resolvePortraitPngFile(context, clipId)
 
   suspend fun enqueueRender(
     clipId: String,

@@ -5,6 +5,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -651,18 +653,21 @@ private fun EditableBeatCard(
         )
       }
 
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
+      @OptIn(ExperimentalLayoutApi::class)
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
         if (isRewriting || isQueued) {
-          item {
-            AssistChip(
-              onClick = onCancelRewrite,
-              leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text(if (isRewriting) "Stop Rewrite" else "Cancel Queued") },
-              modifier = Modifier.testTag("cancel_rewrite_beat_$index"),
-            )
-          }
+          AssistChip(
+            onClick = onCancelRewrite,
+            leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            label = { Text(if (isRewriting) "Stop Rewrite" else "Cancel Queued") },
+            modifier = Modifier.testTag("cancel_rewrite_beat_$index"),
+          )
         } else {
-          items(RewriteTone.entries) { tone ->
+          RewriteTone.entries.forEach { tone ->
             AssistChip(
               onClick = {
                 activeToneLabel = tone.label

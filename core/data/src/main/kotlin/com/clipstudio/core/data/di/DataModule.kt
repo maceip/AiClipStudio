@@ -8,6 +8,8 @@ import com.clipstudio.core.data.db.ClipProjectDao
 import com.clipstudio.core.data.db.ClipStudioDatabase
 import com.clipstudio.core.data.db.LlmModelDao
 import com.clipstudio.core.data.db.RenderJobDao
+import com.clipstudio.core.data.repository.CreatorCloneRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -43,4 +45,8 @@ object DataModule {
 
   @Provides
   fun provideLlmModelDao(db: ClipStudioDatabase): LlmModelDao = db.llmModelDao()
+
+  @Provides
+  @Singleton
+  fun provideCreatorCloneStore(impl: CreatorCloneRepository): CreatorCloneStore = impl
 }
