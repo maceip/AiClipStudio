@@ -3,6 +3,7 @@ package com.clipstudio.feature.editor
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -28,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.FiberManualRecord
@@ -67,17 +72,23 @@ import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioSpacing
+import com.clipstudio.core.designsystem.theme.studioDangerAccent
+import com.clipstudio.core.designsystem.theme.studioSemanticColors
+import com.clipstudio.core.designsystem.theme.studioSuccessAccent
 import com.clipstudio.core.media.camera.CameraCaptureSession
 import com.clipstudio.core.model.BrollAsset
 import com.clipstudio.core.model.BrollKind
 import com.clipstudio.core.model.ClipProject
+import com.clipstudio.core.model.ClipStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -88,6 +99,7 @@ data class BrollLibraryUiState(
   val cameraActive: Boolean = false,
   val isCapturingVideo: Boolean = false,
   val statusMessage: String? = null,
+  val isError: Boolean = false,
 )
 
 @HiltViewModel
@@ -114,9 +126,76 @@ class BrollLibraryViewModel @Inject constructor(
   }
 
   fun toggleOverlay(overlayId: String) {
+    val asset = _uiState.value.assets.firstOrNull { it.id == overlayId }
+    if (asset != null) {
+      toggleAsset(asset)
+      return
+    }
     val clipId = _uiState.value.clip?.id ?: return
     viewModelScope.launch {
-      clipRepository.toggleOverlay(clipId, overlayId)
+      withContext(NonCancellable) {
+        clipRepository.toggleOverlay(clipId, overlayId)
+      }
+    }
+  }
+
+  fun toggleAsset(asset: BrollAsset) {
+    val clipId = _uiState.value.clip?.id ?: return
+    viewModelScope.launch {
+      if (!asset.kind.isMediaCapture) {
+        withContext(NonCancellable) {
+          clipRepository.toggleOverlay(clipId, asset.id)
+        }
+        return@launch
+      }
+
+      val currentClip = clipRepository.getClip(clipId) ?: return@launch
+      val mediaCaptureIds = _uiState.value.assets
+        .filter { it.kind.isMediaCapture }
+        .map { it.id }
+        .toSet()
+      val isAttached = asset.id in currentClip.attachedOverlayIds ||
+        (!asset.mediaUri.isNullOrBlank() && currentClip.sourceVideoUri == asset.mediaUri)
+
+      val updatedClip = if (isAttached) {
+        val nextSourceUri = if (currentClip.sourceVideoUri == asset.mediaUri) null else currentClip.sourceVideoUri
+        val hasVoice = !currentClip.voiceoverPath.isNullOrBlank() ||
+          currentClip.beats.any { !it.voiceoverPath.isNullOrBlank() }
+        val nextStatus = when {
+          currentClip.status == ClipStatus.RENDERED -> ClipStatus.RENDERED
+          nextSourceUri != null -> ClipStatus.READY
+          hasVoice -> ClipStatus.VOICED
+          else -> ClipStatus.SCRIPTED
+        }
+        currentClip.copy(
+          sourceVideoUri = nextSourceUri,
+          attachedOverlayIds = currentClip.attachedOverlayIds - asset.id,
+          status = nextStatus,
+        )
+      } else {
+        val preservedOverlays = currentClip.attachedOverlayIds.filterNot { it in mediaCaptureIds }
+        val nextSourceUri = asset.mediaUri ?: currentClip.sourceVideoUri
+        val nextStatus = when {
+          currentClip.status == ClipStatus.RENDERED -> ClipStatus.RENDERED
+          nextSourceUri != null -> ClipStatus.READY
+          else -> currentClip.status
+        }
+        currentClip.copy(
+          sourceVideoUri = nextSourceUri,
+          attachedOverlayIds = preservedOverlays + asset.id,
+          status = nextStatus,
+        )
+      }
+
+      withContext(NonCancellable) {
+        clipRepository.saveClip(updatedClip)
+      }
+      _uiState.update {
+        it.copy(
+          statusMessage = if (isAttached) "Detached ${asset.title} from timeline" else "Attached ${asset.title} to timeline",
+          isError = false,
+        )
+      }
     }
   }
 
@@ -128,21 +207,47 @@ class BrollLibraryViewModel @Inject constructor(
     _uiState.update { it.copy(isCapturingVideo = capturing) }
   }
 
-  fun attachPickedMedia(uri: Uri) {
+  fun attachPickedMedia(uri: Uri, mimeType: String? = null) {
     val clipId = _uiState.value.clip?.id ?: return
     viewModelScope.launch {
+      val uriStr = uri.toString()
+      val isImage = mimeType?.startsWith("image/", ignoreCase = true) == true ||
+        uriStr.lowercase().let {
+          it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") || it.endsWith(".heic")
+        }
       val id = "media_${UUID.randomUUID().toString().take(8)}"
       val asset = BrollAsset(
         id = id,
-        title = "Imported Media Clip",
+        title = if (isImage) "Imported Photo Plate" else "Imported Media Clip",
         kind = BrollKind.MEDIA_PICKER,
-        durationMs = 10_000L,
-        mediaUri = uri.toString(),
+        durationMs = if (isImage) 5_000L else 10_000L,
+        mediaUri = uriStr,
         subtitle = "Selected via Android Photo Picker",
+        mimeType = mimeType,
       )
-      clipRepository.addBrollAsset(asset)
-      clipRepository.attachSourceVideo(clipId, uri.toString())
-      _uiState.update { it.copy(statusMessage = "Attached picked media to timeline video track") }
+      withContext(NonCancellable) {
+        clipRepository.addBrollAsset(asset)
+        val currentClip = clipRepository.getClip(clipId)
+        if (currentClip != null) {
+          val mediaIds = _uiState.value.assets.filter { it.kind.isMediaCapture }.map { it.id }.toSet()
+          val nextOverlays = currentClip.attachedOverlayIds.filterNot { it in mediaIds } + asset.id
+          clipRepository.saveClip(
+            currentClip.copy(
+              sourceVideoUri = uriStr,
+              attachedOverlayIds = nextOverlays,
+              status = if (currentClip.status == ClipStatus.RENDERED) ClipStatus.RENDERED else ClipStatus.READY,
+            ),
+          )
+        } else {
+          clipRepository.attachSourceVideo(clipId, uriStr)
+        }
+      }
+      _uiState.update {
+        it.copy(
+          statusMessage = "Attached picked media to timeline video track",
+          isError = false,
+        )
+      }
     }
   }
 
@@ -158,21 +263,49 @@ class BrollLibraryViewModel @Inject constructor(
         durationMs = 10_000L,
         mediaUri = uriStr,
         subtitle = "Captured live on device",
+        mimeType = "video/mp4",
       )
-      clipRepository.addBrollAsset(asset)
-      clipRepository.attachSourceVideo(clipId, uriStr)
+      withContext(NonCancellable) {
+        clipRepository.addBrollAsset(asset)
+        val currentClip = clipRepository.getClip(clipId)
+        if (currentClip != null) {
+          val mediaIds = _uiState.value.assets.filter { it.kind.isMediaCapture }.map { it.id }.toSet()
+          val nextOverlays = currentClip.attachedOverlayIds.filterNot { it in mediaIds } + asset.id
+          clipRepository.saveClip(
+            currentClip.copy(
+              sourceVideoUri = uriStr,
+              attachedOverlayIds = nextOverlays,
+              status = if (currentClip.status == ClipStatus.RENDERED) ClipStatus.RENDERED else ClipStatus.READY,
+            ),
+          )
+        } else {
+          clipRepository.attachSourceVideo(clipId, uriStr)
+        }
+      }
       _uiState.update {
         it.copy(
           cameraActive = false,
           isCapturingVideo = false,
           statusMessage = "CameraX clip attached to timeline",
+          isError = false,
         )
       }
     }
   }
 
   fun reportError(message: String) {
-    _uiState.update { it.copy(statusMessage = message, isCapturingVideo = false) }
+    _uiState.update {
+      it.copy(
+        cameraActive = false,
+        isCapturingVideo = false,
+        statusMessage = message,
+        isError = true,
+      )
+    }
+  }
+
+  fun clearStatusMessage() {
+    _uiState.update { it.copy(statusMessage = null, isError = false) }
   }
 }
 
@@ -191,6 +324,11 @@ fun BrollLibraryScreen(
     onDispose { cameraSession.unbind() }
   }
 
+  BackHandler(enabled = uiState.cameraActive) {
+    cameraSession.unbind()
+    viewModel.setCameraActive(false)
+  }
+
   var hasCameraPermission by remember {
     mutableStateOf(
       ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -201,7 +339,11 @@ fun BrollLibraryScreen(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasCameraPermission = granted
-    if (granted) viewModel.setCameraActive(true)
+    if (granted) {
+      viewModel.setCameraActive(true)
+    } else {
+      viewModel.reportError("Camera permission denied. Enable camera access in system settings to record B-roll.")
+    }
   }
 
   // Zero-permission Android Photo Picker per Google Play policy
@@ -209,13 +351,17 @@ fun BrollLibraryScreen(
     ActivityResultContracts.PickVisualMedia(),
   ) { uri ->
     if (uri != null) {
-      viewModel.attachPickedMedia(uri)
+      val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+      viewModel.attachPickedMedia(uri, mimeType)
     }
   }
 
   LaunchedEffect(clipId) {
     viewModel.bind(clipId)
   }
+
+  val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  val semantic = studioSemanticColors()
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -226,7 +372,7 @@ fun BrollLibraryScreen(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.xs,
-        bottom = 96.dp,
+        bottom = navBarBottom + 28.dp,
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       modifier = Modifier
@@ -349,18 +495,50 @@ fun BrollLibraryScreen(
 
       uiState.statusMessage?.let { message ->
         item {
+          val isErr = uiState.isError
+          val surfaceColor = if (isErr) {
+            StudioDanger.copy(alpha = 0.12f)
+          } else {
+            semantic.successContainer
+          }
+          val textColor = if (isErr) studioDangerAccent() else studioSuccessAccent()
           Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = surfaceColor,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag(if (isErr) "broll_error_banner" else "broll_status_banner"),
           ) {
             Row(
-              modifier = Modifier.padding(StudioSpacing.sm),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = StudioSpacing.sm, vertical = StudioSpacing.xs),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
             ) {
-              Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-              Text(text = message, style = MaterialTheme.typography.bodySmall)
+              Icon(
+                imageVector = if (isErr) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                contentDescription = if (isErr) "Error" else "Success",
+                tint = textColor,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                onClick = viewModel::clearStatusMessage,
+                modifier = Modifier.size(48.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = "Dismiss",
+                  tint = textColor,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
             }
           }
         }
@@ -372,7 +550,7 @@ fun BrollLibraryScreen(
 
       items(uiState.assets, key = { it.id }) { asset ->
         val attached = uiState.clip?.attachedOverlayIds?.contains(asset.id) == true ||
-          (asset.mediaUri != null && uiState.clip?.sourceVideoUri == asset.mediaUri)
+          (!asset.mediaUri.isNullOrBlank() && uiState.clip?.sourceVideoUri == asset.mediaUri)
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
           Row(
             modifier = Modifier
@@ -405,7 +583,7 @@ fun BrollLibraryScreen(
             }
             Switch(
               checked = attached,
-              onCheckedChange = { viewModel.toggleOverlay(asset.id) },
+              onCheckedChange = { viewModel.toggleAsset(asset) },
             )
           }
         }

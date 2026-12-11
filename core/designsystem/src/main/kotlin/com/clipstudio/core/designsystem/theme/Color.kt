@@ -1,8 +1,13 @@
 package com.clipstudio.core.designsystem.theme
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.core.graphics.ColorUtils
 
 /**
@@ -47,7 +52,7 @@ object ChartreuseTonalPalette {
   val Tertiary100 = Color(0xFFFFFFFF)
 
   // Neutral surface ramp (subtle cool-mineral tint for clean editorial cards)
-  val Neutral4 = Color(0xFF0B0D0C)
+  val Neutral4 = Color(0xFF0B0D0F)
   val Neutral6 = Color(0xFF101311)
   val Neutral10 = Color(0xFF181C19)
   val Neutral12 = Color(0xFF1D221E)
@@ -85,11 +90,40 @@ val ChartreuseDeep = ChartreuseTonalPalette.Primary40
 val ChartreuseForest = ChartreuseTonalPalette.Primary30
 val ChartreuseInk = ChartreuseTonalPalette.Primary10
 
-// Semantic utility colors
+val StudioStageObsidian = ChartreuseTonalPalette.Neutral4
+
+// Semantic utility colors (Dark-safe >= 4.5:1 on Neutral10 #181C19, Light-safe on #FFFFFF)
 val StudioSuccess = Color(0xFF1AA174)
+val StudioSuccessDarkText = Color(0xFF34D399)
+val StudioSuccessLightText = Color(0xFF0E6F4E)
 val StudioInfo = Color(0xFF009CEB)
+val StudioInfoLightText = Color(0xFF00669E)
 val StudioDanger = Color(0xFFDC2626)
+val StudioDangerDark = Color(0xFFFF6E63)
+val StudioDangerLightText = Color(0xFFB31919)
 val StudioWarning = Color(0xFFF09D00)
+val StudioWarningLightText = Color(0xFF8A5400)
+
+// Semantic banner container & content pairs
+val StudioSuccessContainerDark = Color(0xFF0D2E22)
+val StudioSuccessOnContainerDark = Color(0xFF86F0C5)
+val StudioSuccessContainerLight = Color(0xFFDCFCE7)
+val StudioSuccessOnContainerLight = Color(0xFF064E3B)
+
+val StudioInfoContainerDark = Color(0xFF00283D)
+val StudioInfoOnContainerDark = Color(0xFF91DCFF)
+val StudioInfoContainerLight = Color(0xFFE0F2FE)
+val StudioInfoOnContainerLight = Color(0xFF0C4A6E)
+
+val StudioWarningContainerDark = Color(0xFF332200)
+val StudioWarningOnContainerDark = Color(0xFFFFD885)
+val StudioWarningContainerLight = Color(0xFFFEF3C7)
+val StudioWarningOnContainerLight = Color(0xFF78350F)
+
+val StudioErrorContainerDark = Color(0xFF4B0C06)
+val StudioErrorOnContainerDark = Color(0xFFFFDAD6)
+val StudioErrorContainerLight = Color(0xFFFFDAD6)
+val StudioErrorOnContainerLight = Color(0xFF410002)
 
 val ClipStudioLightColorScheme = lightColorScheme(
   primary = ChartreuseTonalPalette.Primary40,
@@ -129,7 +163,7 @@ val ClipStudioLightColorScheme = lightColorScheme(
   surfaceContainerHighest = ChartreuseTonalPalette.Neutral87,
   outline = ChartreuseTonalPalette.NeutralVariant50,
   outlineVariant = ChartreuseTonalPalette.NeutralVariant80,
-  error = StudioDanger,
+  error = StudioDangerLightText,
   onError = Color.White,
   errorContainer = Color(0xFFFFDAD6),
   onErrorContainer = Color(0xFF410002),
@@ -176,7 +210,7 @@ val ClipStudioDarkColorScheme = darkColorScheme(
   surfaceContainerHighest = ChartreuseTonalPalette.Neutral22,
   outline = ChartreuseTonalPalette.NeutralVariant60,
   outlineVariant = ChartreuseTonalPalette.NeutralVariant30,
-  error = Color(0xFFFF6E63),
+  error = StudioDangerDark,
   onError = Color(0xFF5C0800),
   errorContainer = Color(0xFF881207),
   onErrorContainer = Color(0xFFFFDAD6),
@@ -184,3 +218,94 @@ val ClipStudioDarkColorScheme = darkColorScheme(
   inverseOnSurface = ChartreuseTonalPalette.Neutral10,
   inversePrimary = ChartreuseTonalPalette.Primary40,
 )
+
+@Immutable
+data class StudioSemanticColors(
+  val infoAccent: Color,
+  val infoContainer: Color,
+  val infoOnContainer: Color,
+  val successAccent: Color,
+  val successContainer: Color,
+  val successOnContainer: Color,
+  val warningAccent: Color,
+  val warningContainer: Color,
+  val warningOnContainer: Color,
+  val errorAccent: Color,
+  val errorContainer: Color,
+  val errorOnContainer: Color,
+)
+
+fun studioSemanticColorsFor(isDark: Boolean): StudioSemanticColors = if (isDark) {
+  StudioSemanticColors(
+    infoAccent = StudioInfo,
+    infoContainer = StudioInfoContainerDark,
+    infoOnContainer = StudioInfoOnContainerDark,
+    successAccent = StudioSuccessDarkText,
+    successContainer = StudioSuccessContainerDark,
+    successOnContainer = StudioSuccessOnContainerDark,
+    warningAccent = StudioWarning,
+    warningContainer = StudioWarningContainerDark,
+    warningOnContainer = StudioWarningOnContainerDark,
+    errorAccent = StudioDangerDark,
+    errorContainer = StudioErrorContainerDark,
+    errorOnContainer = StudioErrorOnContainerDark,
+  )
+} else {
+  StudioSemanticColors(
+    infoAccent = StudioInfoLightText,
+    infoContainer = StudioInfoContainerLight,
+    infoOnContainer = StudioInfoOnContainerLight,
+    successAccent = StudioSuccessLightText,
+    successContainer = StudioSuccessContainerLight,
+    successOnContainer = StudioSuccessOnContainerLight,
+    warningAccent = StudioWarningLightText,
+    warningContainer = StudioWarningContainerLight,
+    warningOnContainer = StudioWarningOnContainerLight,
+    errorAccent = StudioDangerLightText,
+    errorContainer = StudioErrorContainerLight,
+    errorOnContainer = StudioErrorOnContainerLight,
+  )
+}
+
+@Composable
+@ReadOnlyComposable
+fun isStudioDarkTheme(): Boolean =
+  LocalStudioDarkTheme.current ?: (MaterialTheme.colorScheme.surface.luminance() < 0.5f)
+
+@Composable
+@ReadOnlyComposable
+fun studioSemanticColors(): StudioSemanticColors =
+  studioSemanticColorsFor(isStudioDarkTheme())
+
+@Composable
+@ReadOnlyComposable
+fun studioDangerAccent(): Color = studioSemanticColors().errorAccent
+
+@Composable
+@ReadOnlyComposable
+fun studioSuccessAccent(): Color = studioSemanticColors().successAccent
+
+@Composable
+@ReadOnlyComposable
+fun studioInfoAccent(): Color = studioSemanticColors().infoAccent
+
+@Composable
+@ReadOnlyComposable
+fun studioWarningAccent(): Color = studioSemanticColors().warningAccent
+
+// Distinct Emerald/Teal action tokens (strictly distinct from Chartreuse #C4F82A)
+val StudioTealActionDark = Color(0xFF1FB69B)
+val StudioTealOnActionDark = Color(0xFF04211B)
+val StudioTealActionLight = Color(0xFF147D5B)
+val StudioTealOnActionLight = Color(0xFFFFFFFF)
+
+@Composable
+@ReadOnlyComposable
+fun studioTealActionColor(): Color =
+  if (isStudioDarkTheme()) StudioTealActionDark else StudioTealActionLight
+
+@Composable
+@ReadOnlyComposable
+fun studioTealOnActionColor(): Color =
+  if (isStudioDarkTheme()) StudioTealOnActionDark else StudioTealOnActionLight
+

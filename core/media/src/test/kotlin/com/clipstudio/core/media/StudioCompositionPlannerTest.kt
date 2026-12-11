@@ -260,4 +260,125 @@ class StudioCompositionPlannerTest {
 
     assertEquals(1_500L, StudioCompositionPlanner.readWavDurationMs(outFile))
   }
+
+  @Test
+  fun perBeatLongWavExpandsAudioSegmentAndEffectiveBeatWithoutTruncation() {
+    val longBeat0Wav = StudioCompositionPlanner.writeSilentPcm16MonoWav(
+      outputFile = tempFolder.newFile("long_beat0_9s.wav"),
+      durationMs = 9_000L,
+    )
+    val clip = sampleClip(
+      trimRange = TrimRange(0L, 28_000L),
+      beatVoiceovers = mapOf(0 to longBeat0Wav.absolutePath),
+    )
+
+    val plan = StudioCompositionPlanner.buildPlan(clip)
+
+    assertEquals(9_000L, plan.effectiveBeats[0].durationMs)
+    assertEquals(32_000L, plan.totalDurationMs)
+    assertEquals(32_000L, plan.videoSegment.trimEndMs)
+    assertEquals(9_000L, plan.audioSegments[0].durationMs)
+    assertEquals(0L, plan.audioSegments[0].clipStartOffsetMs)
+    assertEquals(9_000L, plan.audioSegments[0].clipEndOffsetMs)
+    assertEquals(0L, plan.audioSegments[0].trailingSilenceMs)
+    assertEquals(9_000L, plan.audioSegments[1].startMs)
+    assertEquals(17_000L, plan.audioSegments[1].endMs)
+  }
+
+  @Test
+  fun explicitShorterTrimRangeStillRespectsTrimEndWhilePreservingExpandedBeat() {
+    val longBeat0Wav = StudioCompositionPlanner.writeSilentPcm16MonoWav(
+      outputFile = tempFolder.newFile("long_beat0_trimmed.wav"),
+      durationMs = 9_000L,
+    )
+    val clip = sampleClip(
+      trimRange = TrimRange(0L, 12_000L),
+      beatVoiceovers = mapOf(0 to longBeat0Wav.absolutePath),
+    )
+
+    val plan = StudioCompositionPlanner.buildPlan(clip)
+
+    assertEquals(12_000L, plan.totalDurationMs)
+    assertEquals(12_000L, plan.videoSegment.trimEndMs)
+    assertEquals(2, plan.audioSegments.size)
+    assertEquals(9_000L, plan.audioSegments[0].durationMs)
+    assertEquals(9_000L, plan.audioSegments[0].clipEndOffsetMs)
+    assertEquals(3_000L, plan.audioSegments[1].durationMs)
+  }
+
+  @Test
+  fun playbackSpeedScalesEffectiveDurationMsCleanly() {
+    val clip = sampleClip().copy(playbackSpeed = 1.5f)
+    val plan = StudioCompositionPlanner.buildPlan(clip)
+
+    assertEquals(1.5f, plan.playbackSpeed, 0.001f)
+    assertEquals((28_000L / 1.5f).toLong(), plan.effectiveDurationMs)
+  }
+
+  @Test
+  fun resolveOverlaySelectionHandlesAllBroadcastOverlayIdsAndCaptions() {
+    val selection = com.clipstudio.core.media.avatar.resolveOverlaySelection(
+      burnInLowerThird = false,
+      autoCaptionsEnabled = true,
+      attachedOverlayIds = listOf(
+        "overlay-ticker-metro",
+        "overlay-stat-callout",
+        "overlay-source-stamp",
+      ),
+    )
+    assertFalse(selection.showLowerThird)
+    assertTrue(selection.showStandaloneCaptions)
+    assertFalse(selection.showLowerThirdCaptions)
+    assertTrue(selection.showTicker)
+    assertTrue(selection.showStatCard)
+    assertTrue(selection.showSourceStamp)
+
+    val lowerThirdOffCaptions = com.clipstudio.core.media.avatar.resolveOverlaySelection(
+      burnInLowerThird = true,
+      autoCaptionsEnabled = false,
+      attachedOverlayIds = listOf("TICKER", "STAT_CARD", "SOURCE_STAMP"),
+    )
+    assertTrue(lowerThirdOffCaptions.showLowerThird)
+    assertFalse(lowerThirdOffCaptions.showStandaloneCaptions)
+    assertFalse(lowerThirdOffCaptions.showLowerThirdCaptions)
+    assertTrue(lowerThirdOffCaptions.showTicker)
+    assertTrue(lowerThirdOffCaptions.showStatCard)
+    assertTrue(lowerThirdOffCaptions.showSourceStamp)
+  }
+
+  @Test
+  fun inferImageMimeTypeDetectsImageExtensionsAndMimeTypesVsVideo() {
+    assertEquals(
+      "image/jpeg",
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType("content://media/photo.JPG?size=full"),
+    )
+    assertEquals(
+      "image/png",
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType("file:///tmp/slide.png"),
+    )
+    assertEquals(
+      "image/webp",
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType("file:///tmp/still.webp"),
+    )
+    assertEquals(
+      "image/heic",
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType("file:///tmp/cam.heic"),
+    )
+    assertEquals(
+      "image/png",
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType(
+        pathOrUri = "content://media/external/images/media/99",
+        explicitMimeType = "image/png",
+      ),
+    )
+    assertNull(
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType(
+        pathOrUri = "content://media/external/video/42",
+        explicitMimeType = "video/mp4",
+      ),
+    )
+    assertNull(
+      com.clipstudio.core.media.transformer.ClipTransformerEngine.inferImageMimeType("file:///tmp/clip.mp4"),
+    )
+  }
 }

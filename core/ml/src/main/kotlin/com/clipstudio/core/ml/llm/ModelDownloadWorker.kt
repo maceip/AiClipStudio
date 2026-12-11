@@ -4,7 +4,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
@@ -18,6 +17,10 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -39,6 +42,12 @@ class ModelDownloadWorker @AssistedInject constructor(
   private val modelRepository: ModelRepository,
 ) : CoroutineWorker(appContext, params) {
 
+  override suspend fun getForegroundInfo(): ForegroundInfo {
+    val modelId = inputData.getString(KEY_MODEL_ID) ?: "model_download"
+    val fileName = inputData.getString(KEY_FILE_NAME) ?: "AI model weights"
+    return buildForegroundInfo(modelId, fileName, "Downloading")
+  }
+
   override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
     val modelId = inputData.getString(KEY_MODEL_ID) ?: return@withContext Result.failure()
     val url = inputData.getString(KEY_DOWNLOAD_URL) ?: return@withContext Result.failure()
@@ -56,7 +65,8 @@ class ModelDownloadWorker @AssistedInject constructor(
     if (targetFile.isFile && expectedSize > 0L && targetFile.length() == expectedSize) {
       val actualSha = computeSha256(targetFile)
       if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
-        modelRepository.updateModelDownload(
+        updateLlmRowIfSingleModel(
+          subdir = subdir,
           modelId = modelId,
           status = LlmModelStatus.INSTALLED,
           downloadedBytes = targetFile.length(),
@@ -83,11 +93,11 @@ class ModelDownloadWorker @AssistedInject constructor(
       val needMb = requiredWithHeadroom / (1024L * 1024L)
       val availMb = availableBytes / (1024L * 1024L)
       val msg = "Insufficient storage: need $needMb MB (with 256 MB headroom), only $availMb MB free"
-      modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
+      updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, existingBytes, null, null)
       return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
     }
 
-    modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, existingBytes, null, null)
+    updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.DOWNLOADING, existingBytes, null, null)
     setProgress(
       workDataOf(
         KEY_MODEL_ID to modelId,
@@ -106,6 +116,11 @@ class ModelDownloadWorker @AssistedInject constructor(
     }
 
     val call = okHttpClient.newCall(requestBuilder.build())
+    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+      if (cause is CancellationException) {
+        call.cancel()
+      }
+    }
     try {
       call.execute().use { response ->
         if (response.code == 416) {
@@ -117,7 +132,8 @@ class ModelDownloadWorker @AssistedInject constructor(
                 partFile.copyTo(targetFile, overwrite = true)
                 partFile.delete()
               }
-              modelRepository.updateModelDownload(
+              updateLlmRowIfSingleModel(
+                subdir = subdir,
                 modelId = modelId,
                 status = LlmModelStatus.INSTALLED,
                 downloadedBytes = targetFile.length(),
@@ -135,7 +151,7 @@ class ModelDownloadWorker @AssistedInject constructor(
           }
           partFile.delete()
           val msg = "Resume offset expired (HTTP 416). Tap retry to download cleanly."
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, 0L, null, null)
+          updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, 0L, null, null)
           return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
         }
 
@@ -145,7 +161,7 @@ class ModelDownloadWorker @AssistedInject constructor(
           } else {
             "Download failed (HTTP ${response.code})"
           }
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
+          updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, existingBytes, null, null)
           return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
         }
 
@@ -165,13 +181,14 @@ class ModelDownloadWorker @AssistedInject constructor(
         body.byteStream().use { input ->
           FileOutputStream(partFile, isPartialResume).use { output ->
             while (isActive && !isStopped) {
+              currentCoroutineContext().ensureActive()
               val read = input.read(buffer)
               if (read == -1) break
               output.write(buffer, 0, read)
               downloaded += read
               if (downloaded - lastEmit >= 512 * 1024L || downloaded >= totalBytes) {
                 lastEmit = downloaded
-                modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, downloaded, null, null)
+                updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.DOWNLOADING, downloaded, null, null)
                 setProgress(
                   workDataOf(
                     KEY_MODEL_ID to modelId,
@@ -188,12 +205,14 @@ class ModelDownloadWorker @AssistedInject constructor(
 
         if (!isActive || isStopped) {
           // Keep .part file intact so next download attempt resumes via HTTP Range
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, downloaded, null, null)
+          withContext(NonCancellable) {
+            updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.NOT_DOWNLOADED, downloaded, null, null)
+          }
           return@withContext Result.failure(workDataOf(KEY_ERROR to "Download paused/cancelled"))
         }
 
         // SHA-256 verification pass
-        modelRepository.updateModelDownload(modelId, LlmModelStatus.VERIFYING, downloaded, null, null)
+        updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.VERIFYING, downloaded, null, null)
         setProgress(
           workDataOf(
             KEY_MODEL_ID to modelId,
@@ -206,7 +225,7 @@ class ModelDownloadWorker @AssistedInject constructor(
         if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
           partFile.delete()
           val msg = "SHA-256 verification failed (expected ${expectedSha256.take(12)}…, got ${actualSha256.take(12)}…)"
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, 0L, null, null)
+          updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, 0L, null, null)
           return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
         }
 
@@ -216,7 +235,8 @@ class ModelDownloadWorker @AssistedInject constructor(
           partFile.delete()
         }
 
-        modelRepository.updateModelDownload(
+        updateLlmRowIfSingleModel(
+          subdir = subdir,
           modelId = modelId,
           status = LlmModelStatus.INSTALLED,
           downloadedBytes = targetFile.length(),
@@ -234,12 +254,61 @@ class ModelDownloadWorker @AssistedInject constructor(
       }
     } catch (c: CancellationException) {
       call.cancel()
-      modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, partFile.length(), null, null)
+      withContext(NonCancellable) {
+        updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.NOT_DOWNLOADED, partFile.length(), null, null)
+      }
       throw c
     } catch (e: Exception) {
-      modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, partFile.length(), null, null)
+      updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, partFile.length(), null, null)
       Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Network error during model download")))
+    } finally {
+      cancelHandle?.dispose()
     }
+  }
+
+  private suspend fun updateLlmRowIfSingleModel(
+    subdir: String?,
+    modelId: String,
+    status: LlmModelStatus,
+    downloadedBytes: Long,
+    localPath: String?,
+    verifiedSha256: String? = null,
+  ) {
+    if (subdir == null) {
+      modelRepository.updateModelDownload(
+        modelId = modelId,
+        status = status,
+        downloadedBytes = downloadedBytes,
+        localPath = localPath,
+        verifiedSha256 = verifiedSha256,
+      )
+    }
+  }
+
+  private fun buildForegroundInfo(
+    modelId: String,
+    fileName: String,
+    stage: String,
+  ): ForegroundInfo {
+    val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    if (manager != null) {
+      val channel = NotificationChannel(
+        DOWNLOAD_CHANNEL_ID,
+        "On-Device AI Model Downloads",
+        NotificationManager.IMPORTANCE_LOW,
+      )
+      manager.createNotificationChannel(channel)
+    }
+    val notification = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.stat_sys_download)
+      .setContentTitle("Downloading $fileName")
+      .setContentText(stage)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setProgress(0, 0, true)
+      .build()
+    val notificationId = modelId.hashCode().let { if (it == 0) 9001 else it }
+    return ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
   }
 
   private suspend fun promoteToForegroundIfPossible(
@@ -248,30 +317,7 @@ class ModelDownloadWorker @AssistedInject constructor(
     stage: String,
   ) {
     runCatching {
-      val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
-        val channel = NotificationChannel(
-          DOWNLOAD_CHANNEL_ID,
-          "On-Device AI Model Downloads",
-          NotificationManager.IMPORTANCE_LOW,
-        )
-        manager.createNotificationChannel(channel)
-      }
-      val notification = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
-        .setContentTitle("Downloading $fileName")
-        .setContentText(stage)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setProgress(0, 0, true)
-        .build()
-      val notificationId = modelId.hashCode().let { if (it == 0) 9001 else it }
-      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-      } else {
-        ForegroundInfo(notificationId, notification)
-      }
-      setForeground(info)
+      setForeground(buildForegroundInfo(modelId, fileName, stage))
     }
   }
 

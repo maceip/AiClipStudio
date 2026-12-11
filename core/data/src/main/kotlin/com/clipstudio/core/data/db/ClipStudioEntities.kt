@@ -37,6 +37,8 @@ data class ClipProjectEntity(
   val avatarStyle: String,
   val accentSeed: Int,
   val updatedAtEpochMs: Long,
+  val playbackSpeed: Float = 1.0f,
+  val avatarProfileId: String? = null,
 )
 
 @Entity(
@@ -81,6 +83,7 @@ data class BrollAssetEntity(
   val mediaUri: String?,
   val subtitle: String,
   val accentColorHex: Long,
+  val mimeType: String? = null,
 )
 
 @Entity(tableName = "render_jobs")
@@ -96,6 +99,7 @@ data class RenderJobEntity(
   val outputPath: String?,
   val errorMessage: String?,
   val createdAtEpochMs: Long,
+  val playbackSpeed: Float = 1.0f,
 )
 
 @Entity(tableName = "llm_models")
@@ -158,6 +162,8 @@ fun ClipWithBeatsEntity.toDomain(): ClipProject = ClipProject(
   avatarStyle = runCatching { AvatarStyle.valueOf(clip.avatarStyle) }.getOrDefault(AvatarStyle.NEWSROOM_ANCHOR),
   accentSeed = clip.accentSeed,
   updatedAtEpochMs = clip.updatedAtEpochMs,
+  playbackSpeed = clip.playbackSpeed,
+  avatarProfileId = clip.avatarProfileId,
 )
 
 fun ClipProject.toEntity(): ClipProjectEntity = ClipProjectEntity(
@@ -174,6 +180,8 @@ fun ClipProject.toEntity(): ClipProjectEntity = ClipProjectEntity(
   avatarStyle = avatarStyle.name,
   accentSeed = accentSeed,
   updatedAtEpochMs = updatedAtEpochMs,
+  playbackSpeed = playbackSpeed,
+  avatarProfileId = avatarProfileId,
 )
 
 fun BrollAssetEntity.toDomain(): BrollAsset = BrollAsset(
@@ -184,6 +192,7 @@ fun BrollAssetEntity.toDomain(): BrollAsset = BrollAsset(
   mediaUri = mediaUri,
   subtitle = subtitle,
   accentColorHex = accentColorHex,
+  mimeType = mimeType,
 )
 
 fun BrollAsset.toEntity(): BrollAssetEntity = BrollAssetEntity(
@@ -194,6 +203,7 @@ fun BrollAsset.toEntity(): BrollAssetEntity = BrollAssetEntity(
   mediaUri = mediaUri,
   subtitle = subtitle,
   accentColorHex = accentColorHex,
+  mimeType = mimeType,
 )
 
 fun RenderJobEntity.toDomain(): RenderJob = RenderJob(
@@ -208,6 +218,7 @@ fun RenderJobEntity.toDomain(): RenderJob = RenderJob(
   outputPath = outputPath,
   errorMessage = errorMessage,
   createdAtEpochMs = createdAtEpochMs,
+  playbackSpeed = playbackSpeed,
 )
 
 fun RenderJob.toEntity(): RenderJobEntity = RenderJobEntity(
@@ -222,6 +233,7 @@ fun RenderJob.toEntity(): RenderJobEntity = RenderJobEntity(
   outputPath = outputPath,
   errorMessage = errorMessage,
   createdAtEpochMs = createdAtEpochMs,
+  playbackSpeed = playbackSpeed,
 )
 
 fun LlmModelEntity.toDomain(): LlmModelSpec = LlmModelSpec(

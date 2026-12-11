@@ -5,11 +5,19 @@ plugins {
 
 android {
   namespace = "com.clipstudio.core.media"
+
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      isReturnDefaultValues = true
+    }
+  }
 }
 
 dependencies {
   api(project(":core:model"))
   implementation(project(":core:data"))
+  implementation(project(":core:ml"))
 
   api(libs.androidx.media3.exoplayer)
   api(libs.androidx.media3.ui)
@@ -31,4 +39,9 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
 
   testImplementation(libs.junit)
+  testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.turbine)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.core)
+  testImplementation(libs.androidx.junit)
 }

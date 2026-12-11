@@ -3,18 +3,15 @@ package com.clipstudio.core.ml.update
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.security.MessageDigest
-import javax.inject.Inject
-import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,8 +22,17 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
+import javax.inject.Singleton
 
 data class AppUpdateReleaseInfo(
   val versionName: String,
@@ -38,12 +44,43 @@ data class AppUpdateReleaseInfo(
   val downloadUrl: String,
   val sizeBytes: Long,
   val sha256: String?,
-)
+  val versionCode: Long? = null,
+) {
+  constructor(
+    versionName: String,
+    commitSha: String,
+    publishedAtIso: String,
+    title: String,
+    notes: String,
+    assetName: String,
+    downloadUrl: String,
+    sizeBytes: Long,
+    sha256: String?,
+  ) : this(
+    versionName = versionName,
+    commitSha = commitSha,
+    publishedAtIso = publishedAtIso,
+    title = title,
+    notes = notes,
+    assetName = assetName,
+    downloadUrl = downloadUrl,
+    sizeBytes = sizeBytes,
+    sha256 = sha256,
+    versionCode = null,
+  )
+}
+
+enum class UpdateCheckVerdict {
+  UP_TO_DATE,
+  DEV_AHEAD,
+  UPDATE_AVAILABLE,
+}
 
 sealed interface AppUpdateState {
   data object Idle : AppUpdateState
   data object Checking : AppUpdateState
   data class UpToDate(val installedCommit: String, val release: AppUpdateReleaseInfo) : AppUpdateState
+  data class DevAhead(val installedCommit: String, val release: AppUpdateReleaseInfo) : AppUpdateState
   data class UpdateAvailable(val installedCommit: String, val release: AppUpdateReleaseInfo) : AppUpdateState
   data class Downloading(
     val downloadedBytes: Long,
@@ -69,17 +106,15 @@ class AppUpdateManager @Inject constructor(
   private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
   val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
+  private val activeCall = AtomicReference<Call?>(null)
+  private val activeDownloadJob = AtomicReference<Job?>(null)
+
   fun installedCommitSha(): String {
     val raw = runCatching {
-      val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        context.packageManager.getApplicationInfo(
-          context.packageName,
-          PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
-        )
-      } else {
-        @Suppress("DEPRECATION")
-        context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
-      }
+      val appInfo = context.packageManager.getApplicationInfo(
+        context.packageName,
+        PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+      )
       appInfo.metaData?.getString(META_BUILD_COMMIT)
     }.getOrNull().orEmpty().trim()
     val stripped = raw.removePrefix("sha-").trim()
@@ -87,33 +122,55 @@ class AppUpdateManager @Inject constructor(
   }
 
   fun installedVersionName(): String = runCatching {
-    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      context.packageManager.getPackageInfo(
-        context.packageName,
-        PackageManager.PackageInfoFlags.of(0L),
-      )
-    } else {
-      @Suppress("DEPRECATION")
-      context.packageManager.getPackageInfo(context.packageName, 0)
-    }
+    val info = context.packageManager.getPackageInfo(
+      context.packageName,
+      PackageManager.PackageInfoFlags.of(0L),
+    )
     info.versionName
   }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.0"
+
+  fun installedVersionCode(): Long = runCatching {
+    val info = context.packageManager.getPackageInfo(
+      context.packageName,
+      PackageManager.PackageInfoFlags.of(0L),
+    )
+    info.longVersionCode
+  }.getOrDefault(0L)
+
+  fun installedBuildTimestampIso(): String? = runCatching {
+    val appInfo = context.packageManager.getApplicationInfo(
+      context.packageName,
+      PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+    )
+    appInfo.metaData?.getString(META_BUILD_TIMESTAMP)?.trim()?.takeIf { it.isNotBlank() }
+  }.getOrNull()
 
   fun canInstallPackages(): Boolean = runCatching {
     context.packageManager.canRequestPackageInstalls()
   }.getOrDefault(true)
 
+  fun cancelDownload() {
+    activeCall.getAndSet(null)?.cancel()
+    activeDownloadJob.getAndSet(null)?.cancel()
+  }
+
   suspend fun checkForUpdates(): Result<AppUpdateReleaseInfo> = withContext(Dispatchers.IO) {
     _state.value = AppUpdateState.Checking
-    runCatching {
-      val req = Request.Builder()
-        .url(UPDATE_MANIFEST_URL)
-        .header("Cache-Control", "no-cache")
-        .header("User-Agent", USER_AGENT)
-        .get()
-        .build()
+    val req = Request.Builder()
+      .url(UPDATE_MANIFEST_URL)
+      .header("Cache-Control", "no-cache")
+      .header("User-Agent", USER_AGENT)
+      .get()
+      .build()
 
-      okHttpClient.newCall(req).execute().use { response ->
+    val call = okHttpClient.newCall(req)
+    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+      if (cause is CancellationException) {
+        call.cancel()
+      }
+    }
+    try {
+      call.execute().use { response ->
         if (!response.isSuccessful) {
           error(
             if (response.code == 404) {
@@ -126,16 +183,39 @@ class AppUpdateManager @Inject constructor(
         val body = response.body.string()
         val release = parseManifestJson(body)
           ?: error("Invalid update manifest received from CDN.")
-        val installed = installedCommitSha()
-        _state.value = if (isNewerBuild(installed, release.commitSha)) {
-          AppUpdateState.UpdateAvailable(installedCommit = installed, release = release)
-        } else {
-          AppUpdateState.UpToDate(installedCommit = installed, release = release)
+        val installedSha = installedCommitSha()
+        val installedVersion = installedVersionName()
+        val installedCode = installedVersionCode()
+        val installedTimestamp = installedBuildTimestampIso()
+        _state.value = when (
+          evaluateRelease(
+            installedVersionName = installedVersion,
+            installedVersionCode = installedCode,
+            installedCommit = installedSha,
+            installedPublishedAtIso = installedTimestamp,
+            release = release,
+          )
+        ) {
+          UpdateCheckVerdict.UPDATE_AVAILABLE ->
+            AppUpdateState.UpdateAvailable(installedCommit = installedSha, release = release)
+          UpdateCheckVerdict.UP_TO_DATE ->
+            AppUpdateState.UpToDate(installedCommit = installedSha, release = release)
+          UpdateCheckVerdict.DEV_AHEAD ->
+            AppUpdateState.DevAhead(installedCommit = installedSha, release = release)
         }
-        release
+        Result.success(release)
       }
-    }.onFailure { err ->
+    } catch (c: CancellationException) {
+      call.cancel()
+      if (_state.value is AppUpdateState.Checking) {
+        _state.value = AppUpdateState.Idle
+      }
+      throw c
+    } catch (err: Throwable) {
       _state.value = AppUpdateState.Error(err.message ?: "Unable to check for direct APK updates.")
+      Result.failure(err)
+    } finally {
+      cancelHandle?.dispose()
     }
   }
 
@@ -143,39 +223,100 @@ class AppUpdateManager @Inject constructor(
     withContext(Dispatchers.IO) {
       val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
       val targetFile = File(updatesDir, release.assetName)
-      val partFile = File(updatesDir, "${release.assetName}.part")
-      if (partFile.exists()) {
+      val commitKey = release.commitSha.trim().removePrefix("sha-")
+        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        .take(12)
+        .ifBlank { "latest" }
+      val partFile = File(updatesDir, "${release.assetName}.$commitKey.part")
+
+      // Remove stale .part files from other releases so partial blobs never mix across commits
+      updatesDir.listFiles()?.forEach { file ->
+        if (file.isFile && file.name.endsWith(".part") && file.name != partFile.name) {
+          file.delete()
+        }
+      }
+
+      if (partFile.isFile && release.sizeBytes > 0L && partFile.length() > release.sizeBytes) {
         partFile.delete()
       }
 
+      val existingBytes = if (partFile.isFile) partFile.length() else 0L
+      val expectedTotal = release.sizeBytes.coerceAtLeast(1L)
+      val initialPct = if (existingBytes > 0L && release.sizeBytes > 0L) {
+        ((existingBytes * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+      } else {
+        0
+      }
+
       _state.value = AppUpdateState.Downloading(
-        downloadedBytes = 0L,
-        totalBytes = release.sizeBytes.coerceAtLeast(1L),
-        progressPercent = 0,
+        downloadedBytes = existingBytes,
+        totalBytes = expectedTotal,
+        progressPercent = initialPct,
       )
 
-      runCatching {
-        val req = Request.Builder()
-          .url(release.downloadUrl)
-          .header("Cache-Control", "no-cache")
-          .header("User-Agent", USER_AGENT)
-          .get()
-          .build()
+      val currentJob = currentCoroutineContext()[Job]
+      activeDownloadJob.set(currentJob)
+      val reqBuilder = Request.Builder()
+        .url(release.downloadUrl)
+        .header("Cache-Control", "no-cache")
+        .header("User-Agent", USER_AGENT)
+      if (existingBytes > 0L) {
+        reqBuilder.header("Range", "bytes=$existingBytes-")
+      }
+      val call = okHttpClient.newCall(reqBuilder.get().build())
+      activeCall.set(call)
+      val cancelHandle = currentJob?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) {
+          call.cancel()
+        }
+      }
 
-        okHttpClient.newCall(req).execute().use { response ->
+      try {
+        // Fast-path promote if a keyed .part file already holds the full verified APK
+        if (release.sizeBytes > 0L && existingBytes == release.sizeBytes && hasValidApkZipHeader(partFile)) {
+          val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
+          if (expectedSha == null || computeFileSha256(partFile).equals(expectedSha, ignoreCase = true)) {
+            call.cancel()
+            promoteApkPart(partFile, targetFile)
+            emitReadyOrPermissionState(targetFile, release)
+            return@withContext Result.success(targetFile)
+          }
+          partFile.delete()
+        }
+
+        call.execute().use { response ->
+          if (response.code == 416) {
+            if (release.sizeBytes > 0L && partFile.isFile && partFile.length() == release.sizeBytes && hasValidApkZipHeader(partFile)) {
+              val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
+              if (expectedSha == null || computeFileSha256(partFile).equals(expectedSha, ignoreCase = true)) {
+                promoteApkPart(partFile, targetFile)
+                emitReadyOrPermissionState(targetFile, release)
+                return@withContext Result.success(targetFile)
+              }
+            }
+            partFile.delete()
+            error("Update resume offset expired (HTTP 416). Retry download.")
+          }
+
           if (!response.isSuccessful) {
             error("APK download failed (HTTP ${response.code}).")
           }
+          val isPartialResume = response.code == 206 && existingBytes > 0L
           val body = response.body
           val contentLen = body.contentLength()
-          val totalBytes = if (contentLen > 0L) contentLen else release.sizeBytes.coerceAtLeast(1L)
+          val totalBytes = when {
+            isPartialResume && contentLen > 0L -> existingBytes + contentLen
+            contentLen > 0L -> contentLen
+            else -> release.sizeBytes.coerceAtLeast(1L)
+          }
           val buffer = ByteArray(64 * 1024)
-          var downloaded = 0L
-          var lastEmit = 0L
+          var downloaded = if (isPartialResume) existingBytes else 0L
+          var lastEmit = downloaded
 
           body.byteStream().use { input ->
-            FileOutputStream(partFile).use { output ->
+            FileOutputStream(partFile, isPartialResume).use { output ->
               while (true) {
+                currentCoroutineContext().ensureActive()
                 val read = input.read(buffer)
                 if (read == -1) break
                 output.write(buffer, 0, read)
@@ -212,29 +353,48 @@ class AppUpdateManager @Inject constructor(
           }
         }
 
-        if (targetFile.exists()) {
-          targetFile.delete()
-        }
-        if (!partFile.renameTo(targetFile)) {
-          partFile.copyTo(targetFile, overwrite = true)
-          partFile.delete()
-        }
-
-        _state.value = if (canInstallPackages()) {
-          AppUpdateState.ReadyToInstall(apkFile = targetFile, release = release)
-        } else {
-          AppUpdateState.PermissionRequired(
-            apkFile = targetFile,
-            release = release,
-            message = "Allow AiClipStudio to install updates in Android Settings, then tap Install Update Now.",
-          )
-        }
-        targetFile
-      }.onFailure { err ->
+        promoteApkPart(partFile, targetFile)
+        emitReadyOrPermissionState(targetFile, release)
+        Result.success(targetFile)
+      } catch (c: CancellationException) {
+        call.cancel()
+        _state.value = AppUpdateState.UpdateAvailable(
+          installedCommit = installedCommitSha(),
+          release = release,
+        )
+        throw c
+      } catch (err: Throwable) {
         if (partFile.exists()) partFile.delete()
         _state.value = AppUpdateState.Error(err.message ?: "Failed to download direct APK update.")
+        Result.failure(err)
+      } finally {
+        activeCall.compareAndSet(call, null)
+        activeDownloadJob.compareAndSet(currentJob, null)
+        cancelHandle?.dispose()
       }
     }
+
+  private fun promoteApkPart(partFile: File, targetFile: File) {
+    if (targetFile.exists()) {
+      targetFile.delete()
+    }
+    if (!partFile.renameTo(targetFile)) {
+      partFile.copyTo(targetFile, overwrite = true)
+      partFile.delete()
+    }
+  }
+
+  private fun emitReadyOrPermissionState(targetFile: File, release: AppUpdateReleaseInfo) {
+    _state.value = if (canInstallPackages()) {
+      AppUpdateState.ReadyToInstall(apkFile = targetFile, release = release)
+    } else {
+      AppUpdateState.PermissionRequired(
+        apkFile = targetFile,
+        release = release,
+        message = "Allow AiClipStudio to install updates in Android Settings to continue.",
+      )
+    }
+  }
 
   fun refreshInstallPermissionState() {
     val cur = _state.value
@@ -244,7 +404,7 @@ class AppUpdateManager @Inject constructor(
       _state.value = AppUpdateState.PermissionRequired(
         apkFile = cur.apkFile,
         release = cur.release,
-        message = "Allow AiClipStudio to install updates in Android Settings, then tap Install Update Now.",
+        message = "Allow AiClipStudio to install updates in Android Settings to continue.",
       )
     }
   }
@@ -261,10 +421,23 @@ class AppUpdateManager @Inject constructor(
     }
   }
 
+  fun buildInstallIntentResult(apkFile: File): Result<Intent> = runCatching {
+    require(apkFile.isFile && apkFile.length() > 0L) {
+      "Update APK file is missing or empty (${apkFile.name}). Re-download the update."
+    }
+    buildInstallIntent(apkFile)
+  }.onFailure { err ->
+    reportInstallError(err.message ?: "Unable to launch Android APK installer.")
+  }
+
+  fun reportInstallError(message: String) {
+    _state.value = AppUpdateState.Error(message.ifBlank { "Unable to launch Android APK installer." })
+  }
+
   fun buildUnknownSourcesSettingsIntent(): Intent =
     Intent(
       Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-      Uri.parse("package:${context.packageName}"),
+      "package:${context.packageName}".toUri(),
     ).apply {
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
@@ -278,6 +451,7 @@ class AppUpdateManager @Inject constructor(
       "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/app/AiClipStudio-debug.apk"
     const val APK_ASSET_NAME = "AiClipStudio-debug.apk"
     const val META_BUILD_COMMIT = "com.clipstudio.BUILD_COMMIT"
+    const val META_BUILD_TIMESTAMP = "com.clipstudio.BUILD_TIMESTAMP"
     private const val USER_AGENT = "AiClipStudio-Android"
 
     fun parseManifestJson(jsonText: String): AppUpdateReleaseInfo? = runCatching {
@@ -288,6 +462,7 @@ class AppUpdateManager @Inject constructor(
         ?.takeIf { it.isNotBlank() } ?: DIRECT_APK_URL
       val versionName = root["versionName"]?.jsonPrimitive?.contentOrNull?.trim()
         ?.takeIf { it.isNotBlank() } ?: "1.0.0"
+      val versionCode = root["versionCode"]?.jsonPrimitive?.longOrNull
       val publishedAtIso = root["publishedAtIso"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
       val title = root["title"]?.jsonPrimitive?.contentOrNull?.trim()
         ?.takeIf { it.isNotBlank() } ?: "AiClipStudio ($commitSha)"
@@ -307,6 +482,7 @@ class AppUpdateManager @Inject constructor(
         downloadUrl = downloadUrl,
         sizeBytes = sizeBytes,
         sha256 = sha256,
+        versionCode = versionCode,
       )
     }.getOrNull()
 
@@ -317,6 +493,83 @@ class AppUpdateManager @Inject constructor(
       if (installed.isBlank() || installed.equals("dev", ignoreCase = true)) return true
       return !remote.startsWith(installed, ignoreCase = true) &&
         !installed.startsWith(remote, ignoreCase = true)
+    }
+
+    internal fun parseSemVerSegments(versionName: String?): List<Int>? {
+      val cleaned = versionName?.trim()
+        ?.removePrefix("v")
+        ?.removePrefix("V")
+        ?.substringBefore('-')
+        ?.substringBefore('+')
+        ?.takeIf { it.isNotBlank() }
+        ?: return null
+      val parts = cleaned.split('.')
+      if (parts.isEmpty()) return null
+      return parts.map { part -> part.toIntOrNull() ?: return null }
+    }
+
+    fun compareVersionNames(a: String?, b: String?): Int? {
+      val segA = parseSemVerSegments(a) ?: return null
+      val segB = parseSemVerSegments(b) ?: return null
+      val maxLen = maxOf(segA.size, segB.size)
+      for (i in 0 until maxLen) {
+        val va = segA.getOrElse(i) { 0 }
+        val vb = segB.getOrElse(i) { 0 }
+        if (va != vb) return va.compareTo(vb)
+      }
+      return 0
+    }
+
+    fun evaluateRelease(
+      installedVersionName: String,
+      installedVersionCode: Long,
+      installedCommit: String?,
+      installedPublishedAtIso: String?,
+      release: AppUpdateReleaseInfo,
+    ): UpdateCheckVerdict {
+      val remoteSha = release.commitSha.trim().removePrefix("sha-").trim()
+      if (remoteSha.isBlank()) return UpdateCheckVerdict.UP_TO_DATE
+
+      val installedSha = installedCommit?.trim()?.removePrefix("sha-")?.trim().orEmpty()
+      val isDevPlaceholder = installedSha.isBlank() || installedSha.equals("dev", ignoreCase = true)
+      if (!isDevPlaceholder &&
+        (
+          remoteSha.startsWith(installedSha, ignoreCase = true) ||
+            installedSha.startsWith(remoteSha, ignoreCase = true)
+          )
+      ) {
+        return UpdateCheckVerdict.UP_TO_DATE
+      }
+
+      val remoteCode = release.versionCode
+      if (remoteCode != null && remoteCode > 0L && installedVersionCode > 0L) {
+        if (remoteCode < installedVersionCode) return UpdateCheckVerdict.DEV_AHEAD
+        if (remoteCode > installedVersionCode) return UpdateCheckVerdict.UPDATE_AVAILABLE
+      }
+
+      val verCmp = compareVersionNames(release.versionName, installedVersionName)
+      if (verCmp != null) {
+        if (verCmp < 0) return UpdateCheckVerdict.DEV_AHEAD
+        if (verCmp > 0) return UpdateCheckVerdict.UPDATE_AVAILABLE
+      }
+
+      if (isDevPlaceholder) {
+        return UpdateCheckVerdict.DEV_AHEAD
+      }
+
+      val installedTime = installedPublishedAtIso?.takeIf { it.isNotBlank() }
+        ?.let { runCatching { Instant.parse(it.trim()) }.getOrNull() }
+      val remoteTime = release.publishedAtIso.takeIf { it.isNotBlank() }
+        ?.let { runCatching { Instant.parse(it.trim()) }.getOrNull() }
+      if (installedTime != null && remoteTime != null) {
+        return if (remoteTime <= installedTime) {
+          UpdateCheckVerdict.DEV_AHEAD
+        } else {
+          UpdateCheckVerdict.UPDATE_AVAILABLE
+        }
+      }
+
+      return UpdateCheckVerdict.UPDATE_AVAILABLE
     }
 
     fun hasValidApkZipHeader(file: File): Boolean {

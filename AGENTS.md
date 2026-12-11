@@ -1,0 +1,15 @@
+# AiClipStudio Agent Instructions (AGENTS.md)
+
+## Mandatory UI Rule — Zero Labels, Chips, Badges, or Callout Boxes
+- **NEVER** render UI labels, status pills, badge chips, tag chips, filter chips, callout boxes, numbered callout pins, or square/rounded label buttons naming objects, modes, or states across any Compose screen, DesignSystem component, Preview, or Web UI.
+- Strip/avoid `StatusPill`, category/desk chips, filter chips, and mode badges; communicate cleanly with typography, icons, opacity/color, underline tabs, inline plain text, thin progress lines, and direct buttons.
+
+## Active Design & Architecture Locks
+1. **Liquid Glass:** Use `Kyant0/AndroidLiquidGlass` (`io.github.kyant0:backdrop:2.0.2` + `io.github.kyant0:shapes:1.2.1`) with two strictly separate sibling layers in `ClipStudioAppShell`. Never use Haze 2.
+2. **Navigation & Home:** Unified Home (`Spark` Create top + Search & Past Clips below; no `Library` tab), top-right `⚙` Settings gear (no `Models` chip, no hero status card, no FAB), detached 3-tab floating Liquid Glass dock (`Spark · Clones · Render`), hidden on sub-screens.
+3. **Spark Story (`Spark_Story.png`):** Delete `Preview` button, `Local · .litertlm` chip, explainer blurb, desk chips (`BREAKING`/`LOCAL DESK`/`TECH BRIEF`), prompt suggestion chips, `00:28.0` pill, `HOOK` pill, and `Lower-third headline` input from beat cards (keep ONLY Voiceover script + inline rewrites); primary CTA has NO dropdown, NO sparkle icon, and says simply **`Generate`**.
+4. **Clones & Settings:** Top `Voice | Avatar` underline tabs + `⚙`, inline Voice Rename (delete static `Creator Voice Profile` wall), large circular round Mic Record button, compact distinct-color `Save Voice` enabled ONLY after capture, Speech Engine moved to `Settings`.
+5. **Timeline Editor (`Phone_Screen_with_Text_and_Numbers.png`):** Expand Video Preview taller/larger (reclaiming wasted chip rows); move Multi-Track Timeline tracks directly up underneath expanded Preview + clean 2-row Transport; delete all status pills (`CLIMATE DESK`, `Ready`, `CONTEXT`, `1.5x`) and stacked duplicate chip rows (`Voice / TTS`, `Video Clone ✓`, `Clones ✓`, `B-Roll (0)`); remove `Export` dropdown chevron; **DELETE the floating bottom pill toolbar (`Mic · Avatar · Play · B-Roll · Export`) completely**.
+6. **Export Video:** True Material 3 `ModalBottomSheet` (`skipPartiallyExpanded = true`, `navigationBarsPadding()`, zero nav occlusion).
+7. **AI Models (`On-Device_Model_Manager.png`):** Required phone-specific models (Pixel Tensor G6 / Xiaomi Dimensity `MT6991`) auto-download silently on launch from DigitalOcean Spaces; `AI Models` is strictly a clean switcher between downloaded models (optional extra download or quiet `Retry` only if automatic download fails); NO `GPU | NPU | CPU` hardware backend toggle anywhere in the UI (`ModelManagerScreen`, `AvatarPreviewScreen`, or `SettingsScreen`); NO duplicate catalogs or duplicate download buttons.
+8. **Delivery:** DigitalOcean Spaces (`tensor.sfo3.digitaloceanspaces.com/aiclipstudio/`), never Google Drive.

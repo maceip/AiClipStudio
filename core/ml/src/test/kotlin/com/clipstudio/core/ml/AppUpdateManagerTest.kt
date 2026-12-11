@@ -1,6 +1,8 @@
 package com.clipstudio.core.ml
 
 import com.clipstudio.core.ml.update.AppUpdateManager
+import com.clipstudio.core.ml.update.AppUpdateReleaseInfo
+import com.clipstudio.core.ml.update.UpdateCheckVerdict
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -17,6 +19,7 @@ class AppUpdateManagerTest {
     val json = """
       {
         "versionName": "1.0.0",
+        "versionCode": 42,
         "commitSha": "a1b2c3d",
         "publishedAtIso": "2026-12-11T18:00:00Z",
         "title": "AiClipStudio Direct Build (a1b2c3d)",
@@ -31,6 +34,7 @@ class AppUpdateManagerTest {
     val info = AppUpdateManager.parseManifestJson(json)
     assertNotNull(info)
     assertEquals("1.0.0", info!!.versionName)
+    assertEquals(42L, info.versionCode)
     assertEquals("a1b2c3d", info.commitSha)
     assertEquals("2026-12-11T18:00:00Z", info.publishedAtIso)
     assertEquals("AiClipStudio-debug.apk", info.assetName)
@@ -56,6 +60,129 @@ class AppUpdateManagerTest {
     assertFalse(AppUpdateManager.isNewerBuild("sha-a1b2c3d", "a1b2c3d"))
     assertFalse(AppUpdateManager.isNewerBuild("A1B2C3D", "a1b2c3d4e5f6"))
     assertFalse(AppUpdateManager.isNewerBuild("a1b2c3d", ""))
+  }
+
+  @Test
+  fun evaluateReleasePreventsDowngradeLoopWithMonotonicSemVerVersionCodeTimestampAndDevBuild() {
+    fun release(
+      versionName: String = "1.0.0",
+      versionCode: Long? = null,
+      commitSha: String = "124a339",
+      publishedAtIso: String = "2026-12-11T18:00:00Z",
+    ) = AppUpdateReleaseInfo(
+      versionName = versionName,
+      commitSha = commitSha,
+      publishedAtIso = publishedAtIso,
+      title = "AiClipStudio $versionName",
+      notes = "",
+      assetName = "AiClipStudio-debug.apk",
+      downloadUrl = "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/app/AiClipStudio-debug.apk",
+      sizeBytes = 100L,
+      sha256 = null,
+      versionCode = versionCode,
+    )
+
+    // Remote 0.9.0 vs installed 1.0.0 -> DEV_AHEAD (even when installed commit is "dev" or different SHA)
+    assertEquals(
+      UpdateCheckVerdict.DEV_AHEAD,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "dev",
+        installedPublishedAtIso = null,
+        release = release(versionName = "0.9.0", commitSha = "124a339"),
+      ),
+    )
+
+    // Lower remote versionCode -> DEV_AHEAD
+    assertEquals(
+      UpdateCheckVerdict.DEV_AHEAD,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 5L,
+        installedCommit = "e1ac66f",
+        installedPublishedAtIso = null,
+        release = release(versionName = "1.0.0", versionCode = 4L, commitSha = "124a339"),
+      ),
+    )
+
+    // Higher remote versionCode -> UPDATE_AVAILABLE
+    assertEquals(
+      UpdateCheckVerdict.UPDATE_AVAILABLE,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "dev",
+        installedPublishedAtIso = null,
+        release = release(versionName = "1.0.0", versionCode = 2L, commitSha = "9f8e7d6"),
+      ),
+    )
+
+    // Higher remote SemVer -> UPDATE_AVAILABLE
+    assertEquals(
+      UpdateCheckVerdict.UPDATE_AVAILABLE,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "dev",
+        installedPublishedAtIso = null,
+        release = release(versionName = "1.1.0", commitSha = "9f8e7d6"),
+      ),
+    )
+
+    // Matching commit prefix -> UP_TO_DATE
+    assertEquals(
+      UpdateCheckVerdict.UP_TO_DATE,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "sha-e1ac66f",
+        installedPublishedAtIso = null,
+        release = release(versionName = "1.0.0", commitSha = "e1ac66f12345"),
+      ),
+    )
+
+    // Local untagged "dev" build at matching version -> DEV_AHEAD
+    assertEquals(
+      UpdateCheckVerdict.DEV_AHEAD,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "dev",
+        installedPublishedAtIso = null,
+        release = release(versionName = "1.0.0", commitSha = "e1ac66f"),
+      ),
+    )
+
+    // Build timestamp older or equal on same version & different tagged commit -> DEV_AHEAD; newer -> UPDATE_AVAILABLE
+    assertEquals(
+      UpdateCheckVerdict.DEV_AHEAD,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "e1ac66f",
+        installedPublishedAtIso = "2026-12-11T20:00:00Z",
+        release = release(
+          versionName = "1.0.0",
+          commitSha = "124a339",
+          publishedAtIso = "2026-12-11T18:00:00Z",
+        ),
+      ),
+    )
+    assertEquals(
+      UpdateCheckVerdict.UPDATE_AVAILABLE,
+      AppUpdateManager.evaluateRelease(
+        installedVersionName = "1.0.0",
+        installedVersionCode = 1L,
+        installedCommit = "124a339",
+        installedPublishedAtIso = "2026-12-11T18:00:00Z",
+        release = release(
+          versionName = "1.0.0",
+          commitSha = "e1ac66f",
+          publishedAtIso = "2026-12-11T20:00:00Z",
+        ),
+      ),
+    )
   }
 
   @Test

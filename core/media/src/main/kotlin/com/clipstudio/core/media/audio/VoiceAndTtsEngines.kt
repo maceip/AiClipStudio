@@ -20,8 +20,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -30,6 +34,7 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -57,6 +62,8 @@ data class VoiceRecorderState(
   val playingPath: String? = null,
   val isPlayingPreview: Boolean = false,
   val error: String? = null,
+  val activeClipId: String? = null,
+  val isFinalizingTake: Boolean = false,
 )
 
 @Singleton
@@ -64,6 +71,9 @@ class VoiceRecorderEngine @Inject constructor(
   @ApplicationContext private val context: Context,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val recordLifecycleLock = Any()
+  private val playbackLock = Any()
+
   private var recordJob: Job? = null
   private var audioRecord: AudioRecord? = null
   private var mediaPlayer: MediaPlayer? = null
@@ -73,12 +83,53 @@ class VoiceRecorderEngine @Inject constructor(
   private val _state = MutableStateFlow(VoiceRecorderState())
   val state: StateFlow<VoiceRecorderState> = _state.asStateFlow()
 
+  fun isRecordingFor(clipId: String): Boolean {
+    val current = _state.value
+    return current.isRecording && current.activeClipId == clipId
+  }
+
+  fun stateForOwner(clipId: String): VoiceRecorderState {
+    val current = _state.value
+    if (current.activeClipId == null || current.activeClipId == clipId) {
+      return current
+    }
+    return current.copy(
+      isRecording = false,
+      isPaused = false,
+      activeClipId = null,
+      activeBeatId = null,
+      isFinalizingTake = false,
+      elapsedMs = 0L,
+      currentAmplitude = 0f,
+      peakHoldAmplitude = 0f,
+      currentDb = -60f,
+      waveformHistory = List(48) { 0.08f },
+    )
+  }
+
+  fun stopRecordingIfOwnedBy(clipId: String) {
+    val shouldStop = synchronized(recordLifecycleLock) {
+      _state.value.activeClipId == clipId && (_state.value.isRecording || recordJob?.isActive == true)
+    }
+    if (shouldStop) {
+      stopRecording()
+    }
+  }
+
   @SuppressLint("MissingPermission")
   fun startRecording(clipId: String, beatId: String? = null) {
-    if (_state.value.isRecording) return
+    var attempts = 0
+    while (attempts++ < 3) {
+      val hasActivePriorJob = synchronized(recordLifecycleLock) {
+        if (_state.value.isRecording && _state.value.activeClipId == clipId && _state.value.activeBeatId == beatId) {
+          return
+        }
+        recordJob?.isActive == true || _state.value.isRecording
+      }
+      if (!hasActivePriorJob) break
+      stopRecording()
+    }
     stopPreview()
-    pausedFlag.set(false)
-    stopRequested.set(false)
 
     val sampleRate = 44_100
     val channelConfig = AudioFormat.CHANNEL_IN_MONO
@@ -86,138 +137,153 @@ class VoiceRecorderEngine @Inject constructor(
     val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
       .coerceAtLeast(4096)
 
-    val recorder = try {
-      AudioRecord(
-        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-        sampleRate,
-        channelConfig,
-        audioFormat,
-        minBuffer * 2,
-      )
-    } catch (e: Exception) {
-      _state.update { it.copy(error = e.message ?: "Unable to initialize AudioRecord") }
-      return
-    }
+    synchronized(recordLifecycleLock) {
+      pausedFlag.set(false)
+      stopRequested.set(false)
 
-    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-      recorder.release()
-      _state.update { it.copy(error = "Microphone hardware unavailable on this device") }
-      return
-    }
+      val recorder = try {
+        AudioRecord(
+          MediaRecorder.AudioSource.VOICE_RECOGNITION,
+          sampleRate,
+          channelConfig,
+          audioFormat,
+          minBuffer * 2,
+        )
+      } catch (e: Exception) {
+        _state.update { it.copy(error = e.message ?: "Unable to initialize AudioRecord") }
+        return
+      }
 
-    audioRecord = recorder
-    _state.update {
-      it.copy(
-        isRecording = true,
-        isPaused = false,
-        activeBeatId = beatId,
-        elapsedMs = 0L,
-        currentAmplitude = 0f,
-        peakHoldAmplitude = 0f,
-        currentDb = -60f,
-        waveformHistory = List(48) { 0.08f },
-        error = null,
-      )
-    }
+      if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        runCatching { recorder.release() }
+        _state.update { it.copy(error = "Microphone hardware unavailable on this device") }
+        return
+      }
 
-    recordJob = scope.launch {
-      val pcmBytes = ByteArrayOutputStream()
-      val shortBuffer = ShortArray(minBuffer / 2)
-      var accumulatedActiveMs = 0L
-      var lastTickMs = System.currentTimeMillis()
-      var peakHold = 0f
+      audioRecord = recorder
+      _state.update {
+        it.copy(
+          isRecording = true,
+          isPaused = false,
+          activeClipId = clipId,
+          activeBeatId = beatId,
+          isFinalizingTake = false,
+          elapsedMs = 0L,
+          currentAmplitude = 0f,
+          peakHoldAmplitude = 0f,
+          currentDb = -60f,
+          waveformHistory = List(48) { 0.08f },
+          lastRecordedPath = null,
+          lastRecordedTake = null,
+          error = null,
+        )
+      }
 
-      try {
-        recorder.startRecording()
-        while (isActive && !stopRequested.get()) {
-          val now = System.currentTimeMillis()
-          if (pausedFlag.get()) {
-            // Drain mic buffer while paused so hardware stays warm without recording audio
-            recorder.read(shortBuffer, 0, shortBuffer.size)
+      recordJob = scope.launch {
+        val pcmBytes = ByteArrayOutputStream()
+        val shortBuffer = ShortArray(minBuffer / 2)
+        var accumulatedActiveMs = 0L
+        var lastTickMs = System.currentTimeMillis()
+        var peakHold = 0f
+
+        try {
+          if (!stopRequested.get()) {
+            recorder.startRecording()
+          }
+          while (isActive && !stopRequested.get()) {
+            val now = System.currentTimeMillis()
+            if (pausedFlag.get()) {
+              // Drain mic buffer while paused so hardware stays warm without recording audio
+              recorder.read(shortBuffer, 0, shortBuffer.size)
+              lastTickMs = now
+              peakHold = (peakHold * 0.92f).coerceAtLeast(0.05f)
+              _state.update { current ->
+                current.copy(
+                  currentAmplitude = 0.04f,
+                  peakHoldAmplitude = peakHold,
+                  currentDb = -60f,
+                )
+              }
+              delay(35L)
+              continue
+            }
+
+            val read = recorder.read(shortBuffer, 0, shortBuffer.size)
+            val deltaMs = (now - lastTickMs).coerceIn(0L, 250L)
             lastTickMs = now
-            peakHold = (peakHold * 0.92f).coerceAtLeast(0.05f)
-            _state.update { current ->
-              current.copy(
-                currentAmplitude = 0.04f,
-                peakHoldAmplitude = peakHold,
+            accumulatedActiveMs += deltaMs
+
+            if (read > 0) {
+              var sumSq = 0.0
+              val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
+              for (i in 0 until read) {
+                val s = shortBuffer[i]
+                byteBuf.putShort(s)
+                val normalized = s / 32768.0
+                sumSq += normalized * normalized
+              }
+              pcmBytes.write(byteBuf.array())
+              val rms = sqrt(sumSq / read).toFloat().coerceIn(0.0001f, 1f)
+              val db = (20f * log10(rms)).coerceIn(-60f, 0f)
+              val boosted = (rms * 3.4f).coerceIn(0.06f, 1f)
+              peakHold = maxOf(boosted, peakHold * 0.96f)
+
+              _state.update { current ->
+                current.copy(
+                  elapsedMs = accumulatedActiveMs,
+                  currentAmplitude = boosted,
+                  peakHoldAmplitude = peakHold,
+                  currentDb = db,
+                  waveformHistory = (current.waveformHistory.drop(1) + boosted),
+                )
+              }
+            }
+          }
+        } catch (e: Exception) {
+          _state.update { it.copy(error = e.message) }
+        } finally {
+          runCatching { recorder.stop() }
+          runCatching { recorder.release() }
+          audioRecord = null
+          val outDir = File(context.filesDir, "recordings").apply { mkdirs() }
+          val beatSuffix = beatId?.let { "_${it.takeLast(8)}" } ?: ""
+          val outFile = File(outDir, "voice_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
+          val raw = pcmBytes.toByteArray()
+          if (raw.isNotEmpty()) {
+            writeWavFileAtomic(outFile, raw, sampleRate, channels = 1, bitsPerSample = 16)
+            val take = RecordedTake(
+              clipId = clipId,
+              beatId = beatId,
+              filePath = outFile.absolutePath,
+              durationMs = accumulatedActiveMs.coerceAtLeast(200L),
+            )
+            _state.update {
+              it.copy(
+                isRecording = false,
+                isPaused = false,
+                activeClipId = null,
+                activeBeatId = null,
+                isFinalizingTake = false,
+                currentAmplitude = 0f,
+                peakHoldAmplitude = 0f,
+                currentDb = -60f,
+                lastRecordedPath = outFile.absolutePath,
+                lastRecordedTake = take,
+              )
+            }
+          } else {
+            _state.update {
+              it.copy(
+                isRecording = false,
+                isPaused = false,
+                activeClipId = null,
+                activeBeatId = null,
+                isFinalizingTake = false,
+                currentAmplitude = 0f,
+                peakHoldAmplitude = 0f,
                 currentDb = -60f,
               )
             }
-            delay(35L)
-            continue
-          }
-
-          val read = recorder.read(shortBuffer, 0, shortBuffer.size)
-          val deltaMs = (now - lastTickMs).coerceIn(0L, 250L)
-          lastTickMs = now
-          accumulatedActiveMs += deltaMs
-
-          if (read > 0) {
-            var sumSq = 0.0
-            val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until read) {
-              val s = shortBuffer[i]
-              byteBuf.putShort(s)
-              val normalized = s / 32768.0
-              sumSq += normalized * normalized
-            }
-            pcmBytes.write(byteBuf.array())
-            val rms = sqrt(sumSq / read).toFloat().coerceIn(0.0001f, 1f)
-            val db = (20f * log10(rms)).coerceIn(-60f, 0f)
-            val boosted = (rms * 3.4f).coerceIn(0.06f, 1f)
-            peakHold = maxOf(boosted, peakHold * 0.96f)
-
-            _state.update { current ->
-              current.copy(
-                elapsedMs = accumulatedActiveMs,
-                currentAmplitude = boosted,
-                peakHoldAmplitude = peakHold,
-                currentDb = db,
-                waveformHistory = (current.waveformHistory.drop(1) + boosted),
-              )
-            }
-          }
-        }
-      } catch (e: Exception) {
-        _state.update { it.copy(error = e.message) }
-      } finally {
-        runCatching { recorder.stop() }
-        runCatching { recorder.release() }
-        audioRecord = null
-        val outDir = File(context.filesDir, "recordings").apply { mkdirs() }
-        val beatSuffix = beatId?.let { "_${it.takeLast(8)}" } ?: ""
-        val outFile = File(outDir, "voice_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
-        val raw = pcmBytes.toByteArray()
-        if (raw.isNotEmpty()) {
-          writeWavFile(outFile, raw, sampleRate, channels = 1, bitsPerSample = 16)
-          val take = RecordedTake(
-            clipId = clipId,
-            beatId = beatId,
-            filePath = outFile.absolutePath,
-            durationMs = accumulatedActiveMs.coerceAtLeast(200L),
-          )
-          _state.update {
-            it.copy(
-              isRecording = false,
-              isPaused = false,
-              activeBeatId = null,
-              currentAmplitude = 0f,
-              peakHoldAmplitude = 0f,
-              currentDb = -60f,
-              lastRecordedPath = outFile.absolutePath,
-              lastRecordedTake = take,
-            )
-          }
-        } else {
-          _state.update {
-            it.copy(
-              isRecording = false,
-              isPaused = false,
-              activeBeatId = null,
-              currentAmplitude = 0f,
-              peakHoldAmplitude = 0f,
-              currentDb = -60f,
-            )
           }
         }
       }
@@ -237,9 +303,63 @@ class VoiceRecorderEngine @Inject constructor(
   }
 
   fun stopRecording() {
-    stopRequested.set(true)
-    pausedFlag.set(false)
-    _state.update { it.copy(isRecording = false, isPaused = false) }
+    runBlocking(Dispatchers.IO) {
+      stopRecordingAsync()
+    }
+  }
+
+  suspend fun stopRecordingAsync(): RecordedTake? {
+    val pendingJob = synchronized(recordLifecycleLock) {
+      stopRequested.set(true)
+      pausedFlag.set(false)
+      val job = recordJob
+      if (job != null && job.isActive) {
+        _state.update { it.copy(isPaused = false, isFinalizingTake = true) }
+      } else if (job == null) {
+        _state.update {
+          it.copy(
+            isRecording = false,
+            isPaused = false,
+            isFinalizingTake = false,
+            activeClipId = null,
+            activeBeatId = null,
+          )
+        }
+      }
+      runCatching { audioRecord?.stop() }
+      job
+    }
+
+    if (pendingJob != null) {
+      withContext(Dispatchers.IO) {
+        val finished = withTimeoutOrNull(STOP_BARRIER_TIMEOUT_MS) {
+          pendingJob.join()
+        } != null
+        if (!finished) {
+          pendingJob.cancel()
+          runCatching { audioRecord?.stop() }
+          runCatching { audioRecord?.release() }
+          audioRecord = null
+          _state.update {
+            it.copy(
+              isRecording = false,
+              isPaused = false,
+              isFinalizingTake = false,
+              activeClipId = null,
+              activeBeatId = null,
+              error = it.error ?: "Timed out finalizing voice take",
+            )
+          }
+        }
+      }
+    }
+
+    synchronized(recordLifecycleLock) {
+      if (recordJob === pendingJob) {
+        recordJob = null
+      }
+    }
+    return _state.value.lastRecordedTake
   }
 
   fun deleteAudioFile(path: String?) {
@@ -250,40 +370,66 @@ class VoiceRecorderEngine @Inject constructor(
 
   fun togglePreviewPlayback(path: String?) {
     if (path.isNullOrBlank()) return
-    if (_state.value.isPlayingPreview && _state.value.playingPath == path) {
-      stopPreview()
-      return
-    }
-    stopPreview()
-    val file = File(path)
-    if (!file.exists()) {
-      _state.update { it.copy(error = "Audio file not found on disk") }
-      return
-    }
-    try {
-      mediaPlayer = MediaPlayer().apply {
-        setDataSource(file.absolutePath)
-        setOnCompletionListener {
-          stopPreview()
-        }
-        prepare()
-        start()
+    synchronized(playbackLock) {
+      if (_state.value.isPlayingPreview && _state.value.playingPath == path) {
+        stopPreviewLocked()
+        return
       }
-      _state.update { it.copy(isPlayingPreview = true, playingPath = path, error = null) }
-    } catch (e: Exception) {
-      _state.update { it.copy(isPlayingPreview = false, playingPath = null, error = e.message) }
+      stopPreviewLocked()
+      val file = File(path)
+      if (!file.exists()) {
+        _state.update {
+          it.copy(isPlayingPreview = false, playingPath = null, error = "Audio file not found on disk")
+        }
+        return
+      }
+      var createdPlayer: MediaPlayer? = null
+      try {
+        createdPlayer = MediaPlayer().apply {
+          setDataSource(file.absolutePath)
+          setOnCompletionListener {
+            stopPreview()
+          }
+          setOnErrorListener { _, what, extra ->
+            synchronized(playbackLock) {
+              stopPreviewLocked()
+              _state.update { it.copy(error = "Audio preview error ($what/$extra)") }
+            }
+            true
+          }
+          prepare()
+          start()
+        }
+        mediaPlayer = createdPlayer
+        _state.update { it.copy(isPlayingPreview = true, playingPath = path, error = null) }
+      } catch (e: Exception) {
+        runCatching { createdPlayer?.release() }
+        mediaPlayer = null
+        _state.update {
+          it.copy(isPlayingPreview = false, playingPath = null, error = e.message ?: "Preview playback failed")
+        }
+      }
     }
   }
 
   fun stopPreview() {
-    runCatching { mediaPlayer?.stop() }
-    runCatching { mediaPlayer?.release() }
+    synchronized(playbackLock) {
+      stopPreviewLocked()
+    }
+  }
+
+  private fun stopPreviewLocked() {
+    val active = mediaPlayer
     mediaPlayer = null
+    if (active != null) {
+      runCatching { active.stop() }
+      runCatching { active.release() }
+    }
     _state.update { it.copy(isPlayingPreview = false, playingPath = null) }
   }
 
-  private fun writeWavFile(
-    file: File,
+  private fun writeWavFileAtomic(
+    outFile: File,
     pcmData: ByteArray,
     sampleRate: Int,
     channels: Int,
@@ -306,17 +452,39 @@ class VoiceRecorderEngine @Inject constructor(
       put("data".toByteArray())
       putInt(pcmData.size)
     }
-    FileOutputStream(file).use { out ->
+    val parent = outFile.parentFile?.apply { mkdirs() }
+    val tempFile = File(parent, ".tmp_${outFile.name}")
+    FileOutputStream(tempFile).use { out ->
       out.write(header.array())
       out.write(pcmData)
+      out.fd.sync()
     }
+    if (!tempFile.renameTo(outFile)) {
+      tempFile.copyTo(outFile, overwrite = true)
+      tempFile.delete()
+    }
+  }
+
+  companion object {
+    private const val STOP_BARRIER_TIMEOUT_MS = 3_000L
   }
 }
 
 @Singleton
-class OnDeviceTtsEngine @Inject constructor(
-  @ApplicationContext private val context: Context,
+class OnDeviceTtsEngine internal constructor(
+  private val context: Context,
+  private val initTimeoutMs: Long,
+  private val synthTimeoutMs: Long,
 ) {
+  @Inject
+  constructor(@ApplicationContext context: Context) : this(
+    context = context,
+    initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS,
+    synthTimeoutMs = DEFAULT_SYNTH_TIMEOUT_MS,
+  )
+
+  private val initMutex = Mutex()
+  @Volatile
   private var tts: TextToSpeech? = null
   private val _isReady = MutableStateFlow(false)
   val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -324,27 +492,72 @@ class OnDeviceTtsEngine @Inject constructor(
   private val _isSpeaking = MutableStateFlow(false)
   val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-  private suspend fun ensureInitialized(): TextToSpeech? = withContext(Dispatchers.Main) {
-    tts?.let { return@withContext it }
-    suspendCancellableCoroutine<TextToSpeech?> { cont ->
-      var instance: TextToSpeech? = null
-      instance = TextToSpeech(context) { status ->
-        val ready = status == TextToSpeech.SUCCESS
-        if (ready) {
-          instance?.language = Locale.US
-          instance?.setSpeechRate(1.04f)
-          tts = instance
-          _isReady.value = true
-          if (cont.isActive) cont.resume(instance)
-        } else {
-          _isReady.value = false
-          if (cont.isActive) cont.resume(null)
+  private suspend fun ensureInitialized(): TextToSpeech? = initMutex.withLock {
+    tts?.let { return@withLock it }
+    val instanceRef = AtomicReference<TextToSpeech?>(null)
+    val initialized = withTimeoutOrNull(initTimeoutMs) {
+      withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine<TextToSpeech?> { cont ->
+          val syncStatus = AtomicReference<Int?>(null)
+
+          fun handleStatus(engine: TextToSpeech, status: Int) {
+            if (status == TextToSpeech.SUCCESS) {
+              runCatching {
+                engine.language = Locale.US
+                engine.setSpeechRate(1.04f)
+              }
+              tts = engine
+              _isReady.value = true
+              if (cont.isActive) {
+                cont.resume(engine)
+              } else {
+                runCatching { engine.shutdown() }
+              }
+            } else {
+              _isReady.value = false
+              runCatching { engine.shutdown() }
+              if (cont.isActive) cont.resume(null)
+            }
+          }
+
+          val created = runCatching {
+            TextToSpeech(context) { status ->
+              val engine = instanceRef.get()
+              if (engine == null) {
+                syncStatus.set(status)
+              } else {
+                handleStatus(engine, status)
+              }
+            }
+          }.getOrNull()
+
+          instanceRef.set(created)
+          if (created == null) {
+            _isReady.value = false
+            if (cont.isActive) cont.resume(null)
+          } else {
+            syncStatus.getAndSet(null)?.let { status ->
+              handleStatus(created, status)
+            }
+          }
+
+          cont.invokeOnCancellation {
+            if (tts == null) {
+              runCatching { instanceRef.get()?.shutdown() }
+            }
+          }
         }
       }
     }
+    if (initialized == null) {
+      runCatching { instanceRef.get()?.shutdown() }
+      _isReady.value = false
+    }
+    initialized
   }
 
   suspend fun speakPreview(script: String) {
+    if (script.isBlank()) return
     val engine = ensureInitialized() ?: return
     val utteranceId = UUID.randomUUID().toString()
     engine.setOnUtteranceProgressListener(
@@ -361,18 +574,25 @@ class OnDeviceTtsEngine @Inject constructor(
         override fun onError(id: String?) {
           _isSpeaking.value = false
         }
+
+        override fun onError(utteranceId: String?, errorCode: Int) {
+          _isSpeaking.value = false
+        }
       },
     )
     engine.speak(script, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
   }
 
   fun stopSpeaking() {
-    tts?.stop()
+    runCatching { tts?.stop() }
     _isSpeaking.value = false
   }
 
   suspend fun synthesizeScriptToWav(clipId: String, script: String, beatId: String? = null): Result<File> =
     withContext(Dispatchers.IO) {
+      if (script.isBlank()) {
+        return@withContext Result.failure(IllegalArgumentException("TTS script is blank"))
+      }
       val engine = ensureInitialized()
         ?: return@withContext Result.failure(IllegalStateException("On-device TTS engine unavailable"))
       val dir = File(context.filesDir, "tts").apply { mkdirs() }
@@ -380,28 +600,73 @@ class OnDeviceTtsEngine @Inject constructor(
       val outFile = File(dir, "tts_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
       val utteranceId = "synth_${UUID.randomUUID()}"
 
-      suspendCancellableCoroutine { cont ->
-        engine.setOnUtteranceProgressListener(
-          object : UtteranceProgressListener() {
-            override fun onStart(id: String?) = Unit
-            override fun onDone(id: String?) {
-              if (id == utteranceId && cont.isActive) {
-                cont.resume(Result.success(outFile))
+      val synthResult = withTimeoutOrNull(synthTimeoutMs) {
+        suspendCancellableCoroutine<Result<File>> { cont ->
+          engine.setOnUtteranceProgressListener(
+            object : UtteranceProgressListener() {
+              override fun onStart(id: String?) = Unit
+              override fun onDone(id: String?) {
+                if (id == utteranceId && cont.isActive) {
+                  cont.resume(Result.success(outFile))
+                }
               }
-            }
 
-            @Deprecated("Deprecated in Java")
-            override fun onError(id: String?) {
-              if (id == utteranceId && cont.isActive) {
-                cont.resume(Result.failure(IllegalStateException("TTS synthesis failed")))
+              @Deprecated("Deprecated in Java")
+              override fun onError(id: String?) {
+                if (id == utteranceId && cont.isActive) {
+                  cont.resume(Result.failure(IllegalStateException("TTS synthesis failed")))
+                }
               }
-            }
-          },
-        )
-        val resultCode = engine.synthesizeToFile(script, null, outFile, utteranceId)
-        if (resultCode != TextToSpeech.SUCCESS && cont.isActive) {
-          cont.resume(Result.failure(IllegalStateException("Unable to enqueue TTS synthesis")))
+
+              override fun onError(id: String?, errorCode: Int) {
+                if (id == utteranceId && cont.isActive) {
+                  cont.resume(Result.failure(IllegalStateException("TTS synthesis failed (code=$errorCode)")))
+                }
+              }
+            },
+          )
+          cont.invokeOnCancellation {
+            runCatching { engine.stop() }
+          }
+          val resultCode = engine.synthesizeToFile(script, null, outFile, utteranceId)
+          if (resultCode != TextToSpeech.SUCCESS && cont.isActive) {
+            cont.resume(Result.failure(IllegalStateException("Unable to enqueue TTS synthesis")))
+          }
         }
       }
+
+      if (synthResult == null) {
+        runCatching { engine.stop() }
+        runCatching { outFile.delete() }
+        return@withContext Result.failure(
+          IllegalStateException("TTS synthesis timed out after ${synthTimeoutMs}ms"),
+        )
+      }
+
+      if (synthResult.isFailure) {
+        runCatching { outFile.delete() }
+        return@withContext synthResult
+      }
+
+      if (!outFile.isFile || outFile.length() <= WAV_HEADER_BYTES) {
+        runCatching { outFile.delete() }
+        return@withContext Result.failure(IllegalStateException("TTS produced empty WAV output"))
+      }
+
+      Result.success(outFile)
     }
+
+  fun shutdown() {
+    runCatching { tts?.stop() }
+    runCatching { tts?.shutdown() }
+    tts = null
+    _isReady.value = false
+    _isSpeaking.value = false
+  }
+
+  companion object {
+    private const val DEFAULT_INIT_TIMEOUT_MS = 5_000L
+    private const val DEFAULT_SYNTH_TIMEOUT_MS = 30_000L
+    private const val WAV_HEADER_BYTES = 44L
+  }
 }

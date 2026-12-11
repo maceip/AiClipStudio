@@ -1,6 +1,8 @@
 package com.clipstudio.feature.editor
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
@@ -14,6 +16,7 @@ import com.clipstudio.core.media.transformer.StudioFrameCanvasGenerator
 import com.clipstudio.core.media.worker.RenderScheduler
 import com.clipstudio.core.model.BrollAsset
 import com.clipstudio.core.model.ClipProject
+import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.StoryBeat
@@ -21,6 +24,7 @@ import com.clipstudio.core.model.TrimRange
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,6 +36,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 
@@ -62,6 +67,9 @@ data class EditorUiState(
   val voiceCloneReady: Boolean = false,
   val burnInLowerThird: Boolean = true,
   val compositionSummary: StudioCompositionPlan? = null,
+  val avatarPortraitBitmap: Bitmap? = null,
+  val autoCaptionsEnabled: Boolean = true,
+  val dittoAnimatedExportReady: Boolean = false,
 ) {
   val frameStepMs: Long
     get() = (1_000L / selectedFrameRate.fps).coerceAtLeast(16L)
@@ -96,6 +104,7 @@ sealed interface EditorIntent {
   data class SetTrimHandleActive(val active: Boolean) : EditorIntent
   data class UpdateTrimRange(val startMs: Long, val endMs: Long, val recordUndo: Boolean = false) : EditorIntent
   data object CommitTrimRange : EditorIntent
+  data object CommitTrimAndExit : EditorIntent
   data class SetZoomScale(val scale: Float) : EditorIntent
   data class SelectBeat(val beatId: String?) : EditorIntent
   data object SplitAtPlayhead : EditorIntent
@@ -111,6 +120,7 @@ sealed interface EditorIntent {
 
 sealed interface EditorEffect {
   data object NavigateToRenderQueue : EditorEffect
+  data object NavigateBack : EditorEffect
 }
 
 @HiltViewModel
@@ -121,7 +131,25 @@ class EditorViewModel @Inject constructor(
   val playerController: ClipPlayerController,
   private val filmstripExtractor: FilmstripExtractor,
   private val renderScheduler: RenderScheduler,
+  private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
+
+  constructor(
+    clipRepository: ClipRepository,
+    creatorCloneStore: CreatorCloneStore,
+    settingsRepository: SettingsRepository,
+    playerController: ClipPlayerController,
+    filmstripExtractor: FilmstripExtractor,
+    renderScheduler: RenderScheduler,
+  ) : this(
+    clipRepository = clipRepository,
+    creatorCloneStore = creatorCloneStore,
+    settingsRepository = settingsRepository,
+    playerController = playerController,
+    filmstripExtractor = filmstripExtractor,
+    renderScheduler = renderScheduler,
+    savedStateHandle = SavedStateHandle(),
+  )
 
   private val _uiState = MutableStateFlow(EditorUiState())
   val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -133,21 +161,60 @@ class EditorViewModel @Inject constructor(
   private var observeJob: Job? = null
   private var filmstripJob: Job? = null
   private var lastExtractedUri: String? = null
+  private var lastCloneProfile: CreatorCloneProfile? = null
+  private var lastDecodedPortraitPath: String? = null
 
   private val undoStack = ArrayDeque<TimelineSnapshot>()
   private val redoStack = ArrayDeque<TimelineSnapshot>()
 
   init {
-    viewModelScope.launch {
-      val settings = settingsRepository.settings.first()
-      _uiState.update {
-        it.copy(
-          selectedResolution = settings.defaultResolution,
-          selectedFrameRate = settings.defaultFrameRate,
-          burnInLowerThird = settings.burnInLowerThird,
-        )
+    val savedZoom = savedStateHandle.get<Float>(KEY_ZOOM_SCALE)?.coerceIn(1f, 4f) ?: 1f
+    val savedBeatId = savedStateHandle.get<String>(KEY_SELECTED_BEAT_ID)
+    val savedUnsaved = savedStateHandle.get<Boolean>(KEY_HAS_UNSAVED_TRIM) == true
+    val resOverridden = savedStateHandle.get<Boolean>(KEY_RES_OVERRIDDEN) == true
+    val fpsOverridden = savedStateHandle.get<Boolean>(KEY_FPS_OVERRIDDEN) == true
+    val savedRes = if (resOverridden) {
+      savedStateHandle.get<String>(KEY_RESOLUTION)?.let { name ->
+        runCatching { ExportResolution.valueOf(name) }.getOrNull()
       }
-      refreshCompositionMetadata()
+    } else {
+      null
+    }
+    val savedFps = if (fpsOverridden) {
+      savedStateHandle.get<String>(KEY_FRAME_RATE)?.let { name ->
+        runCatching { ExportFrameRate.valueOf(name) }.getOrNull()
+      }
+    } else {
+      null
+    }
+    _uiState.update {
+      it.copy(
+        zoomScale = savedZoom,
+        selectedBeatId = savedBeatId,
+        hasUnsavedTrim = savedUnsaved,
+        selectedResolution = savedRes ?: it.selectedResolution,
+        selectedFrameRate = savedFps ?: it.selectedFrameRate,
+      )
+    }
+
+    viewModelScope.launch {
+      settingsRepository.settings.collect { settings ->
+        val isResOverridden = savedStateHandle.get<Boolean>(KEY_RES_OVERRIDDEN) == true
+        val isFpsOverridden = savedStateHandle.get<Boolean>(KEY_FPS_OVERRIDDEN) == true
+        _uiState.update { current ->
+          current.copy(
+            selectedResolution = if (isResOverridden) current.selectedResolution else settings.defaultResolution,
+            selectedFrameRate = if (isFpsOverridden) current.selectedFrameRate else settings.defaultFrameRate,
+            burnInLowerThird = settings.burnInLowerThird,
+            autoCaptionsEnabled = settings.autoCaptionsEnabled,
+          )
+        }
+        refreshCompositionMetadata()
+      }
+    }
+
+    savedStateHandle.get<String>(KEY_CLIP_ID)?.takeIf { it.isNotBlank() }?.let { savedClipId ->
+      bindClip(savedClipId)
     }
   }
 
@@ -156,14 +223,20 @@ class EditorViewModel @Inject constructor(
       is EditorIntent.BindClip -> bindClip(intent.clipId)
       EditorIntent.TogglePlayPause -> playerController.togglePlayPause()
       is EditorIntent.SeekTo -> playerController.seekTo(intent.positionMs)
-      is EditorIntent.SetPlaybackSpeed -> playerController.setPlaybackSpeed(intent.speed)
+      is EditorIntent.SetPlaybackSpeed -> setPlaybackSpeed(intent.speed)
       is EditorIntent.SetTrimHandleActive -> _uiState.update { it.copy(isTrimHandleActive = intent.active) }
       is EditorIntent.UpdateTrimRange -> updateTrimRange(intent.startMs, intent.endMs, intent.recordUndo)
-      EditorIntent.CommitTrimRange -> commitTrimRange()
-      is EditorIntent.SetZoomScale -> _uiState.update {
-        it.copy(zoomScale = intent.scale.coerceIn(1f, 4f))
+      EditorIntent.CommitTrimRange -> commitTrimRange(navigateBackOnComplete = false)
+      EditorIntent.CommitTrimAndExit -> commitTrimRange(navigateBackOnComplete = true)
+      is EditorIntent.SetZoomScale -> {
+        val clamped = intent.scale.coerceIn(1f, 4f)
+        savedStateHandle[KEY_ZOOM_SCALE] = clamped
+        _uiState.update { it.copy(zoomScale = clamped) }
       }
-      is EditorIntent.SelectBeat -> _uiState.update { it.copy(selectedBeatId = intent.beatId) }
+      is EditorIntent.SelectBeat -> {
+        savedStateHandle[KEY_SELECTED_BEAT_ID] = intent.beatId
+        _uiState.update { it.copy(selectedBeatId = intent.beatId) }
+      }
       EditorIntent.SplitAtPlayhead -> splitBeatAtPlayhead()
       is EditorIntent.RippleDeleteBeat -> rippleDeleteBeat(intent.beatId)
       EditorIntent.Undo -> performUndo()
@@ -173,15 +246,37 @@ class EditorViewModel @Inject constructor(
         if (intent.visible) refreshCompositionMetadata()
       }
       is EditorIntent.SelectResolution -> {
+        savedStateHandle[KEY_RESOLUTION] = intent.resolution.name
+        savedStateHandle[KEY_RES_OVERRIDDEN] = true
         _uiState.update { it.copy(selectedResolution = intent.resolution) }
         refreshCompositionMetadata()
       }
       is EditorIntent.SelectFrameRate -> {
+        savedStateHandle[KEY_FRAME_RATE] = intent.frameRate.name
+        savedStateHandle[KEY_FPS_OVERRIDDEN] = true
         _uiState.update { it.copy(selectedFrameRate = intent.frameRate) }
         refreshCompositionMetadata()
       }
       EditorIntent.EnqueueRender -> enqueueRender()
       EditorIntent.ClearMessage -> _uiState.update { it.copy(statusMessage = null) }
+    }
+  }
+
+  private fun setPlaybackSpeed(speed: Float) {
+    val safeSpeed = speed.coerceIn(0.5f, 2.0f)
+    playerController.setPlaybackSpeed(safeSpeed)
+    savedStateHandle[KEY_PLAYBACK_SPEED] = safeSpeed
+    val currentClip = _uiState.value.clip
+    if (currentClip != null) {
+      _uiState.update { state ->
+        state.copy(clip = state.clip?.copy(playbackSpeed = safeSpeed))
+      }
+      viewModelScope.launch {
+        withContext(NonCancellable) {
+          clipRepository.updatePlaybackSpeed(currentClip.id, safeSpeed)
+        }
+        refreshCompositionMetadata()
+      }
     }
   }
 
@@ -207,6 +302,14 @@ class EditorViewModel @Inject constructor(
     }
   }
 
+  private fun clampTrimRange(startMs: Long, endMs: Long, totalDurationMs: Long): TrimRange {
+    val safeTotal = totalDurationMs.coerceAtLeast(1_000L)
+    val clampedStart = startMs.coerceIn(0L, (safeTotal - 1_000L).coerceAtLeast(0L))
+    val minEnd = (clampedStart + 1_000L).coerceAtMost(safeTotal)
+    val clampedEnd = endMs.coerceIn(minEnd, safeTotal)
+    return TrimRange(clampedStart, clampedEnd)
+  }
+
   private fun updateTrimRange(startMs: Long, endMs: Long, recordUndo: Boolean) {
     val state = _uiState.value
     val total = state.clip?.totalDurationMs ?: 28_000L
@@ -214,9 +317,12 @@ class EditorViewModel @Inject constructor(
     if (recordUndo) {
       pushUndoSnapshot()
     }
-    val snappedStart = ((startMs / step) * step).coerceIn(0L, (total - 1_000L).coerceAtLeast(0L))
-    val snappedEnd = ((endMs / step) * step).coerceIn(snappedStart + 1_000L, total)
-    val range = TrimRange(snappedStart, snappedEnd)
+    val snappedStart = (startMs / step) * step
+    val snappedEnd = (endMs / step) * step
+    val range = clampTrimRange(snappedStart, snappedEnd, total)
+    savedStateHandle[KEY_TRIM_START_MS] = range.startMs
+    savedStateHandle[KEY_TRIM_END_MS] = range.endMs
+    savedStateHandle[KEY_HAS_UNSAVED_TRIM] = true
     playerController.updateTrimBounds(range)
     _uiState.update {
       it.copy(
@@ -273,20 +379,34 @@ class EditorViewModel @Inject constructor(
       addAll(clip.beats.drop(targetIdx + 1))
     }.mapIndexed { idx, b -> b.copy(orderIndex = idx) }
 
-    val newTotal = updatedBeats.sumOf { it.durationMs }.coerceAtLeast(10_000L)
-    val safeTrim = TrimRange(
-      startMs = state.trimRange.startMs.coerceIn(0L, newTotal - 1_000L),
-      endMs = state.trimRange.endMs.coerceIn(1_000L, newTotal),
-    )
+    val newTotal = updatedBeats.sumOf { it.durationMs }.coerceAtLeast(1_000L)
+    val safeTrim = clampTrimRange(state.trimRange.startMs, state.trimRange.endMs, newTotal)
 
     viewModelScope.launch {
-      clipRepository.replaceClipBeats(clip.id, updatedBeats, safeTrim)
+      withContext(NonCancellable) {
+        clipRepository.replaceClipBeats(clip.id, updatedBeats, safeTrim)
+      }
+      savedStateHandle[KEY_SELECTED_BEAT_ID] = secondHalf.id
+      savedStateHandle[KEY_TRIM_START_MS] = safeTrim.startMs
+      savedStateHandle[KEY_TRIM_END_MS] = safeTrim.endMs
+      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
+      playerController.loadMedia(
+        uriString = clip.sourceVideoUri,
+        trimRange = safeTrim,
+        fallbackDurationMs = newTotal,
+        beats = updatedBeats,
+        clipVoiceoverPath = clip.voiceoverPath,
+      )
       _uiState.update {
         it.copy(
+          trimRange = safeTrim,
+          hasUnsavedTrim = false,
+          isTrimHandleActive = false,
           selectedBeatId = secondHalf.id,
           statusMessage = "Split beat at ${playhead / 1000.0}s",
         )
       }
+      refreshCompositionMetadata()
     }
   }
 
@@ -305,21 +425,38 @@ class EditorViewModel @Inject constructor(
     val remaining = clip.beats.filterNot { it.id == beatId }
       .mapIndexed { idx, b -> b.copy(orderIndex = idx) }
     val newTotal = remaining.sumOf { it.durationMs }.coerceAtLeast(1_000L)
-    val adjustedTrim = TrimRange(
-      startMs = state.trimRange.startMs.coerceIn(0L, (newTotal - 1_000L).coerceAtLeast(0L)),
-      endMs = (state.trimRange.endMs - removed.durationMs).coerceIn(1_000L, newTotal),
+    val adjustedTrim = clampTrimRange(
+      startMs = state.trimRange.startMs,
+      endMs = state.trimRange.endMs - removed.durationMs,
+      totalDurationMs = newTotal,
     )
+    val nextSelectedId = remaining.getOrNull(removedIndex.coerceAtMost(remaining.lastIndex))?.id
 
     viewModelScope.launch {
-      clipRepository.replaceClipBeats(clip.id, remaining, adjustedTrim)
-      playerController.loadMedia(clip.sourceVideoUri, adjustedTrim, newTotal)
+      withContext(NonCancellable) {
+        clipRepository.replaceClipBeats(clip.id, remaining, adjustedTrim)
+      }
+      savedStateHandle[KEY_SELECTED_BEAT_ID] = nextSelectedId
+      savedStateHandle[KEY_TRIM_START_MS] = adjustedTrim.startMs
+      savedStateHandle[KEY_TRIM_END_MS] = adjustedTrim.endMs
+      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
+      playerController.loadMedia(
+        uriString = clip.sourceVideoUri,
+        trimRange = adjustedTrim,
+        fallbackDurationMs = newTotal,
+        beats = remaining,
+        clipVoiceoverPath = clip.voiceoverPath,
+      )
       _uiState.update {
         it.copy(
           trimRange = adjustedTrim,
-          selectedBeatId = remaining.getOrNull(removedIndex.coerceAtMost(remaining.lastIndex))?.id,
+          hasUnsavedTrim = false,
+          isTrimHandleActive = false,
+          selectedBeatId = nextSelectedId,
           statusMessage = "Ripple-deleted \"${removed.headline}\" (−${removed.durationMs / 1000L}s)",
         )
       }
+      refreshCompositionMetadata()
     }
   }
 
@@ -341,16 +478,29 @@ class EditorViewModel @Inject constructor(
 
   private fun applySnapshot(clip: ClipProject, snapshot: TimelineSnapshot, label: String) {
     viewModelScope.launch {
-      clipRepository.replaceClipBeats(clip.id, snapshot.beats, snapshot.trimRange)
-      val total = snapshot.beats.sumOf { it.durationMs }.coerceAtLeast(10_000L)
-      playerController.loadMedia(clip.sourceVideoUri, snapshot.trimRange, total)
+      withContext(NonCancellable) {
+        clipRepository.replaceClipBeats(clip.id, snapshot.beats, snapshot.trimRange)
+      }
+      val total = snapshot.beats.sumOf { it.durationMs }.coerceAtLeast(1_000L)
+      savedStateHandle[KEY_TRIM_START_MS] = snapshot.trimRange.startMs
+      savedStateHandle[KEY_TRIM_END_MS] = snapshot.trimRange.endMs
+      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
+      playerController.loadMedia(
+        uriString = clip.sourceVideoUri,
+        trimRange = snapshot.trimRange,
+        fallbackDurationMs = total,
+        beats = snapshot.beats,
+        clipVoiceoverPath = clip.voiceoverPath,
+      )
       _uiState.update {
         it.copy(
           trimRange = snapshot.trimRange,
           hasUnsavedTrim = false,
+          isTrimHandleActive = false,
           statusMessage = label,
         )
       }
+      refreshCompositionMetadata()
     }
   }
 
@@ -359,9 +509,19 @@ class EditorViewModel @Inject constructor(
       refreshCompositionMetadata()
       return
     }
+    val previousSavedClipId = savedStateHandle.get<String>(KEY_CLIP_ID)
+    if (previousSavedClipId != null && previousSavedClipId != clipId) {
+      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
+      savedStateHandle.remove<Long>(KEY_TRIM_START_MS)
+      savedStateHandle.remove<Long>(KEY_TRIM_END_MS)
+      savedStateHandle.remove<String>(KEY_SELECTED_BEAT_ID)
+      savedStateHandle.remove<Float>(KEY_PLAYBACK_SPEED)
+    }
+    savedStateHandle[KEY_CLIP_ID] = clipId
     boundClipId = clipId
     undoStack.clear()
     redoStack.clear()
+    lastCloneProfile = null
     observeJob?.cancel()
     observeJob = viewModelScope.launch {
       combine(
@@ -370,27 +530,45 @@ class EditorViewModel @Inject constructor(
         playerController.state,
         creatorCloneStore.profile,
       ) { clip, assets, playerState, cloneProfile ->
-        listOf(clip, assets, playerState, cloneProfile)
-      }.collect { tuple ->
-        val clip = tuple[0] as ClipProject?
-        @Suppress("UNCHECKED_CAST")
-        val assets = tuple[1] as List<BrollAsset>
-        val playerState = tuple[2] as ClipPlayerState
-        val cloneProfile = tuple[3] as com.clipstudio.core.model.CreatorCloneProfile
+        BoundTuple(clip, assets, playerState, cloneProfile)
+      }.collect { (clip, assets, playerState, cloneProfile) ->
         if (clip != null) {
           val previousClip = _uiState.value.clip
-          val previousUri = previousClip?.sourceVideoUri
-          val resolvedTrim = if (_uiState.value.hasUnsavedTrim) {
-            _uiState.value.trimRange
-          } else {
-            TrimRange(
-              startMs = clip.trimRange.startMs.coerceIn(0L, (clip.totalDurationMs - 1_000L).coerceAtLeast(0L)),
-              endMs = clip.trimRange.endMs.coerceIn(1_000L, clip.totalDurationMs),
+          val savedUnsaved = savedStateHandle.get<Boolean>(KEY_HAS_UNSAVED_TRIM) == true
+          val savedStart = savedStateHandle.get<Long>(KEY_TRIM_START_MS)
+          val savedEnd = savedStateHandle.get<Long>(KEY_TRIM_END_MS)
+          val resolvedTrim = when {
+            _uiState.value.hasUnsavedTrim -> clampTrimRange(
+              _uiState.value.trimRange.startMs,
+              _uiState.value.trimRange.endMs,
+              clip.totalDurationMs,
             )
+            savedUnsaved && savedStart != null && savedEnd != null -> clampTrimRange(
+              savedStart,
+              savedEnd,
+              clip.totalDurationMs,
+            )
+            else -> clampTrimRange(clip.trimRange.startMs, clip.trimRange.endMs, clip.totalDurationMs)
           }
-          if (previousUri != clip.sourceVideoUri || previousClip == null) {
-            playerController.loadMedia(clip.sourceVideoUri, resolvedTrim, clip.totalDurationMs)
+
+          val mediaChanged = previousClip == null ||
+            previousClip.sourceVideoUri != clip.sourceVideoUri ||
+            previousClip.beats != clip.beats ||
+            previousClip.voiceoverPath != clip.voiceoverPath
+          if (mediaChanged) {
+            playerController.loadMedia(
+              uriString = clip.sourceVideoUri,
+              trimRange = resolvedTrim,
+              fallbackDurationMs = clip.totalDurationMs,
+              beats = clip.beats,
+              clipVoiceoverPath = clip.voiceoverPath,
+            )
+            if (previousClip == null) {
+              val restoredSpeed = savedStateHandle.get<Float>(KEY_PLAYBACK_SPEED) ?: clip.playbackSpeed
+              playerController.setPlaybackSpeed(restoredSpeed)
+            }
           }
+
           val clearedFilmstrip = if (clip.sourceVideoUri.isNullOrBlank()) {
             lastExtractedUri = null
             emptyList()
@@ -401,43 +579,49 @@ class EditorViewModel @Inject constructor(
             }
             _uiState.value.filmstripFrames
           }
-          val attached = assets.filter { it.id in clip.attachedOverlayIds }
+
+          val attached = assets.filter {
+            it.id in clip.attachedOverlayIds ||
+              (!clip.sourceVideoUri.isNullOrBlank() && it.mediaUri == clip.sourceVideoUri)
+          }
+
           val needsMetadataRefresh = previousClip != clip ||
             _uiState.value.trimRange != resolvedTrim ||
-            _uiState.value.compositionSummary == null
-          val (avatarEnrolled, portraitPath, plan) = if (needsMetadataRefresh) {
-            withContext(Dispatchers.IO) {
-              val enrolled = renderScheduler.isAvatarEnrolled(clip.id) || cloneProfile.hasVideoClone
-              val portrait = renderScheduler.resolveAvatarPortraitFile(clip.id)?.absolutePath
-                ?: cloneProfile.avatarPortraitPngPath
-              val currentRes = _uiState.value.selectedResolution
-              val currentFps = _uiState.value.selectedFrameRate
-              val builtPlan = StudioFrameCanvasGenerator.buildCompositionPlan(
-                clip = clip.copy(trimRange = resolvedTrim),
-                resolution = currentRes,
-                frameRate = currentFps,
-              )
-              Triple(enrolled, portrait, builtPlan)
-            }
-          } else {
-            Triple(
-              _uiState.value.avatarEnrolledOnDisk || cloneProfile.hasVideoClone,
-              _uiState.value.avatarPortraitPngPath ?: cloneProfile.avatarPortraitPngPath,
-              _uiState.value.compositionSummary,
+            _uiState.value.compositionSummary == null ||
+            lastCloneProfile != cloneProfile
+
+          val metadata = if (needsMetadataRefresh) {
+            lastCloneProfile = cloneProfile
+            resolveAvatarAndComposition(
+              clip = clip,
+              resolvedTrim = resolvedTrim,
+              cloneProfile = cloneProfile,
+              resolution = _uiState.value.selectedResolution,
+              frameRate = _uiState.value.selectedFrameRate,
+              playbackSpeed = playerState.playbackSpeed,
             )
+          } else {
+            null
           }
-          _uiState.update {
-            it.copy(
+
+          _uiState.update { current ->
+            val nextSelectedBeat = current.selectedBeatId?.takeIf { id ->
+              clip.beats.any { it.id == id }
+            } ?: clip.beats.firstOrNull()?.id
+            current.copy(
               clip = clip,
               playerState = playerState,
               trimRange = resolvedTrim,
+              hasUnsavedTrim = current.hasUnsavedTrim || savedUnsaved,
               attachedAssets = attached,
               filmstripFrames = clearedFilmstrip,
-              selectedBeatId = it.selectedBeatId ?: clip.beats.firstOrNull()?.id,
-              avatarEnrolledOnDisk = avatarEnrolled,
-              avatarPortraitPngPath = portraitPath,
+              selectedBeatId = nextSelectedBeat,
+              avatarEnrolledOnDisk = metadata?.enrolled ?: current.avatarEnrolledOnDisk,
+              avatarPortraitPngPath = if (metadata != null) metadata.portraitPath else current.avatarPortraitPngPath,
+              avatarPortraitBitmap = if (metadata != null) metadata.portraitBitmap else current.avatarPortraitBitmap,
+              dittoAnimatedExportReady = metadata?.dittoReady ?: current.dittoAnimatedExportReady,
               voiceCloneReady = cloneProfile.hasVoiceClone,
-              compositionSummary = plan,
+              compositionSummary = metadata?.plan ?: current.compositionSummary,
             )
           }
         }
@@ -445,28 +629,72 @@ class EditorViewModel @Inject constructor(
     }
   }
 
+  private suspend fun resolveAvatarAndComposition(
+    clip: ClipProject,
+    resolvedTrim: TrimRange,
+    cloneProfile: CreatorCloneProfile,
+    resolution: ExportResolution,
+    frameRate: ExportFrameRate,
+    playbackSpeed: Float,
+  ): AvatarAndPlanMetadata = withContext(Dispatchers.IO) {
+    val effectiveProfile = creatorCloneStore.resolveEffectiveAvatarProfile(clip.id)
+    val portraitFile = creatorCloneStore.resolveEffectiveAvatarPortraitFile(clip.id)
+    val clonePortrait = cloneProfile.avatarPortraitPngPath?.takeIf { File(it).isFile }
+    val enrolled = effectiveProfile != null || cloneProfile.hasVideoClone
+    val portraitPath = portraitFile?.absolutePath ?: clonePortrait
+    val portraitBitmap = when {
+      portraitPath == null -> {
+        lastDecodedPortraitPath = null
+        null
+      }
+      portraitPath == lastDecodedPortraitPath &&
+        _uiState.value.avatarPortraitBitmap?.let { !it.isRecycled } == true -> {
+        _uiState.value.avatarPortraitBitmap
+      }
+      else -> {
+        val decoded = runCatching { BitmapFactory.decodeFile(portraitPath) }.getOrNull()
+        lastDecodedPortraitPath = portraitPath
+        decoded
+      }
+    }
+    val dittoReady = renderScheduler.isAnimatedDittoExportReady()
+    val builtPlan = StudioFrameCanvasGenerator.buildCompositionPlan(
+      clip = clip.copy(trimRange = resolvedTrim),
+      resolution = resolution,
+      frameRate = frameRate,
+      playbackSpeed = playbackSpeed,
+    )
+    AvatarAndPlanMetadata(
+      enrolled = enrolled,
+      portraitPath = portraitPath,
+      portraitBitmap = portraitBitmap,
+      dittoReady = dittoReady,
+      plan = builtPlan,
+    )
+  }
+
   private fun refreshCompositionMetadata() {
     val state = _uiState.value
     val clip = state.clip ?: return
     viewModelScope.launch {
       val cloneProfile = creatorCloneStore.profile.first()
-      val (enrolled, portraitPath, plan) = withContext(Dispatchers.IO) {
-        val avatarEnrolled = renderScheduler.isAvatarEnrolled(clip.id) || cloneProfile.hasVideoClone
-        val portrait = renderScheduler.resolveAvatarPortraitFile(clip.id)?.absolutePath
-          ?: cloneProfile.avatarPortraitPngPath
-        val builtPlan = StudioFrameCanvasGenerator.buildCompositionPlan(
-          clip = clip.copy(trimRange = state.trimRange),
-          resolution = state.selectedResolution,
-          frameRate = state.selectedFrameRate,
-        )
-        Triple(avatarEnrolled, portrait, builtPlan)
-      }
+      lastCloneProfile = cloneProfile
+      val metadata = resolveAvatarAndComposition(
+        clip = clip,
+        resolvedTrim = state.trimRange,
+        cloneProfile = cloneProfile,
+        resolution = state.selectedResolution,
+        frameRate = state.selectedFrameRate,
+        playbackSpeed = state.playerState.playbackSpeed,
+      )
       _uiState.update {
         it.copy(
-          avatarEnrolledOnDisk = enrolled,
-          avatarPortraitPngPath = portraitPath,
+          avatarEnrolledOnDisk = metadata.enrolled,
+          avatarPortraitPngPath = metadata.portraitPath,
+          avatarPortraitBitmap = metadata.portraitBitmap,
+          dittoAnimatedExportReady = metadata.dittoReady,
           voiceCloneReady = cloneProfile.hasVoiceClone,
-          compositionSummary = plan,
+          compositionSummary = metadata.plan,
         )
       }
     }
@@ -480,12 +708,23 @@ class EditorViewModel @Inject constructor(
     }
   }
 
-  private fun commitTrimRange() {
+  private fun commitTrimRange(navigateBackOnComplete: Boolean) {
     val clip = _uiState.value.clip ?: return
     val range = _uiState.value.trimRange
     viewModelScope.launch {
-      clipRepository.updateTrimRange(clip.id, range)
-      playerController.loadMedia(clip.sourceVideoUri, range, clip.totalDurationMs)
+      withContext(NonCancellable) {
+        clipRepository.updateTrimRange(clip.id, range)
+      }
+      savedStateHandle[KEY_TRIM_START_MS] = range.startMs
+      savedStateHandle[KEY_TRIM_END_MS] = range.endMs
+      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
+      playerController.loadMedia(
+        uriString = clip.sourceVideoUri,
+        trimRange = range,
+        fallbackDurationMs = clip.totalDurationMs,
+        beats = clip.beats,
+        clipVoiceoverPath = clip.voiceoverPath,
+      )
       _uiState.update {
         it.copy(
           hasUnsavedTrim = false,
@@ -494,24 +733,37 @@ class EditorViewModel @Inject constructor(
         )
       }
       refreshCompositionMetadata()
+      if (navigateBackOnComplete) {
+        _effects.emit(EditorEffect.NavigateBack)
+      }
     }
   }
 
   private fun enqueueRender() {
     val clip = _uiState.value.clip ?: return
+    val speed = _uiState.value.playerState.playbackSpeed.coerceIn(0.5f, 2.0f)
     viewModelScope.launch {
       _uiState.update { it.copy(isEnqueuingRender = true) }
-      if (_uiState.value.hasUnsavedTrim) {
-        clipRepository.updateTrimRange(clip.id, _uiState.value.trimRange)
+      val settings = withContext(NonCancellable) {
+        if (_uiState.value.hasUnsavedTrim) {
+          clipRepository.updateTrimRange(clip.id, _uiState.value.trimRange)
+        }
+        if (clip.playbackSpeed != speed) {
+          clipRepository.updatePlaybackSpeed(clip.id, speed)
+        }
+        val currentSettings = settingsRepository.settings.first()
+        renderScheduler.enqueueRender(
+          clipId = clip.id,
+          clipTitle = clip.title,
+          resolution = _uiState.value.selectedResolution,
+          frameRate = _uiState.value.selectedFrameRate,
+          burnInLowerThird = currentSettings.burnInLowerThird,
+          playbackSpeed = speed,
+          autoCaptionsEnabled = currentSettings.autoCaptionsEnabled,
+        )
+        currentSettings
       }
-      val settings = settingsRepository.settings.first()
-      renderScheduler.enqueueRender(
-        clipId = clip.id,
-        clipTitle = clip.title,
-        resolution = _uiState.value.selectedResolution,
-        frameRate = _uiState.value.selectedFrameRate,
-        burnInLowerThird = settings.burnInLowerThird,
-      )
+      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
       _uiState.update {
         it.copy(
           isEnqueuingRender = false,
@@ -519,6 +771,7 @@ class EditorViewModel @Inject constructor(
           isTrimHandleActive = false,
           showExportSheet = false,
           burnInLowerThird = settings.burnInLowerThird,
+          autoCaptionsEnabled = settings.autoCaptionsEnabled,
           statusMessage = "Render queued in WorkManager",
         )
       }
@@ -531,8 +784,35 @@ class EditorViewModel @Inject constructor(
     super.onCleared()
   }
 
+  private data class BoundTuple(
+    val clip: ClipProject?,
+    val assets: List<BrollAsset>,
+    val playerState: ClipPlayerState,
+    val cloneProfile: CreatorCloneProfile,
+  )
+
+  private data class AvatarAndPlanMetadata(
+    val enrolled: Boolean,
+    val portraitPath: String?,
+    val portraitBitmap: Bitmap?,
+    val dittoReady: Boolean,
+    val plan: StudioCompositionPlan,
+  )
+
   companion object {
     private const val MAX_UNDO_HISTORY = 24
     private const val MIN_SPLIT_PART_MS = 1_000L
+
+    private const val KEY_CLIP_ID = "editor_clip_id"
+    private const val KEY_TRIM_START_MS = "editor_trim_start_ms"
+    private const val KEY_TRIM_END_MS = "editor_trim_end_ms"
+    private const val KEY_HAS_UNSAVED_TRIM = "editor_has_unsaved_trim"
+    private const val KEY_SELECTED_BEAT_ID = "editor_selected_beat_id"
+    private const val KEY_ZOOM_SCALE = "editor_zoom_scale"
+    private const val KEY_PLAYBACK_SPEED = "editor_playback_speed"
+    private const val KEY_RESOLUTION = "editor_resolution"
+    private const val KEY_FRAME_RATE = "editor_frame_rate"
+    private const val KEY_RES_OVERRIDDEN = "editor_res_overridden"
+    private const val KEY_FPS_OVERRIDDEN = "editor_fps_overridden"
   }
 }

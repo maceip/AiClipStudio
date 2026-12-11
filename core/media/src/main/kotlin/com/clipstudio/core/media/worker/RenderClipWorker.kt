@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.net.toUri
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -21,10 +22,15 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.RenderQueueRepository
+import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.media.R
+import com.clipstudio.core.media.avatar.StudioAvatarFrameSynthesizer
 import com.clipstudio.core.media.transformer.ClipTransformerEngine
 import com.clipstudio.core.media.transformer.StudioCompositionExportRequest
+import com.clipstudio.core.media.transformer.StudioFrameCanvasGenerator
+import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
@@ -42,11 +48,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,6 +74,9 @@ class RenderClipWorker @AssistedInject constructor(
   private val clipRepository: ClipRepository,
   private val renderQueueRepository: RenderQueueRepository,
   private val transformerEngine: ClipTransformerEngine,
+  private val creatorCloneStore: CreatorCloneStore,
+  private val settingsRepository: SettingsRepository,
+  private val avatarFrameSynthesizer: StudioAvatarFrameSynthesizer,
 ) : CoroutineWorker(appContext, params) {
 
   override suspend fun getForegroundInfo(): ForegroundInfo {
@@ -80,37 +93,128 @@ class RenderClipWorker @AssistedInject constructor(
     val frameRateName = inputData.getString(KEY_FRAME_RATE) ?: ExportFrameRate.FPS_30.name
     val frameRate = runCatching { ExportFrameRate.valueOf(frameRateName) }
       .getOrDefault(ExportFrameRate.FPS_30)
-    val burnInLowerThird = inputData.getBoolean(KEY_BURN_IN_LOWER_THIRD, true)
 
     val clip = clipRepository.getClip(clipId) ?: run {
       renderQueueRepository.updateJobState(jobId, RenderStatus.FAILED, 0, errorMessage = "Clip not found")
       return Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to "Clip not found"))
     }
 
+    val settings = runCatching { settingsRepository.settings.first() }.getOrNull()
+    val burnInLowerThird = if (inputData.keyValueMap.containsKey(KEY_BURN_IN_LOWER_THIRD)) {
+      inputData.getBoolean(KEY_BURN_IN_LOWER_THIRD, true)
+    } else {
+      settings?.burnInLowerThird ?: true
+    }
+    val autoCaptionsEnabled = if (inputData.keyValueMap.containsKey(KEY_AUTO_CAPTIONS)) {
+      inputData.getBoolean(KEY_AUTO_CAPTIONS, true)
+    } else {
+      settings?.autoCaptionsEnabled ?: true
+    }
+    val playbackSpeed = inputData.getFloat(KEY_PLAYBACK_SPEED, clip.playbackSpeed).coerceIn(0.5f, 2.0f)
+
     val beatAudioCount = clip.beats.size.coerceAtLeast(1)
     val voicedBeatCount = clip.voicedBeatCount
     val voiceHint = if (voicedBeatCount > 0) " ($voicedBeatCount voiced)" else ""
     val initialStage =
-      "Compositing $beatAudioCount beat audio tracks + lower-third overlays$voiceHint · ${resolution.width}x${resolution.height}"
+      "Compositing $beatAudioCount beat audio tracks + studio overlays$voiceHint · ${resolution.width}x${resolution.height}"
+
+    val dbMutex = Mutex()
+    val terminalStateWritten = AtomicBoolean(false)
 
     promoteToForeground(clip.title, 0, initialStage)
-    emitProgress(jobId, clip.title, 2, initialStage)
+    emitProgress(jobId, clip.title, 2, initialStage, dbMutex, terminalStateWritten)
 
     if (isStopped) {
-      renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0)
+      terminalStateWritten.set(true)
+      dbMutex.withLock {
+        renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0)
+      }
       return Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to "Cancelled"))
     }
 
     val exportDir = File(applicationContext.filesDir, "exports").apply { mkdirs() }
     val outputFile = File(exportDir, "clip_${clip.id}_${System.currentTimeMillis()}.mp4")
-    val portraitFile = resolvePortraitPngFile(applicationContext, clip.id)
-    val portraitBitmap: Bitmap? = portraitFile?.let { file ->
-      runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    val stagingDittoDir = File(
+      applicationContext.cacheDir,
+      "ditto_export_${clip.id}_${System.currentTimeMillis()}",
+    )
+
+    val (avatarProfile, portraitBitmap, sourceMediaMimeType) = withContext(Dispatchers.IO) {
+      val profile = creatorCloneStore.resolveEffectiveAvatarProfile(clip.id)
+      val portraitFile = creatorCloneStore.resolveEffectiveAvatarPortraitFile(clip.id)
+        ?: resolvePortraitPngFile(applicationContext, clip.id)
+      val bmp: Bitmap? = portraitFile?.let { file ->
+        runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+      }
+      val uriStr = clip.sourceVideoUri?.trim()?.takeIf { it.isNotEmpty() }
+      val mime = if (uriStr != null) {
+        val assetMime = runCatching { clipRepository.observeBrollAssets().first() }
+          .getOrDefault(emptyList())
+          .firstOrNull { it.mediaUri == uriStr }
+          ?.mimeType
+        assetMime ?: runCatching { applicationContext.contentResolver.getType(uriStr.toUri()) }.getOrNull()
+      } else {
+        null
+      }
+      Triple(profile, bmp, mime)
     }
+
     val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     var lastDbUpdateJob: Job? = null
 
+    fun scheduleDbProgress(pct: Int, stage: String, forceForeground: Boolean) {
+      setProgressAsync(
+        workDataOf(
+          KEY_JOB_ID to jobId,
+          KEY_CLIP_ID to clipId,
+          KEY_PROGRESS to pct,
+          KEY_STAGE to stage,
+        ),
+      )
+      if (forceForeground) {
+        runCatching {
+          setForegroundAsync(createForegroundInfo(clip.title, pct, stage))
+        }
+      }
+      if (pct < 100 && !terminalStateWritten.get()) {
+        val previous = lastDbUpdateJob
+        lastDbUpdateJob = progressScope.launch {
+          previous?.join()
+          dbMutex.withLock {
+            if (!terminalStateWritten.get() && !isStopped) {
+              renderQueueRepository.updateJobState(jobId, RenderStatus.RUNNING, pct)
+            }
+          }
+        }
+      }
+    }
+
     return try {
+      val plan = StudioFrameCanvasGenerator.buildCompositionPlan(
+        clip = clip,
+        resolution = resolution,
+        frameRate = frameRate,
+        playbackSpeed = playbackSpeed,
+      )
+      val animatedResult = if (avatarProfile != null) {
+        avatarFrameSynthesizer.synthesizeExportFrames(
+          clip = clip,
+          plan = plan,
+          profile = avatarProfile,
+          stagingDir = stagingDittoDir,
+          onProgress = { synthPct ->
+            if (!isStopped) {
+              val mappedPct = (2 + (synthPct * 33) / 100).coerceIn(2, 35)
+              val stage = "Synthesizing animated Ditto avatar frames ($synthPct%)"
+              scheduleDbProgress(mappedPct, stage, synthPct % 10 == 0)
+            }
+          },
+        )
+      } else {
+        null
+      }
+
+      val baseExportPct = if (animatedResult != null) 35 else 0
       var lastNotifiedPct = -1
       transformerEngine.exportStudioComposition(
         request = StudioCompositionExportRequest(
@@ -120,47 +224,50 @@ class RenderClipWorker @AssistedInject constructor(
           outputFile = outputFile,
           burnInLowerThird = burnInLowerThird,
           avatarPortraitBitmap = portraitBitmap,
+          playbackSpeed = playbackSpeed,
+          autoCaptionsEnabled = autoCaptionsEnabled,
+          attachedOverlayIds = clip.attachedOverlayIds,
+          sourceMediaMimeType = sourceMediaMimeType,
+          animatedAvatarFrames = animatedResult?.frames.orEmpty(),
         ),
-        onProgress = { pct ->
+        onProgress = { rawPct ->
+          val pct = if (rawPct >= 100) {
+            100
+          } else {
+            (baseExportPct + ((rawPct * (99 - baseExportPct)) / 100)).coerceIn(baseExportPct, 99)
+          }
           if (!isStopped && pct != lastNotifiedPct) {
             val shouldNotifyForeground = pct - lastNotifiedPct >= 4 || pct == 100
             lastNotifiedPct = pct
             val stage =
-              "Compositing $beatAudioCount beat audio tracks + lower-third overlays$voiceHint · ${resolution.width}x${resolution.height} ($pct%)"
-            setProgressAsync(
-              workDataOf(
-                KEY_JOB_ID to jobId,
-                KEY_CLIP_ID to clipId,
-                KEY_PROGRESS to pct,
-                KEY_STAGE to stage,
-              ),
-            )
-            if (shouldNotifyForeground) {
-              runCatching {
-                setForegroundAsync(createForegroundInfo(clip.title, pct, stage))
-              }
-            }
-            if (pct < 100) {
-              lastDbUpdateJob = progressScope.launch {
-                renderQueueRepository.updateJobState(jobId, RenderStatus.RUNNING, pct)
-              }
-            }
+              "Compositing $beatAudioCount beat audio tracks + studio overlays$voiceHint · ${resolution.width}x${resolution.height} ($pct%)"
+            scheduleDbProgress(pct, stage, shouldNotifyForeground)
           }
         },
       )
 
+      terminalStateWritten.set(true)
       lastDbUpdateJob?.cancelAndJoin()
       if (!outputFile.isFile || outputFile.length() <= 0L) {
         error("Media3 Transformer produced empty MP4 output at ${outputFile.absolutePath}")
       }
 
-      emitProgress(jobId, clip.title, 100, "Finalizing H.264/AAC MP4 (${resolution.width}x${resolution.height})")
-      renderQueueRepository.updateJobState(
+      emitProgress(
         jobId = jobId,
-        status = RenderStatus.COMPLETED,
-        progressPercent = 100,
-        outputPath = outputFile.absolutePath,
+        clipTitle = clip.title,
+        pct = 100,
+        stage = "Finalizing H.264/AAC MP4 (${resolution.width}x${resolution.height})",
+        dbMutex = dbMutex,
+        terminalStateWritten = terminalStateWritten,
       )
+      dbMutex.withLock {
+        renderQueueRepository.updateJobState(
+          jobId = jobId,
+          status = RenderStatus.COMPLETED,
+          progressPercent = 100,
+          outputPath = outputFile.absolutePath,
+        )
+      }
       clipRepository.markClipRendered(clip.id)
       Result.success(
         workDataOf(
@@ -171,23 +278,32 @@ class RenderClipWorker @AssistedInject constructor(
         ),
       )
     } catch (c: CancellationException) {
+      terminalStateWritten.set(true)
       withContext(NonCancellable) {
-        lastDbUpdateJob?.cancel()
-        renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0, errorMessage = "Cancelled by user")
+        runCatching { lastDbUpdateJob?.cancelAndJoin() }
+        dbMutex.withLock {
+          renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0, errorMessage = "Cancelled by user")
+        }
       }
       throw c
     } catch (e: Exception) {
-      lastDbUpdateJob?.cancel()
-      val status = if (isStopped) RenderStatus.CANCELLED else RenderStatus.FAILED
-      renderQueueRepository.updateJobState(
-        jobId = jobId,
-        status = status,
-        progressPercent = 0,
-        errorMessage = e.message ?: "Export failed",
-      )
+      terminalStateWritten.set(true)
+      withContext(NonCancellable) {
+        runCatching { lastDbUpdateJob?.cancelAndJoin() }
+        val status = if (isStopped) RenderStatus.CANCELLED else RenderStatus.FAILED
+        dbMutex.withLock {
+          renderQueueRepository.updateJobState(
+            jobId = jobId,
+            status = status,
+            progressPercent = 0,
+            errorMessage = e.message ?: "Export failed",
+          )
+        }
+      }
       Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to (e.message ?: "Export failed")))
     } finally {
       runCatching { portraitBitmap?.recycle() }
+      runCatching { stagingDittoDir.deleteRecursively() }
       progressScope.cancel()
     }
   }
@@ -200,7 +316,14 @@ class RenderClipWorker @AssistedInject constructor(
     }
   }
 
-  private suspend fun emitProgress(jobId: String, clipTitle: String, pct: Int, stage: String) {
+  private suspend fun emitProgress(
+    jobId: String,
+    clipTitle: String,
+    pct: Int,
+    stage: String,
+    dbMutex: Mutex,
+    terminalStateWritten: AtomicBoolean,
+  ) {
     setProgress(
       workDataOf(
         KEY_JOB_ID to jobId,
@@ -209,7 +332,13 @@ class RenderClipWorker @AssistedInject constructor(
       ),
     )
     promoteToForeground(clipTitle, pct, stage)
-    renderQueueRepository.updateJobState(jobId, RenderStatus.RUNNING, pct)
+    if (pct < 100) {
+      dbMutex.withLock {
+        if (!terminalStateWritten.get()) {
+          renderQueueRepository.updateJobState(jobId, RenderStatus.RUNNING, pct)
+        }
+      }
+    }
   }
 
   private fun createForegroundInfo(clipTitle: String, progress: Int, stage: String): ForegroundInfo {
@@ -249,6 +378,8 @@ class RenderClipWorker @AssistedInject constructor(
     const val KEY_RESOLUTION = "resolution"
     const val KEY_FRAME_RATE = "frame_rate"
     const val KEY_BURN_IN_LOWER_THIRD = "burn_in_lower_third"
+    const val KEY_PLAYBACK_SPEED = "playback_speed"
+    const val KEY_AUTO_CAPTIONS = "auto_captions"
     const val KEY_PROGRESS = "progress"
     const val KEY_STAGE = "stage"
     const val KEY_OUTPUT_PATH = "output_path"
@@ -274,7 +405,18 @@ class RenderClipWorker @AssistedInject constructor(
 class RenderScheduler @Inject constructor(
   @ApplicationContext private val context: Context,
   private val renderQueueRepository: RenderQueueRepository,
+  private val harnessRegistry: ModelHarnessRegistry,
 ) {
+  constructor(
+    context: Context,
+    renderQueueRepository: RenderQueueRepository,
+  ) : this(context, renderQueueRepository, ModelHarnessRegistry(context))
+
+  fun isAnimatedDittoReady(): Boolean =
+    harnessRegistry.inspectBundleOnDisk(ModelHarnessRegistry.BUNDLE_DITTO_LITERT).ready
+
+  fun isAnimatedDittoExportReady(): Boolean = isAnimatedDittoReady()
+
   fun isAvatarEnrolled(clipId: String): Boolean =
     listOf(clipId, CreatorCloneProfile.DEFAULT_PROFILE_ID).any { id ->
       val dir = File(context.filesDir, "enrollments/avatar/$id")
@@ -290,7 +432,10 @@ class RenderScheduler @Inject constructor(
     resolution: ExportResolution,
     frameRate: ExportFrameRate,
     burnInLowerThird: Boolean = true,
+    playbackSpeed: Float = 1.0f,
+    autoCaptionsEnabled: Boolean = true,
   ): RenderJob {
+    val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
     val jobId = "render_${UUID.randomUUID().toString().take(8)}"
     val input = Data.Builder()
       .putString(RenderClipWorker.KEY_JOB_ID, jobId)
@@ -299,6 +444,8 @@ class RenderScheduler @Inject constructor(
       .putString(RenderClipWorker.KEY_RESOLUTION, resolution.name)
       .putString(RenderClipWorker.KEY_FRAME_RATE, frameRate.name)
       .putBoolean(RenderClipWorker.KEY_BURN_IN_LOWER_THIRD, burnInLowerThird)
+      .putFloat(RenderClipWorker.KEY_PLAYBACK_SPEED, safeSpeed)
+      .putBoolean(RenderClipWorker.KEY_AUTO_CAPTIONS, autoCaptionsEnabled)
       .build()
 
     val request = OneTimeWorkRequestBuilder<RenderClipWorker>()
@@ -318,6 +465,7 @@ class RenderScheduler @Inject constructor(
       progressPercent = 0,
       resolution = resolution,
       frameRate = frameRate,
+      playbackSpeed = safeSpeed,
     )
     renderQueueRepository.upsertJob(job)
     WorkManager.getInstance(context).enqueueUniqueWork(

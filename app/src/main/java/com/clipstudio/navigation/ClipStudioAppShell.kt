@@ -32,6 +32,8 @@ import androidx.compose.material3.adaptive.navigation3.SupportingPaneSceneStrate
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberSupportingPaneSceneStrategy
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -120,6 +122,22 @@ internal fun computeStudioPaneDirective(
   )
 }
 
+internal fun isSubScreenKey(key: NavKey?): Boolean = when (key) {
+  is StudioNavKey.Editor,
+  is StudioNavKey.VoiceRecord,
+  is StudioNavKey.AvatarPreview,
+  is StudioNavKey.BrollLibrary,
+  is StudioNavKey.ModelManager,
+  is StudioNavKey.SparkPreview,
+  -> true
+  else -> false
+}
+
+internal fun shouldHideNavigationSuite(
+  currentKey: NavKey?,
+  isExpandedDesktopOrTablet: Boolean,
+): Boolean = !isExpandedDesktopOrTablet && isSubScreenKey(currentKey)
+
 /**
  * Pure developer-owned Navigation 3 back stack state machine.
  * Operates on any [MutableList] of [NavKey] (such as Compose's `NavBackStack` or a `SnapshotStateList`)
@@ -194,13 +212,49 @@ class ClipStudioBackStackController(
   }
 
   fun switchTopLevel(target: StudioNavKey, expandedWindow: Boolean = false) {
-    backStack.clear()
-    backStack.add(StudioNavKey.Library)
-    if (target != StudioNavKey.Library) {
-      backStack.add(target)
-      if (expandedWindow && target is StudioNavKey.Spark) {
-        backStack.add(StudioNavKey.SparkPreview)
+    val expectedStack = buildList<NavKey> {
+      add(StudioNavKey.Library)
+      if (target != StudioNavKey.Library) {
+        add(target)
+        if (expandedWindow && target is StudioNavKey.Spark) {
+          add(StudioNavKey.SparkPreview)
+        }
       }
+    }
+    val alreadyAtRoot = if (target is StudioNavKey.Spark) {
+      if (expandedWindow) {
+        backStack.size == 3 &&
+          backStack[0] == StudioNavKey.Library &&
+          backStack[1] is StudioNavKey.Spark &&
+          backStack[2] == StudioNavKey.SparkPreview
+      } else {
+        backStack.size == 2 &&
+          backStack[0] == StudioNavKey.Library &&
+          backStack[1] is StudioNavKey.Spark
+      }
+    } else {
+      backStack == expectedStack
+    }
+    if (alreadyAtRoot) return
+
+    backStack.clear()
+    backStack.addAll(expectedStack)
+  }
+
+  fun openModelManagerFromSettings(expandedWindow: Boolean) {
+    if (!expandedWindow) {
+      push(StudioNavKey.ModelManager)
+    }
+  }
+
+  fun collapseDuplicateTabletModelManager(expandedWindow: Boolean) {
+    if (
+      expandedWindow &&
+      backStack.size >= 2 &&
+      backStack.lastOrNull() is StudioNavKey.ModelManager &&
+      backStack[backStack.lastIndex - 1] is StudioNavKey.Settings
+    ) {
+      backStack.removeAt(backStack.lastIndex)
     }
   }
 
@@ -238,9 +292,11 @@ fun ClipStudioAppShell() {
     }
   }
 
-  // When resizing/unfolding to >=840dp on Spark, pair the live preview supporting pane automatically
+  // When resizing/unfolding to >=840dp on Spark, pair the live preview supporting pane automatically;
+  // when unfolding on Settings -> ModelManager, collapse the duplicate detail push.
   LaunchedEffect(windowConfig.isExpandedDesktopOrTablet, backStack.lastOrNull()) {
     navController.ensureSparkSupportingPane(windowConfig.isExpandedDesktopOrTablet)
+    navController.collapseDuplicateTabletModelManager(windowConfig.isExpandedDesktopOrTablet)
   }
 
   val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>(
@@ -253,10 +309,21 @@ fun ClipStudioAppShell() {
   )
 
   val activeTopLevel = navController.activeTopLevel
+  val navigationLayoutType = if (
+    shouldHideNavigationSuite(
+      currentKey = navController.current,
+      isExpandedDesktopOrTablet = windowConfig.isExpandedDesktopOrTablet,
+    )
+  ) {
+    NavigationSuiteType.None
+  } else {
+    NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(windowAdaptiveInfo)
+  }
 
   SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedTransitionScope provides this) {
       NavigationSuiteScaffold(
+        layoutType = navigationLayoutType,
         navigationSuiteItems = {
           TopLevelDestination.entries.forEach { dest ->
             val selected = activeTopLevel == dest
@@ -345,7 +412,22 @@ fun ClipStudioAppShell() {
               CloneStudioScreen(
                 initialTab = key.initialTab,
                 onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
-                onOpenSpark = { navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet) },
+                onOpenSpark = {
+                  val hasStudioCycle = backStack.any {
+                    it is StudioNavKey.Editor ||
+                      it is StudioNavKey.VoiceRecord ||
+                      it is StudioNavKey.AvatarPreview ||
+                      it is StudioNavKey.Spark
+                  }
+                  if (hasStudioCycle) {
+                    navController.switchTopLevel(
+                      target = StudioNavKey.Spark(),
+                      expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+                    )
+                  } else {
+                    navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet)
+                  }
+                },
               )
             }
 
@@ -382,6 +464,9 @@ fun ClipStudioAppShell() {
               SparkLivePreviewPane(
                 onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
                   { navController.popBack() }
+                },
+                onContinueToVoice = { clipId ->
+                  navController.continueSparkToVoice(clipId)
                 },
               )
             }
@@ -453,7 +538,9 @@ fun ClipStudioAppShell() {
               ),
             ) {
               SettingsScreen(
-                onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                onOpenModelManager = {
+                  navController.openModelManagerFromSettings(windowConfig.isExpandedDesktopOrTablet)
+                },
               )
             }
 

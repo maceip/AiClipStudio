@@ -1,6 +1,7 @@
 package com.clipstudio.core.ml.harness
 
 import android.content.Context
+import android.os.Build
 import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.DittoSubgraphSlot
 import com.clipstudio.core.model.LlmBackend
@@ -13,6 +14,7 @@ import com.clipstudio.core.model.PlayAiPackStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,6 +34,25 @@ data class EffectivePackReadiness(
   val source: EffectivePackSource,
   val detail: String,
 )
+
+enum class DeviceSocFamily(val label: String) {
+  TENSOR_G6("Google Tensor G6"),
+  MEDIATEK_DIMENSITY_MT6991("MediaTek Dimensity MT6991"),
+  GENERIC_ARM64("ARM64 On-Device"),
+}
+
+data class DeviceModelRequirementPlan(
+  val socFamily: DeviceSocFamily,
+  val requiredSingleModelIds: List<String>,
+  val requiredBundleIds: List<String>,
+  val missingBundleIds: List<String>,
+  val missingArtifactUrls: List<String>,
+  val preferredTextModelId: String,
+  val preferredAccelerator: LlmBackend,
+) {
+  val allRequiredReady: Boolean
+    get() = missingBundleIds.isEmpty()
+}
 
 /**
  * Single source of truth for all curated Text LLM, Audio TTS, and Video Avatar bundles.
@@ -61,6 +82,70 @@ class ModelHarnessRegistry @Inject constructor(
 
   fun findBundle(bundleId: String): ModelBundleSpec? =
     Companion.allBundles().firstOrNull { it.id == bundleId }
+
+  fun detectDeviceSocFamily(
+    socManufacturer: String = Build.SOC_MANUFACTURER,
+    socModel: String = Build.SOC_MODEL,
+    hardware: String = Build.HARDWARE,
+    device: String = Build.DEVICE,
+    board: String = Build.BOARD,
+  ): DeviceSocFamily {
+    val combined = listOf(socManufacturer, socModel, hardware, device, board)
+      .joinToString(" ")
+      .lowercase(Locale.US)
+    return when {
+      combined.contains("tensor g6") ||
+        combined.contains("tensor_g6") ||
+        combined.contains("zumapro2") ||
+        combined.contains("laguna") ||
+        combined.contains("malibu") ||
+        (socManufacturer.equals("Google", ignoreCase = true) && combined.contains("g6")) ->
+        DeviceSocFamily.TENSOR_G6
+      combined.contains("mt6991") ||
+        combined.contains("dimensity 9400") ||
+        combined.contains("klimt") ->
+        DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991
+      else -> DeviceSocFamily.GENERIC_ARM64
+    }
+  }
+
+  /**
+   * Resolves required on-device models for the detected SoC family using only curated Phase-1
+   * GPU/CPU LiteRT bundles with `downloadByDefault = true` and `https://` delivery URLs.
+   */
+  fun resolveDeviceModelRequirementPlan(
+    socFamily: DeviceSocFamily = detectDeviceSocFamily(),
+  ): DeviceModelRequirementPlan {
+    val requiredSingleModelIds = listOf(BUNDLE_QWEN3_0_6B)
+    val requiredBundleIds = listOf(
+      BUNDLE_QWEN3_0_6B,
+      BUNDLE_MING_TTS,
+      BUNDLE_DITTO_LITERT,
+    )
+    val missingBundleIds = mutableListOf<String>()
+    val missingArtifactUrls = mutableListOf<String>()
+    for (bundleId in requiredBundleIds) {
+      val spec = findBundle(bundleId) ?: continue
+      val status = inspectBundleOnDisk(bundleId)
+      if (!status.ready) {
+        missingBundleIds += bundleId
+        spec.defaultFiles
+          .asSequence()
+          .filter { it.url.startsWith("https://") }
+          .map { it.url }
+          .forEach { missingArtifactUrls += it }
+      }
+    }
+    return DeviceModelRequirementPlan(
+      socFamily = socFamily,
+      requiredSingleModelIds = requiredSingleModelIds,
+      requiredBundleIds = requiredBundleIds,
+      missingBundleIds = missingBundleIds,
+      missingArtifactUrls = missingArtifactUrls,
+      preferredTextModelId = BUNDLE_QWEN3_0_6B,
+      preferredAccelerator = LlmBackend.GPU,
+    )
+  }
 
   private fun hasNonPartFiles(dir: File?): Boolean =
     dir != null &&
@@ -295,13 +380,14 @@ class ModelHarnessRegistry @Inject constructor(
     val playDir = playAiPackDeliveryManager.resolveDittoDirectoryFromPlayPack()
     val dirs = listOfNotNull(
       resolveBundleDirectory(BUNDLE_DITTO_LITERT),
+      File(appModelsRoot(), BUNDLE_DITTO_LITERT),
       playDir,
       File(context.filesDir, "avatar_models"),
       File(sideloadModelsRoot(), BUNDLE_DITTO_LITERT),
-    )
+    ).distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
     return dirs.asSequence()
       .map { File(it, slot.fileName) }
-      .firstOrNull { it.isFile && it.length() > 0L }
+      .firstOrNull { it.isFile && it.length() > 0L && hasValidTfliteHeader(it) }
   }
 
   companion object {

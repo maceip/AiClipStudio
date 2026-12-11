@@ -37,6 +37,7 @@ data class RenderJob(
   val outputPath: String? = null,
   val errorMessage: String? = null,
   val createdAtEpochMs: Long = System.currentTimeMillis(),
+  val playbackSpeed: Float = 1.0f,
 )
 
 @Serializable

@@ -17,18 +17,22 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
+import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
 import com.clipstudio.core.ml.llm.LlmEngine
+import com.clipstudio.core.model.ActivePipelinePhase
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.PlayAiPackStatus
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.navigation.ClipStudioAppShell
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
@@ -75,10 +79,14 @@ class MainActivity : ComponentActivity() {
   @Inject
   lateinit var llmEngine: LlmEngine
 
+  @Inject
+  lateinit var memoryOrchestrator: MemoryBudgetOrchestrator
+
   private val _windowConfig = MutableStateFlow(StudioWindowConfiguration())
   val windowConfig: StateFlow<StudioWindowConfiguration> = _windowConfig.asStateFlow()
 
   private var promptedPlayConfirmation = false
+  private var attemptedStartupAutoLoad = false
 
   private val playConfirmationLauncher = registerForActivityResult(
     ActivityResultContracts.StartIntentSenderForResult(),
@@ -102,11 +110,22 @@ class MainActivity : ComponentActivity() {
           val textPackReady = states[PlayAiPackDeliveryManager.PACK_TEXT_QWEN3]?.status ==
             PlayAiPackStatus.COMPLETED
           val llmState = llmEngine.state.value
-          if (textPackReady && llmState.mode != LlmEngineMode.LITERT_ON_DEVICE && !llmState.isLoading) {
+          val isIdle = memoryOrchestrator.phase.value == ActivePipelinePhase.IDLE
+          if (
+            isIdle &&
+            llmState.mode != LlmEngineMode.LITERT_ON_DEVICE &&
+            !llmState.isLoading &&
+            (textPackReady || !attemptedStartupAutoLoad)
+          ) {
+            attemptedStartupAutoLoad = true
             val preferredBackend = runCatching {
               settingsRepository.settings.first().preferredBackend
             }.getOrDefault(llmState.backend)
-            llmEngine.autoLoadInstalledModel(preferredBackend)
+            withContext(Dispatchers.IO) {
+              if (memoryOrchestrator.phase.value == ActivePipelinePhase.IDLE) {
+                llmEngine.autoLoadInstalledModel(preferredBackend)
+              }
+            }
           }
         }
       }

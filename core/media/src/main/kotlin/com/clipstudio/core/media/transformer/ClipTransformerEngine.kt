@@ -6,9 +6,13 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.SpeedParameters
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
@@ -21,9 +25,16 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.clipstudio.core.media.avatar.AnimatedAvatarFrameBitmapOverlay
 import com.clipstudio.core.media.avatar.AvatarMouthBitmapOverlay
 import com.clipstudio.core.media.avatar.AvatarStudioGlEffect
+import com.clipstudio.core.media.avatar.BeatCaptionBitmapOverlay
 import com.clipstudio.core.media.avatar.LowerThirdBitmapOverlay
+import com.clipstudio.core.media.avatar.NewsTickerBitmapOverlay
+import com.clipstudio.core.media.avatar.SourceStampBitmapOverlay
+import com.clipstudio.core.media.avatar.StatCardBitmapOverlay
+import com.clipstudio.core.media.avatar.TimedAvatarFrameFile
+import com.clipstudio.core.media.avatar.resolveOverlaySelection
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
@@ -34,10 +45,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 
 data class ClipExportRequest(
   val sourceVideoUri: String,
@@ -56,6 +69,11 @@ data class StudioCompositionExportRequest(
   val applyStudioGrade: Boolean = true,
   val avatarPortraitBitmap: Bitmap? = null,
   val avatarMouthBitmapProvider: (() -> Bitmap?)? = null,
+  val playbackSpeed: Float = clip.playbackSpeed,
+  val autoCaptionsEnabled: Boolean = true,
+  val attachedOverlayIds: List<String> = clip.attachedOverlayIds,
+  val sourceMediaMimeType: String? = null,
+  val animatedAvatarFrames: List<TimedAvatarFrameFile> = emptyList(),
 )
 
 @Singleton
@@ -166,11 +184,31 @@ class ClipTransformerEngine @Inject constructor(
           request.outputFile.delete()
         }
 
+        val safeSpeed = request.playbackSpeed.coerceIn(0.5f, 2.0f)
         val plan = StudioFrameCanvasGenerator.buildCompositionPlan(
           clip = request.clip,
           resolution = request.resolution,
           frameRate = request.frameRate,
+          playbackSpeed = safeSpeed,
         )
+
+        val resolvedImageMime = plan.videoSegment.sourceVideoUri?.let { uriStr ->
+          val resolverMime = runCatching {
+            context.contentResolver.getType(resolveMediaUri(uriStr))
+          }.getOrNull()
+          inferImageMimeType(
+            pathOrUri = uriStr,
+            explicitMimeType = request.sourceMediaMimeType,
+            resolverMimeType = resolverMime,
+          )
+        }
+        val isImageSource = resolvedImageMime != null
+
+        val backdropPortrait = if (request.animatedAvatarFrames.isNotEmpty()) {
+          null
+        } else {
+          request.avatarPortraitBitmap
+        }
 
         val backdropFile = if (plan.videoSegment.usesGeneratedBackdrop) {
           StudioFrameCanvasGenerator.generateBackdropPng(
@@ -180,15 +218,16 @@ class ClipTransformerEngine @Inject constructor(
             avatarStyle = request.clip.avatarStyle,
             width = plan.videoSegment.width,
             height = plan.videoSegment.height,
-            avatarPortraitBitmap = request.avatarPortraitBitmap,
-            subtitle = request.clip.beats.firstOrNull()?.headline,
+            avatarPortraitBitmap = backdropPortrait,
+            subtitle = plan.effectiveBeats.firstOrNull()?.headline ?: request.clip.beats.firstOrNull()?.headline,
           )
         } else {
           null
         }
 
         val silenceFilesByDuration = mutableMapOf<Long, File>()
-        val needsExplicitAudioSequence = plan.videoSegment.usesGeneratedBackdrop || plan.voicedSegmentCount > 0
+        val needsExplicitAudioSequence =
+          plan.videoSegment.usesGeneratedBackdrop || isImageSource || plan.voicedSegmentCount > 0
         if (needsExplicitAudioSequence) {
           fun ensureSilenceFile(durationMs: Long): File =
             silenceFilesByDuration.getOrPut(durationMs) {
@@ -213,6 +252,7 @@ class ClipTransformerEngine @Inject constructor(
         PreparedCompositionAssets(
           plan = plan,
           backdropFile = backdropFile,
+          resolvedImageMime = resolvedImageMime,
           silenceFilesByDuration = silenceFilesByDuration,
           needsExplicitAudioSequence = needsExplicitAudioSequence,
         )
@@ -224,17 +264,89 @@ class ClipTransformerEngine @Inject constructor(
           var progressRunnable: Runnable? = null
 
           val plan = prepared.plan
+          val safeSpeed = plan.playbackSpeed.coerceIn(0.5f, 2.0f)
+          val speedAdjustedDurationMs = plan.effectiveDurationMs
+          val isImageSource = prepared.resolvedImageMime != null
+          val effectiveBeats = plan.effectiveBeats.ifEmpty {
+            request.clip.beats.sortedBy { it.orderIndex }
+          }
+
+          val overlaySelection = resolveOverlaySelection(
+            burnInLowerThird = request.burnInLowerThird,
+            autoCaptionsEnabled = request.autoCaptionsEnabled,
+            attachedOverlayIds = request.attachedOverlayIds,
+          )
+
           val overlays = buildList<TextureOverlay> {
+            val shouldDrawOverlayAvatar = request.animatedAvatarFrames.isNotEmpty() ||
+              (!plan.videoSegment.usesGeneratedBackdrop && request.avatarPortraitBitmap != null)
+            if (shouldDrawOverlayAvatar) {
+              add(
+                AnimatedAvatarFrameBitmapOverlay(
+                  frames = request.animatedAvatarFrames,
+                  fallbackPortrait = request.avatarPortraitBitmap,
+                  trimStartMs = plan.videoSegment.trimStartMs,
+                  playbackSpeed = safeSpeed,
+                  isPipMode = !plan.videoSegment.usesGeneratedBackdrop,
+                ),
+              )
+            }
             if (request.avatarMouthBitmapProvider != null) {
               add(AvatarMouthBitmapOverlay(request.avatarMouthBitmapProvider))
             }
-            if (request.burnInLowerThird) {
+            if (overlaySelection.showTicker) {
+              add(
+                NewsTickerBitmapOverlay(
+                  deskTag = plan.deskTag,
+                  beats = effectiveBeats,
+                  trimStartMs = plan.videoSegment.trimStartMs,
+                  playbackSpeed = safeSpeed,
+                  targetWidth = plan.videoSegment.width,
+                  targetHeight = plan.videoSegment.height,
+                ),
+              )
+            }
+            if (overlaySelection.showStatCard) {
+              add(
+                StatCardBitmapOverlay(
+                  beats = effectiveBeats,
+                  trimStartMs = plan.videoSegment.trimStartMs,
+                  playbackSpeed = safeSpeed,
+                  targetWidth = plan.videoSegment.width,
+                  targetHeight = plan.videoSegment.height,
+                ),
+              )
+            }
+            if (overlaySelection.showSourceStamp) {
+              add(
+                SourceStampBitmapOverlay(
+                  deskTag = plan.deskTag,
+                  trimStartMs = plan.videoSegment.trimStartMs,
+                  playbackSpeed = safeSpeed,
+                  targetWidth = plan.videoSegment.width,
+                  targetHeight = plan.videoSegment.height,
+                ),
+              )
+            }
+            if (overlaySelection.showLowerThird) {
               add(
                 LowerThirdBitmapOverlay(
                   deskTag = plan.deskTag,
                   clipTitle = plan.clipTitle,
-                  beats = request.clip.beats.sortedBy { it.orderIndex },
+                  beats = effectiveBeats,
                   trimStartMs = plan.videoSegment.trimStartMs,
+                  targetWidth = plan.videoSegment.width,
+                  targetHeight = plan.videoSegment.height,
+                  playbackSpeed = safeSpeed,
+                  showCaptions = overlaySelection.showLowerThirdCaptions,
+                ),
+              )
+            } else if (overlaySelection.showStandaloneCaptions) {
+              add(
+                BeatCaptionBitmapOverlay(
+                  beats = effectiveBeats,
+                  trimStartMs = plan.videoSegment.trimStartMs,
+                  playbackSpeed = safeSpeed,
                   targetWidth = plan.videoSegment.width,
                   targetHeight = plan.videoSegment.height,
                 ),
@@ -242,14 +354,14 @@ class ClipTransformerEngine @Inject constructor(
             }
           }
 
-          val videoEffects: List<Effect> = buildList {
-            add(
-              Presentation.createForWidthAndHeight(
-                plan.videoSegment.width,
-                plan.videoSegment.height,
-                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
-              ),
-            )
+          val baseVideoEffects: List<Effect> = listOf(
+            Presentation.createForWidthAndHeight(
+              plan.videoSegment.width,
+              plan.videoSegment.height,
+              Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
+            ),
+          )
+          val compositionVideoEffects: List<Effect> = buildList {
             if (overlays.isNotEmpty()) {
               add(OverlayEffect(overlays))
             }
@@ -258,31 +370,61 @@ class ClipTransformerEngine @Inject constructor(
             }
           }
 
-          val videoEditedItem = if (plan.videoSegment.usesGeneratedBackdrop) {
-            val backdropUri = Uri.fromFile(checkNotNull(prepared.backdropFile))
-            val backdropMediaItem = MediaItem.Builder()
-              .setUri(backdropUri)
-              .setMimeType(MimeTypes.IMAGE_PNG)
-              .setImageDurationMs(plan.totalDurationMs)
-              .build()
-            EditedMediaItem.Builder(backdropMediaItem)
-              .setDurationUs(plan.totalDurationMs * 1_000L)
-              .setFrameRate(plan.videoSegment.fps)
-              .setEffects(Effects(emptyList(), videoEffects))
-              .build()
+          val speedParams = if (abs(safeSpeed - 1.0f) > 0.01f) {
+            val provider = object : SpeedProvider {
+              override fun getSpeed(timeUs: Long): Float = safeSpeed
+              override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+            }
+            SpeedParameters(provider, /* shouldMaintainPitch = */ true)
           } else {
-            val videoMediaItem = MediaItem.Builder()
-              .setUri(resolveMediaUri(checkNotNull(plan.videoSegment.sourceVideoUri)))
-              .setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                  .setStartPositionMs(plan.videoSegment.trimStartMs)
-                  .setEndPositionMs(plan.videoSegment.trimEndMs)
-                  .build(),
-              )
-              .build()
-            EditedMediaItem.Builder(videoMediaItem)
-              .setEffects(Effects(emptyList(), videoEffects))
-              .build()
+            null
+          }
+
+          val videoEditedItem = when {
+            plan.videoSegment.usesGeneratedBackdrop -> {
+              val backdropUri = Uri.fromFile(checkNotNull(prepared.backdropFile))
+              val backdropMediaItem = MediaItem.Builder()
+                .setUri(backdropUri)
+                .setMimeType(MimeTypes.IMAGE_PNG)
+                .setImageDurationMs(speedAdjustedDurationMs)
+                .build()
+              EditedMediaItem.Builder(backdropMediaItem)
+                .setDurationUs(speedAdjustedDurationMs * 1_000L)
+                .setFrameRate(plan.videoSegment.fps)
+                .setEffects(Effects(emptyList(), baseVideoEffects))
+                .build()
+            }
+            isImageSource -> {
+              val imageMediaItem = MediaItem.Builder()
+                .setUri(resolveMediaUri(checkNotNull(plan.videoSegment.sourceVideoUri)))
+                .setMimeType(checkNotNull(prepared.resolvedImageMime))
+                .setImageDurationMs(speedAdjustedDurationMs)
+                .build()
+              EditedMediaItem.Builder(imageMediaItem)
+                .setDurationUs(speedAdjustedDurationMs * 1_000L)
+                .setFrameRate(plan.videoSegment.fps)
+                .setEffects(Effects(emptyList(), baseVideoEffects))
+                .build()
+            }
+            else -> {
+              val videoMediaItem = MediaItem.Builder()
+                .setUri(resolveMediaUri(checkNotNull(plan.videoSegment.sourceVideoUri)))
+                .setClippingConfiguration(
+                  MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(plan.videoSegment.trimStartMs)
+                    .setEndPositionMs(plan.videoSegment.trimEndMs)
+                    .build(),
+                )
+                .build()
+              EditedMediaItem.Builder(videoMediaItem)
+                .apply {
+                  if (speedParams != null) {
+                    setSpeed(speedParams)
+                  }
+                }
+                .setEffects(Effects(emptyList(), baseVideoEffects))
+                .build()
+            }
           }
 
           val audioEditedItems: List<EditedMediaItem> = if (prepared.needsExplicitAudioSequence) {
@@ -306,6 +448,11 @@ class ClipTransformerEngine @Inject constructor(
                       add(
                         EditedMediaItem.Builder(mediaItemBuilder.build())
                           .setRemoveVideo(true)
+                          .apply {
+                            if (speedParams != null) {
+                              setSpeed(speedParams)
+                            }
+                          }
                           .build(),
                       )
                       if (segment.trailingSilenceMs > 0L) {
@@ -313,6 +460,11 @@ class ClipTransformerEngine @Inject constructor(
                         add(
                           EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(silenceFile)))
                             .setRemoveVideo(true)
+                            .apply {
+                              if (speedParams != null) {
+                                setSpeed(speedParams)
+                              }
+                            }
                             .build(),
                         )
                       }
@@ -323,6 +475,11 @@ class ClipTransformerEngine @Inject constructor(
                     add(
                       EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(silenceFile)))
                         .setRemoveVideo(true)
+                        .apply {
+                          if (speedParams != null) {
+                            setSpeed(speedParams)
+                          }
+                        }
                         .build(),
                     )
                   }
@@ -333,14 +490,18 @@ class ClipTransformerEngine @Inject constructor(
             emptyList()
           }
 
-          val composition = if (audioEditedItems.isNotEmpty()) {
+          val compositionBuilder = if (audioEditedItems.isNotEmpty()) {
             val videoSequence = EditedMediaItemSequence.withVideoFrom(listOf(videoEditedItem))
             val audioSequence = EditedMediaItemSequence.withAudioFrom(audioEditedItems)
-            Composition.Builder(listOf(videoSequence, audioSequence)).build()
+            Composition.Builder(listOf(videoSequence, audioSequence))
           } else {
             val videoAndAudioSequence = EditedMediaItemSequence.withAudioAndVideoFrom(listOf(videoEditedItem))
-            Composition.Builder(listOf(videoAndAudioSequence)).build()
+            Composition.Builder(listOf(videoAndAudioSequence))
           }
+          if (compositionVideoEffects.isNotEmpty()) {
+            compositionBuilder.setEffects(Effects(emptyList(), compositionVideoEffects))
+          }
+          val composition = compositionBuilder.build()
 
           val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -410,7 +571,7 @@ class ClipTransformerEngine @Inject constructor(
       pathOrUri.startsWith("http://") ||
       pathOrUri.startsWith("https://")
     ) {
-      Uri.parse(pathOrUri)
+      pathOrUri.toUri()
     } else {
       Uri.fromFile(File(pathOrUri))
     }
@@ -418,7 +579,39 @@ class ClipTransformerEngine @Inject constructor(
   private data class PreparedCompositionAssets(
     val plan: StudioCompositionPlan,
     val backdropFile: File?,
+    val resolvedImageMime: String?,
     val silenceFilesByDuration: Map<Long, File>,
     val needsExplicitAudioSequence: Boolean,
   )
+
+  companion object {
+    fun inferImageMimeType(
+      pathOrUri: String,
+      explicitMimeType: String? = null,
+      resolverMimeType: String? = null,
+    ): String? {
+      val explicit = explicitMimeType?.trim()?.takeIf { it.isNotEmpty() }
+      if (explicit != null) {
+        if (explicit.startsWith("image/", ignoreCase = true)) return explicit.lowercase(Locale.US)
+        if (explicit.startsWith("video/", ignoreCase = true)) return null
+      }
+      val resolved = resolverMimeType?.trim()?.takeIf { it.isNotEmpty() }
+      if (resolved != null) {
+        if (resolved.startsWith("image/", ignoreCase = true)) return resolved.lowercase(Locale.US)
+        if (resolved.startsWith("video/", ignoreCase = true)) return null
+      }
+      val cleanPath = pathOrUri.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+      val ext = cleanPath.substringAfterLast('.', missingDelimiterValue = "")
+      return when (ext) {
+        "jpg", "jpeg" -> MimeTypes.IMAGE_JPEG
+        "png" -> MimeTypes.IMAGE_PNG
+        "webp" -> MimeTypes.IMAGE_WEBP
+        "heic" -> MimeTypes.IMAGE_HEIC
+        "heif" -> MimeTypes.IMAGE_HEIF
+        "avif" -> MimeTypes.IMAGE_AVIF
+        "bmp" -> MimeTypes.IMAGE_BMP
+        else -> null
+      }
+    }
+  }
 }

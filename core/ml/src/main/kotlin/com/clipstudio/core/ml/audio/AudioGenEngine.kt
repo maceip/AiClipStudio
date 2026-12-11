@@ -4,6 +4,7 @@ import com.clipstudio.core.model.AudioGenEngineState
 import com.clipstudio.core.model.AudioSynthesisRequest
 import com.clipstudio.core.model.AudioSynthesisResult
 import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.model.NeuralVoiceCapability
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
@@ -30,6 +31,15 @@ interface AudioGenEngine {
   suspend fun synthesizeBeat(request: AudioSynthesisRequest): Result<AudioSynthesisResult>
 
   fun hasNeuralSpeakerEncoder(): Boolean = false
+
+  fun cancelSynthesis() {}
+
+  fun activeCapabilityFor(
+    bundleId: String? = state.value.activeBundleId,
+    languageTag: String = "en",
+  ): NeuralVoiceCapability = NeuralVoiceCapability(
+    speakerEncoderPresent = hasNeuralSpeakerEncoder(),
+  )
 
   suspend fun unload()
 }

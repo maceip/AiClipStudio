@@ -140,6 +140,8 @@ dependencies {
   implementation(libs.androidx.material3.adaptive.navigation)
   implementation(libs.androidx.material3.adaptive.navigation3)
   implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
+  implementation(libs.kyant.backdrop)
+  implementation(libs.kyant.shapes)
 
   implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
   implementation(libs.androidx.hilt.work)

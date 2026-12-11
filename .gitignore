@@ -32,4 +32,6 @@ ai_pack_*/src/main/assets/*
 !ai_pack_*/src/main/assets/.gitkeep
 *.aab
 *.apk
-
+.agents/
+*.jks
+*.keystore

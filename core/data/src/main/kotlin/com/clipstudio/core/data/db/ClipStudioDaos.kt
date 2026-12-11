@@ -5,6 +5,7 @@ import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
+import androidx.room3.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -24,13 +25,13 @@ interface ClipProjectDao {
   @Query("SELECT COUNT(*) FROM clip_projects")
   suspend fun countClips(): Int
 
-  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  @Upsert
   suspend fun upsertClip(clip: ClipProjectEntity)
 
-  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  @Upsert
   suspend fun upsertBeats(beats: List<StoryBeatEntity>)
 
-  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  @Upsert
   suspend fun upsertBeat(beat: StoryBeatEntity)
 
   @Query("DELETE FROM story_beats WHERE clipId = :clipId")

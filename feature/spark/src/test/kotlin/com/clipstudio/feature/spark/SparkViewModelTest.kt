@@ -11,6 +11,7 @@ import com.clipstudio.core.data.db.StoryBeatEntity
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
+import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
@@ -18,6 +19,7 @@ import com.clipstudio.core.model.LlmSamplerConfig
 import com.clipstudio.core.model.LlmTokenEvent
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StoryBeat
+import com.clipstudio.core.model.TrimRange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -431,6 +433,156 @@ class SparkViewModelTest {
     assertEquals("Clean output", SparkScriptParser.stripThinkingAndMarkdown("Clean output <thi"))
     assertEquals("Clean beat", SparkScriptParser.stripThinkingAndMarkdown("Model prefix thoughts\n</think>\nClean beat"))
     assertEquals("Price < 5 dollars", SparkScriptParser.stripThinkingAndMarkdown("Price < 5 dollars"))
+  }
+
+  @Test
+  fun switchTopLevelRecreatedViewModelRestoresSparkDraftFromDraftStoreAndClearsOnlyOnEditorExit() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("City opens zero-emission ferry terminals"))
+    viewModel.onIntent(SparkIntent.UpdateDeskTag("CLIMATE"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val originalState = viewModel.uiState.value
+    assertEquals(4, originalState.beats.size)
+    val beat0Id = originalState.beats.first().id
+    viewModel.onIntent(SparkIntent.EditBeatHeadline(beat0Id, "Harbor Zero-Emission Hook"))
+
+    // Simulate Nav3 switchTopLevel destroying SparkViewModel and recreating it with empty SavedStateHandle
+    val freshSavedState = SavedStateHandle()
+    val recreatedVm = SparkViewModel(fakeLlmEngine, clipRepository, freshSavedState, draftStore)
+    val restored = recreatedVm.uiState.value
+    assertEquals(originalState.draftClipId, restored.draftClipId)
+    assertEquals("City opens zero-emission ferry terminals", restored.ideaInput)
+    assertEquals("CLIMATE", restored.deskTag)
+    assertEquals("Harbor Zero-Emission Hook", restored.beats.first().headline)
+    assertEquals(originalState.draftClipId, freshSavedState.get<String>(SparkViewModel.KEY_CLIP_ID))
+
+    // SaveAndRecordVoice must preserve draftStore so returning from Voice preserves draft
+    recreatedVm.effects.test {
+      recreatedVm.onIntent(SparkIntent.SaveAndRecordVoice)
+      advanceUntilIdle()
+      val voiceEffect = awaitItem()
+      assertTrue(voiceEffect is SparkEffect.NavigateToVoice)
+      assertTrue(draftStore.hasActiveDraft())
+
+      // SaveAndOpenEditor clears draftStore and resets live VM state so next Spark session starts fresh
+      recreatedVm.onIntent(SparkIntent.SaveAndOpenEditor)
+      advanceUntilIdle()
+      val editorEffect = awaitItem()
+      assertTrue(editorEffect is SparkEffect.NavigateToEditor)
+      assertFalse(draftStore.hasActiveDraft())
+      assertEquals("", recreatedVm.uiState.value.ideaInput)
+      assertTrue(recreatedVm.uiState.value.beats.isEmpty())
+      cancelAndIgnoreRemainingEvents()
+    }
+
+    val nextSessionVm = SparkViewModel(fakeLlmEngine, clipRepository, SavedStateHandle(), draftStore)
+    assertEquals("", nextSessionVm.uiState.value.ideaInput)
+    assertTrue(nextSessionVm.uiState.value.beats.isEmpty())
+  }
+
+  @Test
+  fun dismissErrorClearsSparkValidationError() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    assertNotNull(viewModel.uiState.value.error)
+
+    viewModel.onIntent(SparkIntent.DismissError)
+    assertNull(viewModel.uiState.value.error)
+  }
+
+  @Test
+  fun sparkViewModelRestoresSanitizedIdleStateIfClearedMidStreamAndSyncsRoomVoiceoversOnBack() = runTest(testDispatcher) {
+    val activeGenerationStore = SparkDraftStore().apply {
+      publish(
+        SparkUiState(
+          draftClipId = "clip-midstream",
+          ideaInput = "Solar transit expands",
+          clipTitle = "Solar transit expands",
+          isGeneratingBeats = true,
+          streamingPreview = "partial stream",
+          rewritingBeatId = "beat-1",
+          rewritingBeatIds = setOf("beat-1"),
+          queuedRewriteBeatIds = setOf("beat-2"),
+          activeRewriteTones = mapOf("beat-1" to RewriteTone.PUNCHIER),
+          error = "transient error",
+        ),
+      )
+    }
+
+    val sanitizedVm = SparkViewModel(fakeLlmEngine, clipRepository, SavedStateHandle(), activeGenerationStore)
+    assertFalse(sanitizedVm.uiState.value.isGeneratingBeats)
+    assertEquals("", sanitizedVm.uiState.value.streamingPreview)
+    assertNull(sanitizedVm.uiState.value.rewritingBeatId)
+    assertTrue(sanitizedVm.uiState.value.rewritingBeatIds.isEmpty())
+    assertTrue(sanitizedVm.uiState.value.queuedRewriteBeatIds.isEmpty())
+    assertNull(sanitizedVm.uiState.value.error)
+
+    // FP-24: SaveAndRecordVoice -> VoiceRecord attaches WAVs -> Spark syncs WAVs -> SaveAndOpenEditor preserves all media
+    viewModel.onIntent(SparkIntent.UpdateIdea("Harbor solar batteries online"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val clipId = viewModel.uiState.value.draftClipId
+    viewModel.effects.test {
+      viewModel.onIntent(SparkIntent.SaveAndRecordVoice)
+      advanceUntilIdle()
+      assertTrue(awaitItem() is SparkEffect.NavigateToVoice)
+
+      val beats = viewModel.uiState.value.beats
+      val expectedWavs = beats.mapIndexed { idx, beat ->
+        val path = "/files/voiceovers/${clipId}_beat_$idx.wav"
+        clipRepository.attachBeatVoiceover(clipId, beat.id, path)
+        path
+      }
+      clipRepository.attachSourceVideo(clipId, "file:///tmp/harbor_broll.mp4")
+      clipRepository.updateTrimRange(clipId, TrimRange(1_000L, 20_000L))
+      clipRepository.toggleOverlay(clipId, "overlay-stat-callout")
+      advanceUntilIdle()
+
+      // SparkViewModel's uiState synced the recorded beat WAV paths from Room
+      assertEquals(expectedWavs, viewModel.uiState.value.beats.map { it.voiceoverPath })
+
+      // Reorder beat 0 and beat 2 in Spark and edit headline, then Open Timeline
+      viewModel.onIntent(SparkIntent.MoveBeat(0, 2))
+      viewModel.onIntent(SparkIntent.EditBeatHeadline(beats[1].id, "Edited Context Beat"))
+      viewModel.onIntent(SparkIntent.SaveAndOpenEditor)
+      advanceUntilIdle()
+      assertTrue(awaitItem() is SparkEffect.NavigateToEditor)
+
+      val persisted = clipRepository.getClip(clipId)!!
+      assertEquals(ClipStatus.READY, persisted.status)
+      assertEquals("file:///tmp/harbor_broll.mp4", persisted.sourceVideoUri)
+      assertEquals(TrimRange(1_000L, 20_000L), persisted.trimRange)
+      assertTrue("overlay-stat-callout" in persisted.attachedOverlayIds)
+      assertEquals(expectedWavs[1], persisted.beats[0].voiceoverPath)
+      assertEquals("Edited Context Beat", persisted.beats[0].headline)
+      assertEquals(expectedWavs[2], persisted.beats[1].voiceoverPath)
+      assertEquals(expectedWavs[0], persisted.beats[2].voiceoverPath)
+      assertEquals(expectedWavs[3], persisted.beats[3].voiceoverPath)
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  @Test
+  fun sparkPreviewViewModelPersistsDraftAndEmitsNavigateToVoiceEffect() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("City libraries launch solar microgrids"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+
+    val previewVm = SparkPreviewViewModel(draftStore, clipRepository)
+    previewVm.effects.test {
+      previewVm.persistDraftAndContinueToVoice()
+      advanceUntilIdle()
+
+      val effect = awaitItem()
+      assertTrue(effect is SparkEffect.NavigateToVoice)
+      val clipId = (effect as SparkEffect.NavigateToVoice).clipId
+      assertEquals(viewModel.uiState.value.draftClipId, clipId)
+      val persisted = clipRepository.getClip(clipId)
+      assertNotNull(persisted)
+      assertEquals(4, persisted!!.beats.size)
+      cancelAndIgnoreRemainingEvents()
+    }
   }
 }
 

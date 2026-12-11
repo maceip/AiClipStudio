@@ -12,6 +12,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import com.clipstudio.core.model.MotionPreference
 import com.clipstudio.core.model.ThemeMode
@@ -20,6 +21,8 @@ import com.clipstudio.core.model.ThemeMode
 val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
 
 val LocalNavAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+val LocalStudioDarkTheme = staticCompositionLocalOf<Boolean?> { null }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -50,7 +53,10 @@ fun ClipStudioTheme(
 
   val motionTokens = StudioMotionTokens(preference = motionPreference)
 
-  CompositionLocalProvider(LocalStudioMotion provides motionTokens) {
+  CompositionLocalProvider(
+    LocalStudioMotion provides motionTokens,
+    LocalStudioDarkTheme provides isDark,
+  ) {
     MaterialExpressiveTheme(
       colorScheme = colorScheme,
       motionScheme = motionScheme,

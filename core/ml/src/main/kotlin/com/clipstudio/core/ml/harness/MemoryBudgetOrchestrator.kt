@@ -1,6 +1,7 @@
 package com.clipstudio.core.ml.harness
 
 import com.clipstudio.core.model.ActivePipelinePhase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +23,11 @@ interface MemoryManagedEngine {
 
 @Singleton
 class MemoryBudgetOrchestrator @Inject constructor() {
-  private val mutex = Mutex()
+  // Serializes enterPhase() transitions so concurrent phase switches never interleave eviction.
+  private val transitionMutex = Mutex()
+
+  // Guards only _phase and registeredEngines snapshots; never held across releaseForMemoryBudget().
+  private val stateMutex = Mutex()
   private val registeredEngines = ConcurrentHashMap<String, MemoryManagedEngine>()
 
   private val _phase = MutableStateFlow(ActivePipelinePhase.IDLE)
@@ -38,29 +43,74 @@ class MemoryBudgetOrchestrator @Inject constructor() {
 
   /**
    * Transitions the app into [nextPhase], automatically unloading conflicting engines so
-   * enrollment and runtime subgraphs (or heavy LLM + Ditto GPU passes) never co-reside
-   * simultaneously in unified RAM.
+   * enrollment, LLM text generation, neural TTS audio synthesis, and video avatar runtime passes
+   * never co-reside simultaneously in unified RAM.
    */
-  suspend fun enterPhase(nextPhase: ActivePipelinePhase): ActivePipelinePhase = mutex.withLock {
-    val conflictingKeys = when (nextPhase) {
-      ActivePipelinePhase.AVATAR_ENROLLMENT -> setOf(KEY_AVATAR_RUNTIME, KEY_LLM, KEY_AUDIO_TTS)
-      ActivePipelinePhase.VOICE_ENROLLMENT -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME, KEY_LLM)
-      ActivePipelinePhase.VIDEO_AVATAR_RENDER -> setOf(KEY_AVATAR_ENROLLMENT, KEY_VOICE_ENROLLMENT, KEY_LLM)
-      ActivePipelinePhase.AUDIO_TTS_SYNTH -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME)
-      ActivePipelinePhase.TEXT_GEN -> setOf(KEY_AVATAR_ENROLLMENT, KEY_AVATAR_RUNTIME)
-      ActivePipelinePhase.IDLE -> emptySet()
+  suspend fun enterPhase(nextPhase: ActivePipelinePhase): ActivePipelinePhase =
+    transitionMutex.withLock {
+      val enginesToEvict = stateMutex.withLock {
+        _phase.value = nextPhase
+        conflictingKeysFor(nextPhase).mapNotNull { key -> registeredEngines[key] }
+      }
+      var evictionFailure: Throwable? = null
+      for (engine in enginesToEvict) {
+        try {
+          engine.releaseForMemoryBudget(nextPhase)
+        } catch (c: CancellationException) {
+          throw c
+        } catch (t: Throwable) {
+          if (evictionFailure == null) evictionFailure = t
+        }
+      }
+      stateMutex.withLock {
+        _phase.value = nextPhase
+      }
+      if (evictionFailure != null) {
+        throw evictionFailure
+      }
+      nextPhase
     }
-    conflictingKeys.forEach { key ->
-      registeredEngines[key]?.releaseForMemoryBudget(nextPhase)
+
+  suspend fun finishPhase(expectedPhase: ActivePipelinePhase) {
+    stateMutex.withLock {
+      if (_phase.value == expectedPhase) {
+        _phase.value = ActivePipelinePhase.IDLE
+      }
     }
-    _phase.value = nextPhase
-    nextPhase
   }
 
-  suspend fun finishPhase(expectedPhase: ActivePipelinePhase) = mutex.withLock {
-    if (_phase.value == expectedPhase) {
-      _phase.value = ActivePipelinePhase.IDLE
-    }
+  private fun conflictingKeysFor(nextPhase: ActivePipelinePhase): Set<String> = when (nextPhase) {
+    ActivePipelinePhase.AVATAR_ENROLLMENT -> setOf(
+      KEY_AVATAR_RUNTIME,
+      KEY_LLM,
+      KEY_AUDIO_TTS,
+      KEY_VOICE_ENROLLMENT,
+    )
+    ActivePipelinePhase.VOICE_ENROLLMENT -> setOf(
+      KEY_AVATAR_ENROLLMENT,
+      KEY_AVATAR_RUNTIME,
+      KEY_LLM,
+      KEY_AUDIO_TTS,
+    )
+    ActivePipelinePhase.VIDEO_AVATAR_RENDER -> setOf(
+      KEY_AVATAR_ENROLLMENT,
+      KEY_VOICE_ENROLLMENT,
+      KEY_LLM,
+      KEY_AUDIO_TTS,
+    )
+    ActivePipelinePhase.AUDIO_TTS_SYNTH -> setOf(
+      KEY_AVATAR_ENROLLMENT,
+      KEY_AVATAR_RUNTIME,
+      KEY_VOICE_ENROLLMENT,
+      KEY_LLM,
+    )
+    ActivePipelinePhase.TEXT_GEN -> setOf(
+      KEY_AVATAR_ENROLLMENT,
+      KEY_AVATAR_RUNTIME,
+      KEY_VOICE_ENROLLMENT,
+      KEY_AUDIO_TTS,
+    )
+    ActivePipelinePhase.IDLE -> emptySet()
   }
 
   companion object {

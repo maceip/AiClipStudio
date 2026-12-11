@@ -3,6 +3,8 @@ package com.clipstudio.core.ml.avatar
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.MemoryManagedEngine
@@ -18,6 +20,8 @@ import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,7 +88,9 @@ class LiteRtDittoAvatarHarness @Inject constructor(
   private val enrollmentBudgetHook = object : MemoryManagedEngine {
     override val engineKey: String = MemoryBudgetOrchestrator.KEY_AVATAR_ENROLLMENT
     override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
-      if (targetPhase != ActivePipelinePhase.AVATAR_ENROLLMENT) {
+      if (targetPhase != ActivePipelinePhase.AVATAR_ENROLLMENT &&
+        targetPhase != ActivePipelinePhase.IDLE
+      ) {
         withContext(dispatcher) {
           mutex.withLock {
             closeEnrollmentLocked()
@@ -98,7 +104,9 @@ class LiteRtDittoAvatarHarness @Inject constructor(
   private val runtimeBudgetHook = object : MemoryManagedEngine {
     override val engineKey: String = MemoryBudgetOrchestrator.KEY_AVATAR_RUNTIME
     override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
-      if (targetPhase != ActivePipelinePhase.VIDEO_AVATAR_RENDER) {
+      if (targetPhase != ActivePipelinePhase.VIDEO_AVATAR_RENDER &&
+        targetPhase != ActivePipelinePhase.IDLE
+      ) {
         withContext(dispatcher) {
           mutex.withLock {
             closeRuntimeLocked()
@@ -126,137 +134,164 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     accelerator: AvatarAccelerator,
   ): Result<AvatarEnrollmentProfile> {
     memoryOrchestrator.enterPhase(ActivePipelinePhase.AVATAR_ENROLLMENT)
-    return withContext(dispatcher) {
-      mutex.withLock {
-        enrollmentCache.clear()
-        hubertHistory.clear()
-        closeRuntimeLocked()
-        closeEnrollmentLocked()
-        _state.update { it.copy(isLoading = true, lastError = null) }
-        try {
-          val appFile = requireSubgraph(DittoSubgraphSlot.APPEARANCE_EXTRACTOR)
-          val motFile = requireSubgraph(DittoSubgraphSlot.MOTION_EXTRACTOR)
-
-          val targetAccel = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
-          enrollmentAppearance = compileSubgraph(appFile, targetAccel, warmUp = true)
-          enrollmentMotion = compileSubgraph(motFile, targetAccel, warmUp = true)
-          _state.update { it.copy(isEnrollmentLoaded = true) }
-          updateSubgraphsLocked()
-
-          val resized = if (croppedPortraitRgba256.width == PORTRAIT_SIZE && croppedPortraitRgba256.height == PORTRAIT_SIZE) {
-            croppedPortraitRgba256
-          } else {
-            Bitmap.createScaledBitmap(croppedPortraitRgba256, PORTRAIT_SIZE, PORTRAIT_SIZE, true)
-          }
-          val rgbTensor = bitmapToFloatChw(resized)
-
-          val appSession = checkNotNull(enrollmentAppearance)
-          appSession.inputs.first().writeFloat(rgbTensor)
-          appSession.model.run(appSession.inputs, appSession.outputs)
-          val fRef = appSession.outputs.first().readFloat()
-
-          val motSession = checkNotNull(enrollmentMotion)
-          motSession.inputs.first().writeFloat(rgbTensor)
-          motSession.model.run(motSession.inputs, motSession.outputs)
-          val mRef = motSession.outputs.first().readFloat()
-          val kpSource = motSession.outputs.getOrNull(1)?.readFloat()
-          val kpCanonical = motSession.outputs.getOrNull(2)?.readFloat()
-          val cRef = when {
-            kpSource != null && kpCanonical != null -> FloatArray(kpSource.size + kpCanonical.size).apply {
-              System.arraycopy(kpSource, 0, this, 0, kpSource.size)
-              System.arraycopy(kpCanonical, 0, this, kpSource.size, kpCanonical.size)
-            }
-            kpSource != null -> kpSource
-            else -> FloatArray(0)
-          }
-
-          val enrollDir = File(context.filesDir, "enrollments/avatar/$profileId").apply { mkdirs() }
-          val portraitFile = File(enrollDir, "cropped_256.png")
-          FileOutputStream(portraitFile).use { out ->
-            resized.compress(Bitmap.CompressFormat.PNG, 100, out)
-          }
-          if (resized !== croppedPortraitRgba256) {
-            resized.recycle()
-          }
-          val fRefFile = File(enrollDir, "f_ref.bin").also { writeFloatBin(it, fRef) }
-          val mRefFile = File(enrollDir, "m_ref.bin").also { writeFloatBin(it, mRef) }
-          val cRefFile = File(enrollDir, "c_ref.bin").also { writeFloatBin(it, cRef) }
-
-          val profile = AvatarEnrollmentProfile(
-            profileId = profileId,
-            fRefPath = fRefFile.absolutePath,
-            mRefPath = mRefFile.absolutePath,
-            cRefPath = cRefFile.absolutePath,
-            sourceWidth = PORTRAIT_SIZE,
-            sourceHeight = PORTRAIT_SIZE,
-            portraitPngPath = portraitFile.absolutePath,
-          )
-          _state.update {
-            it.copy(
-              activeProfileId = profileId,
-              isLoading = false,
-              lastError = null,
-            )
-          }
-          Result.success(profile)
-        } catch (t: Throwable) {
-          _state.update { it.copy(isLoading = false, lastError = t.message) }
-          Result.failure(t)
-        } finally {
-          // Strict 12 GB unified RAM rule: always close enrollment graphs before returning
+    return try {
+      withContext(dispatcher) {
+        mutex.withLock {
+          enrollmentCache.clear()
+          hubertHistory.clear()
+          closeRuntimeLocked()
           closeEnrollmentLocked()
-          updateSubgraphsLocked()
-          memoryOrchestrator.finishPhase(ActivePipelinePhase.AVATAR_ENROLLMENT)
+          _state.update { it.copy(isLoading = true, lastError = null) }
+          try {
+            val appFile = requireSubgraph(DittoSubgraphSlot.APPEARANCE_EXTRACTOR)
+            val motFile = requireSubgraph(DittoSubgraphSlot.MOTION_EXTRACTOR)
+
+            val targetAccel = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
+            enrollmentAppearance = compileSubgraph(appFile, targetAccel, warmUp = true)
+            enrollmentMotion = compileSubgraph(motFile, targetAccel, warmUp = true)
+            _state.update { it.copy(isEnrollmentLoaded = true) }
+            updateSubgraphsLocked()
+
+            val resized = if (croppedPortraitRgba256.width == PORTRAIT_SIZE && croppedPortraitRgba256.height == PORTRAIT_SIZE) {
+              croppedPortraitRgba256
+            } else {
+              croppedPortraitRgba256.scale(PORTRAIT_SIZE, PORTRAIT_SIZE)
+            }
+            val rgbTensor = bitmapToFloatChw(resized)
+
+            val appSession = checkNotNull(enrollmentAppearance)
+            appSession.inputs.first().writeFloat(rgbTensor)
+            appSession.model.run(appSession.inputs, appSession.outputs)
+            val fRef = appSession.outputs.first().readFloat()
+
+            val motSession = checkNotNull(enrollmentMotion)
+            motSession.inputs.first().writeFloat(rgbTensor)
+            motSession.model.run(motSession.inputs, motSession.outputs)
+            val mRef = motSession.outputs.first().readFloat()
+            val kpSource = motSession.outputs.getOrNull(1)?.readFloat()
+            val kpCanonical = motSession.outputs.getOrNull(2)?.readFloat()
+            val cRef = when {
+              kpSource != null && kpCanonical != null -> FloatArray(kpSource.size + kpCanonical.size).apply {
+                System.arraycopy(kpSource, 0, this, 0, kpSource.size)
+                System.arraycopy(kpCanonical, 0, this, kpSource.size, kpCanonical.size)
+              }
+              kpSource != null -> kpSource
+              else -> FloatArray(0)
+            }
+
+            val enrollDir = File(context.filesDir, "enrollments/avatar/$profileId").apply { mkdirs() }
+            val portraitFile = File(enrollDir, "cropped_256.png")
+            FileOutputStream(portraitFile).use { out ->
+              resized.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (resized !== croppedPortraitRgba256) {
+              resized.recycle()
+            }
+            val fRefFile = File(enrollDir, "f_ref.bin").also { writeFloatBin(it, fRef) }
+            val mRefFile = File(enrollDir, "m_ref.bin").also { writeFloatBin(it, mRef) }
+            val cRefFile = File(enrollDir, "c_ref.bin").also { writeFloatBin(it, cRef) }
+
+            val profile = AvatarEnrollmentProfile(
+              profileId = profileId,
+              fRefPath = fRefFile.absolutePath,
+              mRefPath = mRefFile.absolutePath,
+              cRefPath = cRefFile.absolutePath,
+              sourceWidth = PORTRAIT_SIZE,
+              sourceHeight = PORTRAIT_SIZE,
+              portraitPngPath = portraitFile.absolutePath,
+            )
+            _state.update {
+              it.copy(
+                activeProfileId = profileId,
+                isLoading = false,
+                lastError = null,
+              )
+            }
+            Result.success(profile)
+          } catch (t: Throwable) {
+            _state.update { it.copy(isLoading = false, lastError = t.message) }
+            Result.failure(t)
+          } finally {
+            // Strict 12 GB unified RAM rule: always close enrollment graphs before returning
+            closeEnrollmentLocked()
+            updateSubgraphsLocked()
+          }
         }
+      }
+    } finally {
+      withContext(NonCancellable) {
+        memoryOrchestrator.finishPhase(ActivePipelinePhase.AVATAR_ENROLLMENT)
       }
     }
   }
 
   override suspend fun loadRuntimeSubgraphs(accelerator: AvatarAccelerator): Result<Unit> {
     memoryOrchestrator.enterPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
-    return withContext(dispatcher) {
-      mutex.withLock {
-        closeEnrollmentLocked()
-        closeRuntimeLocked()
-        _state.update { it.copy(isLoading = true, lastError = null) }
-        try {
-          val hubertFile = requireSubgraph(DittoSubgraphSlot.HUBERT_STREAMING)
-          val lmdmFile = requireSubgraph(DittoSubgraphSlot.LMDM_STEP)
-          val warpFile = requireSubgraph(DittoSubgraphSlot.WARP_NETWORK)
-          val decoderFile = requireSubgraph(DittoSubgraphSlot.DECODER_STITCH)
-
-          val gpuOrCpu = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
-
-          // HuBERT MUST run on CPU (XNNPACK) to avoid GPU contention with LMDM/Warp/Decoder
-          runtimeHubert = compileSubgraph(hubertFile, AvatarAccelerator.CPU, warmUp = true)
-          runtimeLmdm = compileSubgraph(lmdmFile, gpuOrCpu, warmUp = true)
-          runtimeWarp = compileSubgraph(warpFile, gpuOrCpu, warmUp = true)
-          runtimeDecoder = compileSubgraph(decoderFile, gpuOrCpu, warmUp = true)
-
-          _state.update {
-            it.copy(
-              isRuntimeLoaded = true,
-              isLoading = false,
-              lastError = null,
-            )
-          }
-          updateSubgraphsLocked()
-          Result.success(Unit)
-        } catch (t: Throwable) {
+    val result = try {
+      withContext(dispatcher) {
+        mutex.withLock {
+          closeEnrollmentLocked()
           closeRuntimeLocked()
-          updateSubgraphsLocked()
-          _state.update { it.copy(isRuntimeLoaded = false, isLoading = false, lastError = t.message) }
-          memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
-          Result.failure(t)
+          _state.update { it.copy(isLoading = true, lastError = null) }
+          try {
+            val hubertFile = requireSubgraph(DittoSubgraphSlot.HUBERT_STREAMING)
+            val lmdmFile = requireSubgraph(DittoSubgraphSlot.LMDM_STEP)
+            val warpFile = requireSubgraph(DittoSubgraphSlot.WARP_NETWORK)
+            val decoderFile = requireSubgraph(DittoSubgraphSlot.DECODER_STITCH)
+
+            val gpuOrCpu = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
+
+            // HuBERT MUST run on CPU (XNNPACK) to avoid GPU contention with LMDM/Warp/Decoder
+            runtimeHubert = compileSubgraph(hubertFile, AvatarAccelerator.CPU, warmUp = true)
+            runtimeLmdm = compileSubgraph(lmdmFile, gpuOrCpu, warmUp = true)
+            runtimeWarp = compileSubgraph(warpFile, gpuOrCpu, warmUp = true)
+            runtimeDecoder = compileSubgraph(decoderFile, gpuOrCpu, warmUp = true)
+
+            _state.update {
+              it.copy(
+                isRuntimeLoaded = true,
+                isLoading = false,
+                lastError = null,
+              )
+            }
+            updateSubgraphsLocked()
+            Result.success(Unit)
+          } catch (t: Throwable) {
+            closeRuntimeLocked()
+            updateSubgraphsLocked()
+            _state.update { it.copy(isRuntimeLoaded = false, isLoading = false, lastError = t.message) }
+            Result.failure(t)
+          }
         }
       }
+    } catch (c: CancellationException) {
+      withContext(NonCancellable) {
+        memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+      }
+      throw c
     }
+    if (result.isFailure) {
+      memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+    }
+    return result
   }
 
   override suspend fun driveAudioWindow(
     pcm16kWindow6400: FloatArray,
     profile: AvatarEnrollmentProfile,
-  ): Result<Bitmap> = withContext(dispatcher) {
+  ): Result<Bitmap> = driveAudioWindowInternal(pcm16kWindow6400, profile, allFrames = false)
+    .map { it.last() }
+
+  override suspend fun driveAudioWindowFrames(
+    pcm16kWindow6400: FloatArray,
+    profile: AvatarEnrollmentProfile,
+  ): Result<List<Bitmap>> = driveAudioWindowInternal(pcm16kWindow6400, profile, allFrames = true)
+
+  private suspend fun driveAudioWindowInternal(
+    pcm16kWindow6400: FloatArray,
+    profile: AvatarEnrollmentProfile,
+    allFrames: Boolean,
+  ): Result<List<Bitmap>> = withContext(dispatcher) {
     mutex.withLock {
       val hubert = runtimeHubert
       val lmdm = runtimeLmdm
@@ -272,6 +307,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
       }
 
       val startNs = System.nanoTime()
+      val producedBitmaps = mutableListOf<Bitmap>()
       try {
         val cached = getOrLoadEnrollmentTensorsLocked(profile)
         val fRef = cached.fRef
@@ -294,29 +330,34 @@ class LiteRtDittoAvatarHarness @Inject constructor(
         hubert.model.run(hubert.inputs, hubert.outputs)
         val audioFeat = hubert.outputs.first().readFloat()
 
-        // 2. Motion Diffusion (LMDM) -> driving keypoints [1, 1, 21, 3] (GPU)
-        val kpDriving = runLmdmStep(
+        // 2. Motion Diffusion (LMDM) -> driving keypoints across newly added 25 Hz frames (GPU)
+        val kpDrivingFrames = runLmdmStepFrames(
           lmdm = lmdm,
           audioFeat = audioFeat,
           mRef = mRef,
           kpCanonical = kpCanonical,
         )
+        val framesToRender = if (allFrames) kpDrivingFrames else listOf(kpDrivingFrames.last())
 
-        // 3. 2D-Sliced 4D Warp Network -> warped [1, 256, 64, 64] (GPU)
-        writeWarpInputs(warp, fRef, kpDriving, kpSource)
-        warp.model.run(warp.inputs, warp.outputs)
-        val warpedFeatures = warp.outputs.first().readFloat()
+        // 3 & 4. 2D-Sliced 4D Warp Network + Decoder Stitch -> 256x256 Bitmaps
+        val decoderInputSize = decoder.inputSizes.firstOrNull()
+        for (kpDriving in framesToRender) {
+          writeWarpInputs(warp, fRef, kpDriving, kpSource)
+          warp.model.run(warp.inputs, warp.outputs)
+          val warpedFeatures = warp.outputs.first().readFloat()
 
-        // 4. Decoder + Stitch -> [1, 3, 256, 256] frame (GPU)
-        decoder.inputs.first().writeFloat(fitToSize(warpedFeatures, decoder.inputSizes.firstOrNull() ?: warpedFeatures.size))
-        decoder.model.run(decoder.inputs, decoder.outputs)
-        val rgbOut = decoder.outputs.first().readFloat()
+          decoder.inputs.first().writeFloat(fitToSize(warpedFeatures, decoderInputSize ?: warpedFeatures.size))
+          decoder.model.run(decoder.inputs, decoder.outputs)
+          val rgbOut = decoder.outputs.first().readFloat()
 
-        val bitmap = floatChwToBitmap(rgbOut, PORTRAIT_SIZE, PORTRAIT_SIZE)
+          producedBitmaps += floatChwToBitmap(rgbOut, PORTRAIT_SIZE, PORTRAIT_SIZE)
+        }
+
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
         _state.update { it.copy(lastFrameTimeMs = elapsedMs, lastError = null) }
-        Result.success(bitmap)
+        Result.success(producedBitmaps.toList())
       } catch (t: Throwable) {
+        producedBitmaps.forEach { runCatching { it.recycle() } }
         _state.update { it.copy(lastError = t.message) }
         Result.failure(t)
       }
@@ -355,18 +396,18 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     return loaded
   }
 
-  private fun runLmdmStep(
+  private fun runLmdmStepFrames(
     lmdm: SubgraphSession,
     audioFeat: FloatArray,
     mRef: FloatArray,
     kpCanonical: FloatArray,
-  ): FloatArray {
+  ): List<FloatArray> {
     val lmdmXSize = LMDM_SEQ_FRAMES * LMDM_MOTION_DIM
     val lmdmCondSize = LMDM_SEQ_FRAMES * LMDM_AUDIO_COND_DIM
 
     // Full 4-input LMDM contract: (x [1,80,265], cond_frame [1,265], cond [1,80,1103], time_cond [1])
     if (lmdm.inputs.size >= 4 && lmdm.inputSizes.any { it == lmdmCondSize }) {
-      pushHubertWindowToHistory(audioFeat)
+      val addedCount = pushHubertWindowToHistory(audioFeat)
       val cond = buildLmdmConditionTensor(kpCanonical)
       val condFrame = fitToSize(mRef, LMDM_MOTION_DIM)
 
@@ -409,10 +450,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
         }
       }
 
-      val activeFrameIdx = (hubertHistory.size - 1).coerceIn(0, LMDM_SEQ_FRAMES - 1)
-      val offset = activeFrameIdx * LMDM_MOTION_DIM
-      val frame265 = xStart.copyOfRange(offset, offset + LMDM_MOTION_DIM)
-      return transformKeypoint265(frame265, kpCanonical)
+      val sliceRange = resolveNewWindowSliceRange(hubertHistory.size, addedCount)
+      return sliceRange.map { frameIdx ->
+        val offset = frameIdx * LMDM_MOTION_DIM
+        val frame265 = xStart.copyOfRange(offset, offset + LMDM_MOTION_DIM)
+        transformKeypoint265(frame265, kpCanonical)
+      }
     }
 
     // Fallback for simplified test graphs with 1 or 2 inputs
@@ -421,32 +464,18 @@ class LiteRtDittoAvatarHarness @Inject constructor(
       lmdm.inputs[1].writeFloat(fitToSize(mRef, lmdm.inputSizes.getOrElse(1) { mRef.size }))
     }
     lmdm.model.run(lmdm.inputs, lmdm.outputs)
-    return lmdm.outputs.first().readFloat()
+    return listOf(lmdm.outputs.first().readFloat())
   }
 
-  private fun pushHubertWindowToHistory(audioFeat: FloatArray) {
-    val frameCount = (audioFeat.size / HUBERT_FEAT_DIM).coerceAtLeast(1)
-    // Pool consecutive 50 Hz HuBERT frames in pairs -> 25 Hz audio frames
-    var idx = 0
-    while (idx + 1 < frameCount) {
-      val pooled = FloatArray(HUBERT_FEAT_DIM)
-      val off0 = idx * HUBERT_FEAT_DIM
-      val off1 = (idx + 1) * HUBERT_FEAT_DIM
-      for (d in 0 until HUBERT_FEAT_DIM) {
-        pooled[d] = (audioFeat[off0 + d] + audioFeat[off1 + d]) * 0.5f
-      }
+  private fun pushHubertWindowToHistory(audioFeat: FloatArray): Int {
+    val pooledFrames = poolHubert50HzTo25HzFrames(audioFeat)
+    for (frame in pooledFrames) {
       if (hubertHistory.size >= LMDM_SEQ_FRAMES) {
         hubertHistory.removeFirst()
       }
-      hubertHistory.addLast(pooled)
-      idx += 2
+      hubertHistory.addLast(frame)
     }
-    if (frameCount == 1) {
-      if (hubertHistory.size >= LMDM_SEQ_FRAMES) {
-        hubertHistory.removeFirst()
-      }
-      hubertHistory.addLast(fitToSize(audioFeat, HUBERT_FEAT_DIM))
-    }
+    return pooledFrames.size
   }
 
   private fun buildLmdmConditionTensor(kpCanonical: FloatArray): FloatArray {
@@ -729,7 +758,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
       val b = (tensor.getOrElse(2 * plane + i) { 0f }.coerceIn(0f, 1f) * 255f).toInt()
       pixels[i] = Color.rgb(r, g, b)
     }
-    return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+    return createBitmap(w, h).apply {
       setPixels(pixels, 0, w, 0, 0, w, h)
     }
   }
@@ -776,10 +805,52 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     const val PORTRAIT_SIZE = 256
     private const val F_REF_FLOATS = 512 * 64 * 64
     private const val KEYPOINT_FLOATS = 21 * 3
-    private const val HUBERT_FEAT_DIM = 1024
-    private const val LMDM_SEQ_FRAMES = 80
-    private const val LMDM_MOTION_DIM = 265
+    internal const val HUBERT_FEAT_DIM = 1024
+    internal const val LMDM_SEQ_FRAMES = 80
+    internal const val LMDM_MOTION_DIM = 265
     private const val LMDM_AUDIO_COND_DIM = 1103
     private const val LMDM_TIMESTEPS = 1000
+
+    internal fun poolHubert50HzTo25HzFrames(audioFeat: FloatArray): List<FloatArray> {
+      val frameCount = (audioFeat.size / HUBERT_FEAT_DIM).coerceAtLeast(1)
+      if (frameCount == 1) {
+        val single = FloatArray(HUBERT_FEAT_DIM)
+        val copyLen = minOf(HUBERT_FEAT_DIM, audioFeat.size)
+        if (copyLen > 0) System.arraycopy(audioFeat, 0, single, 0, copyLen)
+        return listOf(single)
+      }
+      val pooledFrames = ArrayList<FloatArray>((frameCount + 1) / 2)
+      var idx = 0
+      while (idx + 1 < frameCount) {
+        val pooled = FloatArray(HUBERT_FEAT_DIM)
+        val off0 = idx * HUBERT_FEAT_DIM
+        val off1 = (idx + 1) * HUBERT_FEAT_DIM
+        for (d in 0 until HUBERT_FEAT_DIM) {
+          pooled[d] = (audioFeat[off0 + d] + audioFeat[off1 + d]) * 0.5f
+        }
+        pooledFrames.add(pooled)
+        idx += 2
+      }
+      if (frameCount % 2 == 1) {
+        val lastOffset = (frameCount - 1) * HUBERT_FEAT_DIM
+        val trailing = FloatArray(HUBERT_FEAT_DIM)
+        val copyLen = minOf(HUBERT_FEAT_DIM, (audioFeat.size - lastOffset).coerceAtLeast(0))
+        if (copyLen > 0) {
+          System.arraycopy(audioFeat, lastOffset, trailing, 0, copyLen)
+        }
+        pooledFrames.add(trailing)
+      }
+      return pooledFrames
+    }
+
+    internal fun resolveNewWindowSliceRange(
+      historySizeAfterPush: Int,
+      addedCount: Int,
+    ): IntRange {
+      val emitCount = addedCount.coerceIn(1, LMDM_SEQ_FRAMES)
+      val endIdx = (historySizeAfterPush - 1).coerceIn(0, LMDM_SEQ_FRAMES - 1)
+      val startIdx = (endIdx - emitCount + 1).coerceAtLeast(0)
+      return startIdx..endIdx
+    }
   }
 }

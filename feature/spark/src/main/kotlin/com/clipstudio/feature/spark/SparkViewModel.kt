@@ -6,16 +6,15 @@ import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
-import com.clipstudio.core.model.ClipProject
-import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmTokenEvent
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StoryBeat
-import com.clipstudio.core.model.TrimRange
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,8 +22,11 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -62,6 +64,7 @@ sealed interface SparkIntent {
   data class MoveBeat(val fromIndex: Int, val toIndex: Int) : SparkIntent
   data object SaveAndOpenEditor : SparkIntent
   data object SaveAndRecordVoice : SparkIntent
+  data object DismissError : SparkIntent
 }
 
 sealed interface SparkEffect {
@@ -86,7 +89,7 @@ class SparkViewModel @Inject constructor(
 
   private val json = Json { ignoreUnknownKeys = true }
 
-  private val _uiState = MutableStateFlow(restoreState(savedStateHandle))
+  private val _uiState = MutableStateFlow(restoreState(savedStateHandle, draftStore))
   val uiState: StateFlow<SparkUiState> = _uiState.asStateFlow()
 
   private val _effects = MutableSharedFlow<SparkEffect>()
@@ -96,6 +99,8 @@ class SparkViewModel @Inject constructor(
   private var activeRewriteJob: Job? = null
   private var activeRewritingBeatId: String? = null
   private var generationEpoch: Long = 0L
+  private var isDraftClearedOnExit: Boolean = false
+  private var isPersisting: Boolean = false
 
   private val rewriteChannel = Channel<QueuedRewriteRequest>(Channel.UNLIMITED)
   private val latestQueuedTokenByBeat = ConcurrentHashMap<String, String>()
@@ -113,7 +118,43 @@ class SparkViewModel @Inject constructor(
         llmEngine.autoLoadInstalledModel()
       }
     }
+    observeRoomVoiceoverSync()
     startRewriteQueueConsumer()
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun observeRoomVoiceoverSync() {
+    viewModelScope.launch {
+      _uiState
+        .map { it.draftClipId }
+        .distinctUntilChanged()
+        .flatMapLatest { clipId -> clipRepository.observeClip(clipId) }
+        .collect { clip ->
+          if (isDraftClearedOnExit) return@collect
+          if (clip == null || clip.beats.isEmpty()) return@collect
+          val current = _uiState.value
+          if (current.isGeneratingBeats || current.beats.isEmpty()) return@collect
+
+          val voiceByBeatId = clip.beats.associate { it.id to it.voiceoverPath }
+          val hasVoiceChanges = current.beats.any { localBeat ->
+            voiceByBeatId.containsKey(localBeat.id) &&
+              localBeat.voiceoverPath != voiceByBeatId[localBeat.id]
+          }
+          if (hasVoiceChanges) {
+            updateState(persist = true) { latest ->
+              latest.copy(
+                beats = latest.beats.map { localBeat ->
+                  if (voiceByBeatId.containsKey(localBeat.id)) {
+                    localBeat.copy(voiceoverPath = voiceByBeatId[localBeat.id])
+                  } else {
+                    localBeat
+                  }
+                },
+              )
+            }
+          }
+        }
+    }
   }
 
   private fun startRewriteQueueConsumer() {
@@ -239,24 +280,50 @@ class SparkViewModel @Inject constructor(
   fun onIntent(intent: SparkIntent) {
     when (intent) {
       is SparkIntent.SetInitialIdea -> {
+        isDraftClearedOnExit = false
         if (intent.idea.isNotBlank() && _uiState.value.ideaInput.isBlank()) {
           updateState { it.copy(ideaInput = intent.idea) }
         }
       }
-      is SparkIntent.UpdateIdea -> updateState { it.copy(ideaInput = intent.idea, error = null) }
-      is SparkIntent.UpdateDeskTag -> updateState { it.copy(deskTag = intent.tag) }
-      SparkIntent.GenerateBeats -> generateFourBeats()
+      is SparkIntent.UpdateIdea -> {
+        isDraftClearedOnExit = false
+        updateState { it.copy(ideaInput = intent.idea, error = null) }
+      }
+      is SparkIntent.UpdateDeskTag -> {
+        isDraftClearedOnExit = false
+        updateState { it.copy(deskTag = intent.tag) }
+      }
+      SparkIntent.GenerateBeats -> {
+        isDraftClearedOnExit = false
+        generateFourBeats()
+      }
       SparkIntent.CancelGeneration -> {
         cancelAllGenerationAndRewrites()
       }
       is SparkIntent.CancelBeatRewrite -> cancelSingleBeatRewrite(intent.beatId)
-      is SparkIntent.EditBeatHeadline -> updateBeat(intent.beatId) { it.copy(headline = intent.headline) }
-      is SparkIntent.EditBeatNarration -> updateBeat(intent.beatId) { it.copy(narration = intent.narration) }
-      is SparkIntent.EditBeatVisualCue -> updateBeat(intent.beatId) { it.copy(visualCue = intent.visualCue) }
-      is SparkIntent.RewriteBeat -> enqueueBeatRewrite(intent.beatId, intent.tone)
-      is SparkIntent.MoveBeat -> moveBeat(intent.fromIndex, intent.toIndex)
+      is SparkIntent.EditBeatHeadline -> {
+        isDraftClearedOnExit = false
+        updateBeat(intent.beatId) { it.copy(headline = intent.headline) }
+      }
+      is SparkIntent.EditBeatNarration -> {
+        isDraftClearedOnExit = false
+        updateBeat(intent.beatId) { it.copy(narration = intent.narration) }
+      }
+      is SparkIntent.EditBeatVisualCue -> {
+        isDraftClearedOnExit = false
+        updateBeat(intent.beatId) { it.copy(visualCue = intent.visualCue) }
+      }
+      is SparkIntent.RewriteBeat -> {
+        isDraftClearedOnExit = false
+        enqueueBeatRewrite(intent.beatId, intent.tone)
+      }
+      is SparkIntent.MoveBeat -> {
+        isDraftClearedOnExit = false
+        moveBeat(intent.fromIndex, intent.toIndex)
+      }
       SparkIntent.SaveAndOpenEditor -> persistAndNavigate(toVoice = false)
       SparkIntent.SaveAndRecordVoice -> persistAndNavigate(toVoice = true)
+      SparkIntent.DismissError -> updateState(persist = false) { it.copy(error = null) }
     }
   }
 
@@ -435,25 +502,45 @@ class SparkViewModel @Inject constructor(
 
   private fun persistAndNavigate(toVoice: Boolean) {
     val state = _uiState.value
-    if (state.beats.isEmpty()) return
+    if (state.beats.isEmpty() || isPersisting) return
+    isPersisting = true
     viewModelScope.launch {
-      val totalDuration = state.beats.sumOf { it.durationMs }.coerceAtLeast(12_000L)
-      val project = ClipProject(
-        id = state.draftClipId,
-        title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
-        ideaPrompt = state.ideaInput.trim(),
-        deskTag = state.deskTag,
-        status = ClipStatus.SCRIPTED,
-        beats = state.beats.mapIndexed { idx, b -> b.copy(orderIndex = idx) },
-        trimRange = TrimRange(startMs = 0L, endMs = totalDuration),
-        attachedOverlayIds = listOf("overlay-lower-third-breaking"),
-        accentSeed = state.draftClipId.hashCode(),
-      )
-      clipRepository.saveClip(project)
-      if (toVoice) {
-        _effects.emit(SparkEffect.NavigateToVoice(project.id))
-      } else {
-        _effects.emit(SparkEffect.NavigateToEditor(project.id))
+      try {
+        val safeBeats = state.beats.map { beat ->
+          val safeHeadline = beat.headline.trim().ifBlank {
+            beat.narration.trim()
+              .split(Regex("\\s+"))
+              .filter { it.isNotBlank() }
+              .take(6)
+              .joinToString(" ")
+              .ifBlank { beat.role.displayTitle }
+          }
+          val safeVisualCue = beat.visualCue.trim().ifBlank {
+            "Studio frame for ${beat.role.displayTitle.lowercase()}"
+          }
+          beat.copy(headline = safeHeadline, visualCue = safeVisualCue)
+        }
+        val saved = withContext(NonCancellable) {
+          clipRepository.updateClipScriptPreservingMedia(
+            clipId = state.draftClipId,
+            title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
+            ideaPrompt = state.ideaInput.trim(),
+            deskTag = state.deskTag.ifBlank { "BREAKING" },
+            beats = safeBeats,
+          )
+        }
+        if (toVoice) {
+          _effects.emit(SparkEffect.NavigateToVoice(saved.id))
+        } else {
+          isDraftClearedOnExit = true
+          draftStore.clear()
+          _effects.emit(SparkEffect.NavigateToEditor(saved.id))
+          val fresh = SparkUiState(engineState = _uiState.value.engineState)
+          _uiState.value = fresh
+          persistToSavedState(fresh)
+        }
+      } finally {
+        isPersisting = false
       }
     }
   }
@@ -463,9 +550,11 @@ class SparkViewModel @Inject constructor(
     transform: (SparkUiState) -> SparkUiState,
   ) {
     val updated = _uiState.updateAndGet(transform)
-    draftStore.publish(updated)
-    if (persist) {
-      persistToSavedState(updated)
+    if (!isDraftClearedOnExit) {
+      draftStore.publish(updated)
+      if (persist) {
+        persistToSavedState(updated)
+      }
     }
   }
 
@@ -479,24 +568,46 @@ class SparkViewModel @Inject constructor(
     }.getOrDefault("[]")
   }
 
-  private fun restoreState(handle: SavedStateHandle): SparkUiState {
-    val savedId = handle.get<String>(KEY_CLIP_ID) ?: "clip_${UUID.randomUUID().toString().take(8)}"
-    val savedIdea = handle.get<String>(KEY_IDEA).orEmpty()
-    val savedDesk = handle.get<String>(KEY_DESK_TAG) ?: "BREAKING"
-    val savedTitle = handle.get<String>(KEY_TITLE).orEmpty()
-    val savedBeatsJson = handle.get<String>(KEY_BEATS_JSON)
-    val savedBeats = if (!savedBeatsJson.isNullOrBlank()) {
-      runCatching { json.decodeFromString<List<StoryBeat>>(savedBeatsJson) }.getOrDefault(emptyList())
-    } else {
-      emptyList()
+  private fun restoreState(
+    handle: SavedStateHandle,
+    draftStore: SparkDraftStore,
+  ): SparkUiState {
+    if (handle.contains(KEY_CLIP_ID)) {
+      val savedId = handle.get<String>(KEY_CLIP_ID) ?: "clip_${UUID.randomUUID().toString().take(8)}"
+      val savedIdea = handle.get<String>(KEY_IDEA).orEmpty()
+      val savedDesk = handle.get<String>(KEY_DESK_TAG) ?: "BREAKING"
+      val savedTitle = handle.get<String>(KEY_TITLE).orEmpty()
+      val savedBeatsJson = handle.get<String>(KEY_BEATS_JSON)
+      val savedBeats = if (!savedBeatsJson.isNullOrBlank()) {
+        runCatching { json.decodeFromString<List<StoryBeat>>(savedBeatsJson) }.getOrDefault(emptyList())
+      } else {
+        emptyList()
+      }
+      return SparkUiState(
+        draftClipId = savedId,
+        ideaInput = savedIdea,
+        deskTag = savedDesk,
+        clipTitle = savedTitle,
+        beats = savedBeats,
+      )
     }
-    return SparkUiState(
-      draftClipId = savedId,
-      ideaInput = savedIdea,
-      deskTag = savedDesk,
-      clipTitle = savedTitle,
-      beats = savedBeats,
-    )
+
+    if (draftStore.hasActiveDraft()) {
+      val restored = draftStore.state.value.copy(
+        isGeneratingBeats = false,
+        streamingPreview = "",
+        rewritingBeatId = null,
+        rewritingBeatIds = emptySet(),
+        queuedRewriteBeatIds = emptySet(),
+        activeRewriteTones = emptyMap(),
+        error = null,
+        beatErrors = emptyMap(),
+      )
+      persistToSavedState(restored)
+      return restored
+    }
+
+    return SparkUiState()
   }
 
   private fun <T> MutableStateFlow<T>.updateAndGet(function: (T) -> T): T {
@@ -509,6 +620,26 @@ class SparkViewModel @Inject constructor(
 
   override fun onCleared() {
     rewriteChannel.close()
+    if (!isDraftClearedOnExit) {
+      val current = _uiState.value
+      if (
+        current.isGeneratingBeats ||
+        current.rewritingBeatId != null ||
+        current.rewritingBeatIds.isNotEmpty() ||
+        current.queuedRewriteBeatIds.isNotEmpty()
+      ) {
+        draftStore.publish(
+          current.copy(
+            isGeneratingBeats = false,
+            streamingPreview = "",
+            rewritingBeatId = null,
+            rewritingBeatIds = emptySet(),
+            queuedRewriteBeatIds = emptySet(),
+            activeRewriteTones = emptyMap(),
+          ),
+        )
+      }
+    }
     super.onCleared()
   }
 

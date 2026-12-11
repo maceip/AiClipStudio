@@ -398,7 +398,7 @@
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/appearance_extractor.tflite",
           "sizeBytes": 3973220,
           "sha256": "f51db5dd32ecf880db9110b5ad66966085214a0cdbb63cb97c1be6175095d7f5",
-          "downloadByDefault": false
+          "downloadByDefault": true
         },
         {
           "id": "ditto-litert-motion",
@@ -406,7 +406,7 @@
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/motion_extractor.tflite",
           "sizeBytes": 112879928,
           "sha256": "327d9f4a1d037a10bba2420b8488ece8726f24eb384bad46158ce06313dc9cf9",
-          "downloadByDefault": false
+          "downloadByDefault": true
         },
         {
           "id": "ditto-litert-hubert",
@@ -414,7 +414,7 @@
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/hubert_streaming.tflite",
           "sizeBytes": 512074304,
           "sha256": "eff421fb743a23f5450c58a10c1b66aad9432b316f468cab908cc5dd857e3c46",
-          "downloadByDefault": false
+          "downloadByDefault": true
         },
         {
           "id": "ditto-litert-lmdm",
@@ -422,7 +422,7 @@
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/lmdm_step.tflite",
           "sizeBytes": 192888848,
           "sha256": "9dfb570330e89937180e9a7a504177b425c0e9b88e1c09e10e5ce27ada9ecc55",
-          "downloadByDefault": false
+          "downloadByDefault": true
         },
         {
           "id": "ditto-litert-warp",
@@ -430,7 +430,7 @@
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/warp_network_2d_sliced.tflite",
           "sizeBytes": 192244452,
           "sha256": "c287e47eaa956c4162ed8988fc430c67dbf7c51df759b4afcab16b2b40db1ec4",
-          "downloadByDefault": false
+          "downloadByDefault": true
         },
         {
           "id": "ditto-litert-decoder",
@@ -438,7 +438,7 @@
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch.tflite",
           "sizeBytes": 221686096,
           "sha256": "0d6408f2ebdf7f1dcba3a0211e5c8cb945a29f45eae88ce29bca788e4f06a64d",
-          "downloadByDefault": false
+          "downloadByDefault": true
         }
       ]
     }

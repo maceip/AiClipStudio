@@ -9,12 +9,14 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.annotation.OptIn
+import androidx.core.graphics.createBitmap
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.StaticOverlaySettings
 import com.clipstudio.core.model.StoryBeat
 import java.util.Locale
+import kotlin.math.roundToLong
 
 data class LowerThirdBeatWindow(
   val beatIndex: Int,
@@ -25,7 +27,7 @@ data class LowerThirdBeatWindow(
 
 /**
  * Pure-Kotlin beat timeline schedule resolver mapping Media3 `presentationTimeUs` (plus optional
- * trim start offset) to the active [StoryBeat] for lower-third rendering and JVM unit tests.
+ * trim start offset and playback speed) to the active [StoryBeat] for lower-third rendering and JVM unit tests.
  */
 object LowerThirdBeatLookup {
   fun buildWindows(beats: List<StoryBeat>): List<LowerThirdBeatWindow> {
@@ -53,10 +55,13 @@ object LowerThirdBeatLookup {
     beats: List<StoryBeat>,
     presentationTimeUs: Long,
     trimStartMs: Long = 0L,
+    playbackSpeed: Float = 1.0f,
   ): LowerThirdBeatWindow? {
     val windows = buildWindows(beats)
     if (windows.isEmpty()) return null
-    val timelineMs = trimStartMs.coerceAtLeast(0L) + (presentationTimeUs.coerceAtLeast(0L) / 1_000L)
+    val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
+    val timelineMs = trimStartMs.coerceAtLeast(0L) +
+      ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
     return windows.firstOrNull { timelineMs < it.endMs } ?: windows.last()
   }
 
@@ -64,7 +69,8 @@ object LowerThirdBeatLookup {
     beats: List<StoryBeat>,
     presentationTimeUs: Long,
     trimStartMs: Long = 0L,
-  ): StoryBeat? = resolveWindowAtTimeUs(beats, presentationTimeUs, trimStartMs)?.beat
+    playbackSpeed: Float = 1.0f,
+  ): StoryBeat? = resolveWindowAtTimeUs(beats, presentationTimeUs, trimStartMs, playbackSpeed)?.beat
 }
 
 /**
@@ -81,10 +87,13 @@ class LowerThirdBitmapOverlay(
   targetWidth: Int = 1080,
   targetHeight: Int = 1920,
   private val accentColorArgb: Int = CHARTREUSE_ARGB,
+  private val playbackSpeed: Float = 1.0f,
+  private val showCaptions: Boolean = true,
 ) : BitmapOverlay() {
 
   private val windows: List<LowerThirdBeatWindow> = LowerThirdBeatLookup.buildWindows(beats)
   private val cachedBitmaps = mutableMapOf<Int, Bitmap>()
+  private val safeSpeed: Float = playbackSpeed.coerceIn(0.5f, 2.0f)
 
   private var renderWidthPx: Int = computeOverlayWidth(targetWidth)
   private var renderHeightPx: Int = computeOverlayHeight(targetHeight)
@@ -103,7 +112,8 @@ class LowerThirdBitmapOverlay(
   }
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
-    val timelineMs = trimStartMs.coerceAtLeast(0L) + (presentationTimeUs.coerceAtLeast(0L) / 1_000L)
+    val timelineMs = trimStartMs.coerceAtLeast(0L) +
+      ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
     val activeWindow = if (windows.isEmpty()) {
       null
     } else {
@@ -143,7 +153,7 @@ class LowerThirdBitmapOverlay(
   private fun renderLowerThirdBitmap(window: LowerThirdBeatWindow?): Bitmap {
     val w = renderWidthPx.coerceAtLeast(320)
     val h = renderHeightPx.coerceAtLeast(136)
-    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(w, h)
     val canvas = Canvas(bitmap)
     canvas.drawColor(Color.TRANSPARENT)
 
@@ -252,25 +262,27 @@ class LowerThirdBitmapOverlay(
     val headlineY = pillRect.bottom + (h * 0.085f) - headlineMetrics.ascent
     canvas.drawText(ellipsizedHeadline, contentLeft, headlineY, headlinePaint)
 
-    // Bottom sub-caption row (narration cue / project title)
-    val subText = window?.beat?.narration?.takeIf { it.isNotBlank() } ?: clipTitle
-    if (subText.isNotBlank()) {
-      val subSize = (h * 0.145f).coerceIn(18f, 30f)
-      val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFC0CCA9.toInt()
-        textSize = subSize
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-      }
-      val ellipsizedSub = TextUtils.ellipsize(
-        subText,
-        subPaint,
-        availableWidth,
-        TextUtils.TruncateAt.END,
-      ).toString()
-      val subMetrics = subPaint.fontMetrics
-      val subY = headlineY + headlineMetrics.descent + (h * 0.055f) - subMetrics.ascent
-      if (subY + subMetrics.descent <= h - padY * 0.6f) {
-        canvas.drawText(ellipsizedSub, contentLeft, subY, subPaint)
+    // Bottom sub-caption row (narration cue / project title) — omitted when auto-captions are off (FP-06)
+    if (showCaptions) {
+      val subText = window?.beat?.narration?.takeIf { it.isNotBlank() } ?: clipTitle
+      if (subText.isNotBlank()) {
+        val subSize = (h * 0.145f).coerceIn(18f, 30f)
+        val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFFC0CCA9.toInt()
+          textSize = subSize
+          typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        val ellipsizedSub = TextUtils.ellipsize(
+          subText,
+          subPaint,
+          availableWidth,
+          TextUtils.TruncateAt.END,
+        ).toString()
+        val subMetrics = subPaint.fontMetrics
+        val subY = headlineY + headlineMetrics.descent + (h * 0.055f) - subMetrics.ascent
+        if (subY + subMetrics.descent <= h - padY * 0.6f) {
+          canvas.drawText(ellipsizedSub, contentLeft, subY, subPaint)
+        }
       }
     }
 

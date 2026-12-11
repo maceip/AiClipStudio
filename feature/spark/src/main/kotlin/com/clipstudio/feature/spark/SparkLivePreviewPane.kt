@@ -33,9 +33,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.designsystem.components.BeatRoleChip
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
@@ -60,13 +64,68 @@ import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
-class SparkPreviewViewModel @Inject constructor(
-  draftStore: SparkDraftStore,
-) : ViewModel() {
-  val uiState = draftStore.state
+class SparkPreviewViewModel : ViewModel {
+  private val draftStore: SparkDraftStore
+  private val clipRepository: ClipRepository?
+  val uiState: StateFlow<SparkUiState>
+
+  @Inject
+  constructor(
+    draftStore: SparkDraftStore,
+    clipRepository: ClipRepository,
+  ) : super() {
+    this.draftStore = draftStore
+    this.clipRepository = clipRepository
+    this.uiState = draftStore.state
+  }
+
+  constructor(draftStore: SparkDraftStore) : super() {
+    this.draftStore = draftStore
+    this.clipRepository = null
+    this.uiState = draftStore.state
+  }
+
+  private val _effects = MutableSharedFlow<SparkEffect>()
+  val effects: SharedFlow<SparkEffect> = _effects.asSharedFlow()
+
+  private var isPersisting = false
+
+  fun persistDraftAndContinueToVoice() {
+    val state = uiState.value
+    if (state.beats.isEmpty() || isPersisting) return
+    isPersisting = true
+    viewModelScope.launch {
+      try {
+        val repo = clipRepository
+        val targetClipId = if (repo != null) {
+          withContext(NonCancellable) {
+            repo.updateClipScriptPreservingMedia(
+              clipId = state.draftClipId,
+              title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
+              ideaPrompt = state.ideaInput.trim(),
+              deskTag = state.deskTag,
+              beats = state.beats,
+            ).id
+          }
+        } else {
+          state.draftClipId
+        }
+        _effects.emit(SparkEffect.NavigateToVoice(targetClipId))
+      } finally {
+        isPersisting = false
+      }
+    }
+  }
 }
 
 /**
@@ -77,14 +136,28 @@ class SparkPreviewViewModel @Inject constructor(
 @Composable
 fun SparkLivePreviewPane(
   onBack: (() -> Unit)?,
-  onContinueToVoice: (() -> Unit)? = null,
+  onContinueToVoice: ((String) -> Unit)? = null,
   viewModel: SparkPreviewViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val currentOnContinueToVoice by rememberUpdatedState(onContinueToVoice)
+
+  LaunchedEffect(viewModel) {
+    viewModel.effects.collect { effect ->
+      if (effect is SparkEffect.NavigateToVoice) {
+        currentOnContinueToVoice?.invoke(effect.clipId)
+      }
+    }
+  }
+
   SparkLivePreviewContent(
     uiState = uiState,
     onBack = onBack,
-    onContinueToVoice = onContinueToVoice,
+    onContinueToVoice = if (onContinueToVoice != null) {
+      { viewModel.persistDraftAndContinueToVoice() }
+    } else {
+      null
+    },
   )
 }
 
@@ -394,14 +467,18 @@ fun SparkLivePreviewContent(
                 text = "Continue to Voice",
                 icon = Icons.Outlined.Mic,
                 onClick = onContinueToVoice,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("spark_preview_continue_to_voice_button"),
               )
             } else {
               ExpressiveOutlinedPillButton(
                 text = "Continue to Voice",
                 icon = Icons.Outlined.Mic,
                 onClick = onContinueToVoice,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("spark_preview_continue_to_voice_button"),
               )
             }
           }
