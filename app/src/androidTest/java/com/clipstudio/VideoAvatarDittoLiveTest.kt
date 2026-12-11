@@ -73,7 +73,12 @@ class VideoAvatarDittoLiveTest {
       missing.isEmpty(),
     )
 
-    val samplePortrait = PortraitCropper.createAnchorPortraitSample()
+    // A real face gives meaningful keypoints; the synthetic sample is only a fallback when no
+    // portrait has been pushed to /data/local/tmp/clipstudio/test/portrait.png.
+    val sideloadedPortrait = File("/data/local/tmp/clipstudio/test/portrait.png")
+      .takeIf { it.isFile }
+      ?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
+    val samplePortrait = sideloadedPortrait ?: PortraitCropper.createAnchorPortraitSample()
     val cropped = PortraitCropper.cropPortraitWithMetadata(samplePortrait).bitmap256
     samplePortrait.recycle()
 
