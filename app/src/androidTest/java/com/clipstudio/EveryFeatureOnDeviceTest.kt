@@ -69,7 +69,7 @@ class EveryFeatureOnDeviceTest {
           "Spark" to By.res("spark_idea_input"),
           "Voice" to By.text("Your voice"),
           "Avatar" to By.text("Your avatar"),
-          "Clip" to By.textContains("Render"),
+          "Clip" to By.text("Your videos"),
           "Settings" to By.textContains("Settings"),
         )) {
           tab(tab)
