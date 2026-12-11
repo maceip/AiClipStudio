@@ -160,8 +160,12 @@ class EveryFeatureOnDeviceTest {
         scrollUntil(By.res("spark_to_voice_button"), 20_000, "no way from the script to the voice step").click()
         need(By.res("voice_bake_all_button"), 15_000, "no button to speak all beats").click()
         val t0 = System.currentTimeMillis()
-        val voiced = waitFor(900_000) { device.hasObject(By.textContains("4/4 beats voiced")) }
-        check(voiced) { "not all 4 beats were spoken in 15 minutes: " + errorText("voice_audio_engine_error") }
+        need(By.res("voice_speaking_progress"), 15_000, "no progress was shown while speaking: " + errorText("voice_audio_engine_error"))
+        val voiced = waitFor(900_000) { device.hasObject(By.res("voice_all_done")) || device.hasObject(By.res("voice_audio_engine_error")) }
+        check(voiced && device.hasObject(By.res("voice_all_done"))) {
+          "not all 4 beats were spoken: " + errorText("voice_audio_engine_error")
+        }
+        check(device.hasObject(By.textContains("4 of 4 beats spoken"))) { "the screen does not confirm 4 of 4 beats spoken" }
         note("speaking 4 beats took ${(System.currentTimeMillis() - t0) / 1000} s")
         beatWavs = (context.filesDir.walkTopDown() + context.cacheDir.walkTopDown())
           .filter { it.isFile && it.name.startsWith("neural_") && it.extension == "wav" && it.lastModified() >= t0 }
@@ -179,9 +183,7 @@ class EveryFeatureOnDeviceTest {
 
       var mp4: File? = null
       step("8 export the video") {
-        device.pressBack()
-        tab("Spark")
-        scrollUntil(By.res("spark_to_editor_button"), 20_000, "no way from the script to the editor").click()
+        need(By.res("voice_next_button"), 10_000, "no button from the voice step on to the video").click()
         need(By.desc("Open Export Sheet"), 15_000, "no export button in the editor").click()
         val t0 = System.currentTimeMillis()
         need(By.res("confirm_enqueue_render_button"), 10_000, "no button to start the export").click()
