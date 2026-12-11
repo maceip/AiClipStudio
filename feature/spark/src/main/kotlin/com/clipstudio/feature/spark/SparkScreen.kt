@@ -194,6 +194,12 @@ fun SparkScreenContent(
               style = MaterialTheme.typography.headlineMedium,
               maxLines = 1,
             )
+            if (uiState.beats.isNotEmpty() && !uiState.isGeneratingBeats) {
+              TextButton(
+                onClick = { onIntent(SparkIntent.StartNewStory) },
+                modifier = Modifier.testTag("spark_new_story_button"),
+              ) { Text("New story") }
+            }
             if (onOpenPreview != null) {
               AssistChip(
                 onClick = onOpenPreview,

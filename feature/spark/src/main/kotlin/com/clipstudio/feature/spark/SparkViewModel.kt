@@ -62,6 +62,7 @@ sealed interface SparkIntent {
   data class MoveBeat(val fromIndex: Int, val toIndex: Int) : SparkIntent
   data object SaveAndOpenEditor : SparkIntent
   data object SaveAndRecordVoice : SparkIntent
+  data object StartNewStory : SparkIntent
 }
 
 sealed interface SparkEffect {
@@ -242,6 +243,11 @@ class SparkViewModel @Inject constructor(
         if (intent.idea.isNotBlank() && _uiState.value.ideaInput.isBlank()) {
           updateState { it.copy(ideaInput = intent.idea) }
         }
+      }
+      SparkIntent.StartNewStory -> {
+        llmEngine.cancelGeneration()
+        sparkGenerationJob?.cancel()
+        updateState { SparkUiState(engineState = it.engineState) }
       }
       is SparkIntent.UpdateIdea -> updateState { it.copy(ideaInput = intent.idea, error = null) }
       is SparkIntent.UpdateDeskTag -> updateState { it.copy(deskTag = intent.tag) }
@@ -513,6 +519,20 @@ class SparkViewModel @Inject constructor(
   }
 
   private fun restoreState(handle: SavedStateHandle): SparkUiState {
+    // Switching tabs drops this screen's saved state; the script being written lives on in the
+    // draft store so coming back to Spark shows it again.
+    if (handle.get<String>(KEY_CLIP_ID) == null) {
+      val draft = draftStore.state.value
+      if (draft.beats.isNotEmpty() || draft.ideaInput.isNotBlank()) {
+        return SparkUiState(
+          draftClipId = draft.draftClipId,
+          ideaInput = draft.ideaInput,
+          deskTag = draft.deskTag,
+          clipTitle = draft.clipTitle,
+          beats = draft.beats,
+        )
+      }
+    }
     val savedId = handle.get<String>(KEY_CLIP_ID) ?: "clip_${UUID.randomUUID().toString().take(8)}"
     val savedIdea = handle.get<String>(KEY_IDEA).orEmpty()
     val savedDesk = handle.get<String>(KEY_DESK_TAG) ?: "BREAKING"

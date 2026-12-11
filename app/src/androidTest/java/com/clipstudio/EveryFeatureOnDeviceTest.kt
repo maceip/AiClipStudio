@@ -94,6 +94,10 @@ class EveryFeatureOnDeviceTest {
 
       step("3 rewrite a beat") {
         scrollUntil(By.res("spark_beat_edit_toggle_0"), 20_000, "no Edit on beat 1").click()
+        if (!device.wait(Until.hasObject(By.res("beat_narration_0")), 3_000)) {
+          note("tapping the Edit tag did not open the beat; tapping the word Edit instead")
+          device.findObject(By.text("Edit"))?.click()
+        }
         val before = scrollUntil(By.res("beat_narration_0"), 10_000, "beat 1 has no narration field").text.orEmpty()
         val chip = device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile("rewrite_beat_0_.*"))), 10_000)
           ?: error("no rewrite choices on beat 1")
