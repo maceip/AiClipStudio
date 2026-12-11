@@ -209,28 +209,8 @@ fun SparkScreenContent(
               )
             }
           }
-          LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            item {
-              AssistChip(
-                onClick = onOpenModelManager,
-                label = {
-                  val tps = uiState.engineState.tokensPerSecond
-                  val label = when (uiState.engineState.mode) {
-                    LlmEngineMode.LITERT_ON_DEVICE ->
-                      "LiteRT ${uiState.engineState.backend.name} · ${String.format(Locale.US, "%.1f", tps)} tok/s"
-                    else -> "Local · .litertlm"
-                  }
-                  Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                },
-                modifier = Modifier.testTag("spark_engine_chip"),
-              )
-            }
-          }
           Text(
-            text = "Expand one sentence into 4 editable beats, rewrite inline with on-device AI, drag to reorder, then record voice.",
+            text = "Type one sentence. It becomes 4 beats you can edit, then your voice speaks them.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
