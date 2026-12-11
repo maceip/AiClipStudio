@@ -433,7 +433,7 @@ class VoiceRecordViewModel @Inject constructor(
         referenceTranscript = beat?.narration.orEmpty(),
         profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
       ).onSuccess { outBin ->
-        val ref24k = File(outBin.parentFile, "ref_24k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
+        val ref24k = File(outBin.parentFile, "ref_44k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
         val durationMs = withContext(Dispatchers.IO) {
           runCatching { PcmAudioResampler.parsePcm16MonoWav(File(ref24k)).durationMs }.getOrDefault(0L)
         }

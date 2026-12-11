@@ -333,7 +333,7 @@ class CreatorCloneRepository @Inject constructor(
 
     // Discover existing creator_default files if preferences were unset after migration
     val fallbackVoiceDir = File(context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
-    val discoveredWav = validatedWav ?: File(fallbackVoiceDir, "ref_24k.wav").takeIf { it.isFile }?.absolutePath
+    val discoveredWav = validatedWav ?: File(fallbackVoiceDir, "ref_44k.wav").takeIf { it.isFile }?.absolutePath
     val discoveredBin = validatedBin ?: File(fallbackVoiceDir, "speaker_xvec.bin").takeIf { it.isFile }?.absolutePath
     val discoveredTranscript = if (stored.voiceRefTranscript.isNotBlank()) {
       stored.voiceRefTranscript

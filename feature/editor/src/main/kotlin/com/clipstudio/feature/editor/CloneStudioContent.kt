@@ -112,7 +112,7 @@ fun CloneStudioScreenContent(
 @Composable
 private fun StepHeader(title: String, subtitle: String) {
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Text(title, style = MaterialTheme.typography.headlineMedium)
+    Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
     Text(
       subtitle,
       style = MaterialTheme.typography.bodyMedium,
@@ -212,7 +212,11 @@ private fun VoiceCloneStep(
   }
 
   when {
-    uiState.isEnrollingVoice -> WorkingCard(message = "Cloning your voice…", tag = "voice_clone_working")
+    uiState.isEnrollingVoice -> WorkingCard(
+      message = "Cloning your voice…",
+      progress = uiState.voiceCloneProgress,
+      tag = "voice_clone_working",
+    )
 
     uiState.isVoiceCloned && !rec.isRecording -> {
       DoneCard(

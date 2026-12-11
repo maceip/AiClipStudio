@@ -155,6 +155,7 @@ data class CloneStudioUiState(
   val isEnrollingVoice: Boolean = false,
   val isSynthesizingTest: Boolean = false,
   val voiceStatusMessage: String? = null,
+  val voiceCloneProgress: Float? = null,
   // Video clone state
   val dittoState: VideoAvatarHarnessState = VideoAvatarHarnessState(),
   val dittoBundleStatus: BundleDiskStatus? = null,
@@ -185,8 +186,8 @@ data class CloneStudioUiState(
       ?: stagedVoiceWavPath?.takeIf { it.isNotBlank() }
 
   companion object {
-    const val MIN_SAMPLE_MS = 6_000L
-    const val MAX_SAMPLE_MS = 15_000L
+    const val MIN_SAMPLE_MS = 4_000L
+    const val MAX_SAMPLE_MS = 10_000L
     const val DEFAULT_CALIBRATION_SCRIPT =
       "Hi, I am recording my studio voice sample for AiClipStudio. Clear pacing and steady breath capture my natural tone cleanly."
     const val DEFAULT_TEST_PHRASE =
@@ -267,6 +268,7 @@ class CloneStudioViewModel @Inject constructor(
             cloneProfile = profile,
             recorderState = rec,
             audioEngineState = audioState,
+            voiceCloneProgress = audioState.voiceEnrollProgress,
             dittoState = dittoState,
             activePhase = phase,
             stagedVoiceWavPath = stagedFromRecorder ?: current.stagedVoiceWavPath ?: profile.voiceRefWavPath,
@@ -435,7 +437,7 @@ class CloneStudioViewModel @Inject constructor(
         profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
       )
       res.onSuccess { speakerBin ->
-        val ref24k = File(speakerBin.parentFile, "ref_24k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
+        val ref24k = File(speakerBin.parentFile, "ref_44k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
         creatorCloneStore.saveVoiceClone(
           profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
           refWavPath = ref24k,

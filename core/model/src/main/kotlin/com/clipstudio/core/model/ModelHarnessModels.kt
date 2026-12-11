@@ -98,6 +98,8 @@ data class AudioGenEngineState(
   val sampleRateHz: Int = 44_100,
   val enrolledSpeakerPath: String? = null,
   val lastError: String? = null,
+  /** Fraction (0..1) of the voice-clone encoding done; null when not cloning. */
+  val voiceEnrollProgress: Float? = null,
 )
 
 @Serializable

@@ -5,6 +5,7 @@ import com.clipstudio.core.ml.audio.ming.Accelerators
 import com.clipstudio.core.ml.audio.ming.Backend
 import com.clipstudio.core.ml.audio.ming.HostMath
 import com.clipstudio.core.ml.audio.ming.MingEngine
+import com.clipstudio.core.ml.audio.ming.MingVoiceEncoder
 import com.clipstudio.core.ml.audio.ming.Placement
 import com.clipstudio.core.ml.audio.ming.PromptContract
 import com.clipstudio.core.ml.audio.ming.VoiceFile
@@ -218,21 +219,47 @@ class LiteRtAudioGenHarness @Inject constructor(
             "Reference voice clip missing or empty: $referenceWavPath"
           }
           val decoded = PcmAudioResampler.parsePcm16MonoWav(wavFile)
-          val resampled24k = PcmAudioResampler.resampleLinear(decoded.samples, decoded.sampleRateHz, 24_000)
+          require(decoded.sampleRateHz == MingVoiceEncoder.SAMPLE_RATE) {
+            "The recording must be 44.1 kHz, got ${decoded.sampleRateHz} Hz."
+          }
+          // The encoder takes at most 10 s; a longer take keeps its first 10 s.
+          val wave = if (decoded.samples.size > MingVoiceEncoder.MAX_SAMPLES) {
+            decoded.samples.copyOf(MingVoiceEncoder.MAX_SAMPLES)
+          } else {
+            decoded.samples
+          }
 
           val enrollDir = File(context.filesDir, "enrollments/voice/$profileId").apply { mkdirs() }
-          val cachedRefWav = File(enrollDir, "ref_24k.wav")
-          PcmAudioResampler.writePcm16MonoWav(cachedRefWav, 24_000, resampled24k)
+          val cachedRefWav = File(enrollDir, "ref_44k.wav")
+          PcmAudioResampler.writePcm16MonoWav(cachedRefWav, MingVoiceEncoder.SAMPLE_RATE, wave)
 
-          // The clone is the reference clip encoded for Ming (prompt latents + speaker row). Without
-          // the encoder graphs there is no clone: fail instead of saving a stand-in.
+          val modelDir = harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS)
+          val missing = MingVoiceEncoder.missingFiles(modelDir)
+          check(missing.isEmpty()) {
+            "The voice cloning model is not installed on this phone yet (missing ${missing.joinToString()})."
+          }
+          // Encode to temporary files so a failed run never leaves a half-written clone behind.
           val outBin = File(enrollDir, MING_VOICE_BIN)
-          encodeMingVoice(
-            referenceWav = cachedRefWav,
-            transcript = referenceTranscript.trim(),
-            outBin = outBin,
-            outTxt = File(enrollDir, MING_VOICE_TXT),
-          )
+          val outTxt = File(enrollDir, MING_VOICE_TXT)
+          val tmpBin = File(enrollDir, "$MING_VOICE_BIN.tmp")
+          val tmpTxt = File(enrollDir, "$MING_VOICE_TXT.tmp")
+          _state.update { it.copy(voiceEnrollProgress = 0f) }
+          try {
+            MingVoiceEncoder.encode(
+              env = sharedEnv,
+              dir = modelDir,
+              wave = wave,
+              transcript = referenceTranscript.trim().replace(Regex("\\s+"), " "),
+              outBin = tmpBin,
+              outTxt = tmpTxt,
+              onProgress = { p -> _state.update { it.copy(voiceEnrollProgress = p) } },
+            )
+            check(tmpBin.renameTo(outBin) && tmpTxt.renameTo(outTxt)) { "Could not save your voice clone." }
+          } finally {
+            tmpBin.delete()
+            tmpTxt.delete()
+            _state.update { it.copy(voiceEnrollProgress = null) }
+          }
 
           if (referenceTranscript.isNotBlank()) {
             File(enrollDir, "ref_transcript.txt").writeText(referenceTranscript.trim())
@@ -331,11 +358,6 @@ class LiteRtAudioGenHarness @Inject constructor(
         }
       }
     }
-  }
-
-  private fun encodeMingVoice(referenceWav: File, transcript: String, outBin: File, outTxt: File) {
-    require(transcript.isNotBlank()) { "The sentence you read is needed to clone your voice." }
-    error("The voice cloning model is not installed on this phone yet.")
   }
 
   /**
