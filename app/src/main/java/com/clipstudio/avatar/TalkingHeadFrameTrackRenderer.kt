@@ -1,0 +1,95 @@
+package com.clipstudio.avatar
+
+import android.content.Context
+import com.clipstudio.core.data.repository.CreatorCloneStore
+import com.clipstudio.core.media.avatar.AvatarFrameSegment
+import com.clipstudio.core.media.avatar.AvatarFrameTrack
+import com.clipstudio.core.media.avatar.AvatarFrameTrackRenderer
+import com.clipstudio.core.media.avatar.VoicedStretch
+import com.clipstudio.core.ml.audio.AudioGenEngine
+import com.clipstudio.core.ml.avatar.DittoAvatarHarness
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
+import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
+import com.clipstudio.core.ml.harness.ModelHarnessRegistry
+import com.clipstudio.core.model.ActivePipelinePhase
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.flow.first
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Makes the creator's face talk for an export: one run of the talking-head model per spoken
+ * stretch, driven by that stretch's speech. Nothing is substituted: if the avatar exists but its
+ * frames cannot be made, the export fails with the model's own message.
+ */
+@Singleton
+class TalkingHeadFrameTrackRenderer @Inject constructor(
+  @ApplicationContext private val context: Context,
+  private val creatorCloneStore: CreatorCloneStore,
+  private val harnessRegistry: ModelHarnessRegistry,
+  private val dittoHarness: DittoAvatarHarness,
+  private val audioGenEngine: AudioGenEngine,
+  private val memoryOrchestrator: MemoryBudgetOrchestrator,
+) : AvatarFrameTrackRenderer {
+
+  override suspend fun render(
+    clipId: String,
+    stretches: List<VoicedStretch>,
+    outDir: File,
+    onProgress: (framesDone: Int, framesTotal: Int) -> Unit,
+  ): AvatarFrameTrack? {
+    val profile = creatorCloneStore.profile.first()
+    if (!profile.hasVideoClone) return null
+    val profileDir = profile.avatarFRefPath?.let { File(it).parentFile }
+      ?: error("Your avatar's files are missing. Set up your face again.")
+    if (stretches.isEmpty()) return null
+
+    // The speech model and the preview's copy of the face model must not stay in memory with this.
+    dittoHarness.unloadRuntime()
+    audioGenEngine.unload()
+    memoryOrchestrator.enterPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+    try {
+      val renderer = TalkingHeadRenderer(context, harnessRegistry)
+      val segments = ArrayList<AvatarFrameSegment>(stretches.size)
+      var fps = 0
+      onProgress(0, stretches.size * PROGRESS_UNITS)
+      stretches.forEachIndexed { index, stretch ->
+        val head = renderer.render(
+          profileDir = profileDir,
+          speechWav = stretch.wavFile,
+          outDir = File(outDir, "stretch_$index"),
+          frameFormat = TalkingHeadFrameFormat.JPEG,
+        ) { done, total ->
+          val within = if (total > 0) done.toLong() * PROGRESS_UNITS / total else 0L
+          onProgress(index * PROGRESS_UNITS + within.toInt(), stretches.size * PROGRESS_UNITS)
+        }.getOrThrow()
+        check(fps == 0 || fps == head.fps) { "Talking-head frame rate changed between beats." }
+        fps = head.fps
+        // Keep only the frames for the part of the speech that is in the video.
+        val from = (stretch.wavStartMs * head.fps / 1000L).toInt().coerceIn(0, head.frameFiles.size)
+        val to = ((stretch.wavEndMs * head.fps + 999L) / 1000L).toInt().coerceIn(from, head.frameFiles.size)
+        segments += AvatarFrameSegment(startMs = stretch.startMs, frameFiles = head.frameFiles.subList(from, to))
+      }
+      return AvatarFrameTrack(fps = fps, segments = segments)
+    } finally {
+      memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+    }
+  }
+
+  private companion object {
+    const val PROGRESS_UNITS = 1000
+  }
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class TalkingHeadFrameTrackModule {
+  @Binds
+  abstract fun bindAvatarFrameTrackRenderer(impl: TalkingHeadFrameTrackRenderer): AvatarFrameTrackRenderer
+}
