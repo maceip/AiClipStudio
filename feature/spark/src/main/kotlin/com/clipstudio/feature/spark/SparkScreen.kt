@@ -1,6 +1,13 @@
 package com.clipstudio.feature.spark
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -482,6 +489,7 @@ private fun EditableBeatCard(
   modifier: Modifier = Modifier,
 ) {
   var activeToneLabel by remember(beat.id) { mutableStateOf<String?>(null) }
+  var expanded by rememberSaveable(beat.id) { mutableStateOf(false) }
 
   StudioHairlineCard(
     containerColor = if (isDragging) {
@@ -545,10 +553,14 @@ private fun EditableBeatCard(
           )
           BeatRoleChip(role = beat.role)
           Text(
-            text = "Beat ${index + 1}",
+            text = "${index + 1}",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          TextButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.testTag("spark_beat_edit_toggle_$index"),
+          ) { Text(if (expanded) "Done" else "Edit") }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text(
@@ -608,76 +620,83 @@ private fun EditableBeatCard(
         )
       }
 
-      OutlinedTextField(
-        value = beat.headline,
-        onValueChange = onHeadlineChange,
-        label = { Text("Lower-third headline") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-
-      OutlinedTextField(
-        value = beat.narration,
-        onValueChange = onNarrationChange,
-        label = { Text("Voiceover script") },
-        minLines = 2,
-        maxLines = 4,
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("beat_narration_$index"),
-      )
-
-      OutlinedTextField(
-        value = beat.visualCue,
-        onValueChange = onVisualCueChange,
-        label = { Text("B-roll / visual cue") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-
-      Spacer(Modifier.height(2.dp))
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-      ) {
-        Icon(
-          Icons.Outlined.AutoAwesome,
-          contentDescription = "Rewrite beat with LLM",
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(16.dp),
+      if (expanded) {
+        OutlinedTextField(
+          value = beat.headline,
+          onValueChange = onHeadlineChange,
+          label = { Text("Lower-third headline") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-          text = "Inline Rewrite (streams into card):",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
 
-      @OptIn(ExperimentalLayoutApi::class)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        if (isRewriting || isQueued) {
-          AssistChip(
-            onClick = onCancelRewrite,
-            leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (isRewriting) "Stop Rewrite" else "Cancel Queued") },
-            modifier = Modifier.testTag("cancel_rewrite_beat_$index"),
-          )
-        } else {
-          RewriteTone.entries.forEach { tone ->
+        OutlinedTextField(
+          value = beat.narration,
+          onValueChange = onNarrationChange,
+          label = { Text("Voiceover script") },
+          minLines = 2,
+          maxLines = 4,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("beat_narration_$index"),
+        )
+
+        OutlinedTextField(
+          value = beat.visualCue,
+          onValueChange = onVisualCueChange,
+          label = { Text("B-roll / visual cue") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        // One scrolling row of rewrite styles instead of a label plus two wrapped rows.
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (isRewriting || isQueued) {
             AssistChip(
-              onClick = {
-                activeToneLabel = tone.label
-                onRewrite(tone)
-              },
-              leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp)) },
-              label = { Text(tone.label) },
-              modifier = Modifier.testTag("rewrite_beat_${index}_${tone.name.lowercase()}"),
+              onClick = onCancelRewrite,
+              leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp)) },
+              label = { Text(if (isRewriting) "Stop Rewrite" else "Cancel Queued") },
+              modifier = Modifier.testTag("cancel_rewrite_beat_$index"),
             )
+          } else {
+            RewriteTone.entries.forEach { tone ->
+              AssistChip(
+                onClick = {
+                  activeToneLabel = tone.label
+                  onRewrite(tone)
+                },
+                leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                label = { Text(tone.label) },
+                modifier = Modifier.testTag("rewrite_beat_${index}_${tone.name.lowercase()}"),
+              )
+            }
           }
+        }
+      } else {
+        // Collapsed: the beat reads as two lines of text; tap to edit or rewrite it.
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "Edit beat ${index + 1}") { expanded = true }
+            .testTag("spark_beat_summary_$index"),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Text(
+            text = beat.headline,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = beat.narration,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }
