@@ -644,6 +644,10 @@ class LiteRtDittoAvatarHarness @Inject constructor(
         inputs = model.createInputBuffers()
         outputs = model.createOutputBuffers()
         if (warmUp) {
+          // Input buffers start as uninitialised native memory. Warming up on that garbage made the
+          // warp graph compute NaN sampling coordinates and abort intermittently with
+          // "Embedding Lookup: index out of bounds", so zero them first.
+          inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
           model.run(inputs, outputs)
         }
         val inputSizes = inputs.map { buf -> runCatching { buf.readFloat().size }.getOrElse { 0 } }
