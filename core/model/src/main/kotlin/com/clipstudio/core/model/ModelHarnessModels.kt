@@ -120,7 +120,7 @@ enum class DittoSubgraphSlot(
   MOTION_EXTRACTOR("motion_extractor.tflite", ModelLifecycleStage.ENROLLMENT, AvatarAccelerator.GPU),
   HUBERT_STREAMING("hubert_streaming.tflite", ModelLifecycleStage.RUNTIME, AvatarAccelerator.CPU),
   LMDM_STEP("lmdm_step.tflite", ModelLifecycleStage.RUNTIME, AvatarAccelerator.GPU),
-  WARP_NETWORK("warp_network_2d_sliced.tflite", ModelLifecycleStage.RUNTIME, AvatarAccelerator.GPU),
+  WARP_NETWORK("warp_network_2d_sliced.tflite", ModelLifecycleStage.RUNTIME, AvatarAccelerator.CPU),
   DECODER_STITCH("decoder_stitch.tflite", ModelLifecycleStage.RUNTIME, AvatarAccelerator.GPU),
 }
 

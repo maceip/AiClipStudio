@@ -103,7 +103,7 @@ class SparkScriptParserAndHarnessTest {
     assertEquals(2, slots.count { it.stage == ModelLifecycleStage.ENROLLMENT })
     assertEquals(4, slots.count { it.stage == ModelLifecycleStage.RUNTIME })
     assertEquals(AvatarAccelerator.CPU, DittoSubgraphSlot.HUBERT_STREAMING.defaultAccelerator)
-    assertEquals(AvatarAccelerator.GPU, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator)
+    assertEquals(AvatarAccelerator.CPU, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator)
   }
 
   @Test

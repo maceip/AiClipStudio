@@ -225,7 +225,10 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           // HuBERT MUST run on CPU (XNNPACK) to avoid GPU contention with LMDM/Warp/Decoder
           runtimeHubert = compileSubgraph(hubertFile, AvatarAccelerator.CPU, warmUp = true)
           runtimeLmdm = compileSubgraph(lmdmFile, gpuOrCpu, warmUp = true)
-          runtimeWarp = compileSubgraph(warpFile, gpuOrCpu, warmUp = true)
+          // Warp runs on CPU (XNNPACK): on Pixel 11 Pro XL / Tensor G6 the LiteRT OpenCL delegate accepts
+          // all 959 warp nodes and then SIGSEGVs natively during delegate init, which cannot be caught
+          // by the GPU -> CPU cascade. Uses the slot default so it follows DittoSubgraphSlot.
+          runtimeWarp = compileSubgraph(warpFile, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator, warmUp = true)
           runtimeDecoder = compileSubgraph(decoderFile, gpuOrCpu, warmUp = true)
 
           _state.update {
