@@ -43,6 +43,7 @@ class ClipRepository @Inject constructor(
   private val clipDao: ClipProjectDao,
   private val brollDao: BrollAssetDao,
 ) {
+  private val BEAT_TAIL_MS = 350L
   private val seedMutex = Mutex()
   private var seeded = false
   private val LEGACY_SAMPLE_CLIP_IDS = listOf("clip-metro-solar", "clip-ondevice-ai", "clip-night-markets")
@@ -105,16 +106,37 @@ class ClipRepository @Inject constructor(
 
   suspend fun attachBeatVoiceover(clipId: String, beatId: String, filePath: String?) {
     clipDao.updateBeatVoiceover(beatId, filePath)
+    // A spoken beat lasts as long as its recording (plus a short breath), so speech is never cut off.
+    filePath?.let { wavDurationMs(java.io.File(it)) }?.let { audioMs ->
+      clipDao.updateBeatDuration(beatId, audioMs + BEAT_TAIL_MS)
+    }
     val existing = clipDao.getClipById(clipId) ?: return
-    val resolvedClipVoice = filePath ?: existing.beats.firstNotNullOfOrNull { it.voiceoverPath }
+    val voiced = existing.beats.count { !it.voiceoverPath.isNullOrBlank() }
+    val allVoiced = existing.beats.isNotEmpty() && voiced == existing.beats.size
     clipDao.upsertClip(
       existing.clip.copy(
-        voiceoverPath = resolvedClipVoice ?: existing.clip.voiceoverPath,
-        status = if (resolvedClipVoice != null) ClipStatus.VOICED.name else existing.clip.status,
+        voiceoverPath = existing.beats.sortedBy { it.orderIndex }.firstNotNullOfOrNull { it.voiceoverPath },
+        status = when {
+          allVoiced && existing.clip.status == ClipStatus.SCRIPTED.name -> ClipStatus.VOICED.name
+          !allVoiced && existing.clip.status == ClipStatus.VOICED.name -> ClipStatus.SCRIPTED.name
+          else -> existing.clip.status
+        },
+        trimStartMs = 0L,
+        trimEndMs = existing.beats.sumOf { it.durationMs },
         updatedAtEpochMs = System.currentTimeMillis(),
       ),
     )
   }
+
+  /** Length of a PCM WAV from its header (bytes of audio / bytes per second); null if unreadable. */
+  private fun wavDurationMs(file: java.io.File): Long? = runCatching {
+    if (!file.isFile || file.length() <= 44L) return null
+    val header = ByteArray(44)
+    file.inputStream().use { check(it.read(header) == 44) }
+    val bb = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    val byteRate = bb.getInt(28)
+    if (byteRate <= 0) null else (file.length() - 44L) * 1000L / byteRate
+  }.getOrNull()
 
   suspend fun replaceClipBeats(clipId: String, beats: List<StoryBeat>, trimRange: TrimRange) {
     val existing = clipDao.getClipById(clipId) ?: return

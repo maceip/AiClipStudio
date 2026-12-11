@@ -45,6 +45,9 @@ interface ClipProjectDao {
   @Query("UPDATE story_beats SET voiceoverPath = :voiceoverPath WHERE id = :beatId")
   suspend fun updateBeatVoiceover(beatId: String, voiceoverPath: String?)
 
+  @Query("UPDATE story_beats SET durationMs = :durationMs WHERE id = :beatId")
+  suspend fun updateBeatDuration(beatId: String, durationMs: Long)
+
   @Transaction
   suspend fun upsertClipWithBeats(clip: ClipProjectEntity, beats: List<StoryBeatEntity>) {
     upsertClip(clip)

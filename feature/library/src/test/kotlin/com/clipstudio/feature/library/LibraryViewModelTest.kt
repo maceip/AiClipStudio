@@ -162,6 +162,7 @@ private class FakeLibraryClipDao : ClipProjectDao {
   override suspend fun deleteClip(clipId: String) {
     data.value = data.value - clipId
   }
+  override suspend fun updateBeatDuration(beatId: String, durationMs: Long) = Unit
   override suspend fun updateBeatVoiceover(beatId: String, voiceoverPath: String?) = Unit
 }
 

@@ -564,6 +564,7 @@ private class InMemoryClipProjectDao : ClipProjectDao {
     clips.value = clips.value - clipId
   }
 
+  override suspend fun updateBeatDuration(beatId: String, durationMs: Long) = Unit
   override suspend fun updateBeatVoiceover(beatId: String, voiceoverPath: String?) {
     clips.value = clips.value.mapValues { (_, entry) ->
       entry.copy(
