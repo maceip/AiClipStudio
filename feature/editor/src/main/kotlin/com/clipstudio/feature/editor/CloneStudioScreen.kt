@@ -566,6 +566,16 @@ class CloneStudioViewModel @Inject constructor(
         runCatching { PortraitCropper.decodeAndCropPortrait256(appContext, uri) }
       }
       outcome.onSuccess { cropped ->
+        if (!cropped.faceDetected) {
+          // A photo with no face is never saved as the creator's avatar.
+          _uiState.update {
+            it.copy(
+              avatarStatusMessage = null,
+              avatarError = "We couldn't find a face in that photo. Try one where you face the camera.",
+            )
+          }
+          return@onSuccess
+        }
         _uiState.update {
           it.copy(
             portraitCropBitmap = cropped.bitmap256,
