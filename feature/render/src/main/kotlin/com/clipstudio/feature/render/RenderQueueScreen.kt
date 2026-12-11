@@ -509,6 +509,7 @@ private fun RenderJobCard(
           text = err,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.error,
+          modifier = Modifier.testTag("render_error_${job.id}"),
         )
       }
 

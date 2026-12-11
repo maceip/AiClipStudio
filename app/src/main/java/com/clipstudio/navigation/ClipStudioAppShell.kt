@@ -288,6 +288,8 @@ fun ClipStudioAppShell() {
     CompositionLocalProvider(LocalSharedTransitionScope provides this) {
       val hazeState = rememberHazeState()
       val tabBarVisibility = remember { TabBarScrollVisibility() }
+      // A newly opened screen always starts with the tab bar showing.
+      LaunchedEffect(backStack.lastOrNull()) { tabBarVisibility.show() }
       Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.nestedScroll(tabBarVisibility)) {
         NavDisplay(
           backStack = backStack,

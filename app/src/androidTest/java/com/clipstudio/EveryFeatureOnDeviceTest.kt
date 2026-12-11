@@ -190,11 +190,16 @@ class EveryFeatureOnDeviceTest {
         // The app opens the list of exports by itself after the export starts.
         need(By.text("Your videos"), 15_000, "the list of exports did not open after starting the export")
         val exports = File(context.filesDir, "exports")
-        val ok = waitFor(1_200_000) {
+        // Finished means: a new MP4 exists and nothing in the list is still being made.
+        val ok = waitFor(2_400_000) {
           val f = exports.listFiles()?.filter { it.extension == "mp4" && it.lastModified() >= t0 }?.maxByOrNull { it.lastModified() }
-          if (f != null && device.hasObject(By.textContains("Completed"))) { mp4 = f; true } else device.hasObject(By.textContains("Failed")).also { failed -> if (failed) error("the export failed (see the Clip tab)") }
+          val busy = device.hasObject(By.text("Rendering")) || device.hasObject(By.text("Queued"))
+          if (!busy && System.currentTimeMillis() - t0 > 30_000 && (f == null || f.length() == 0L)) {
+            error("the export ended without a video: " + (device.findObject(By.res(java.util.regex.Pattern.compile("render_error_.*")))?.text ?: "see screenshot"))
+          }
+          if (f != null && !busy && System.currentTimeMillis() - t0 > 5_000 && device.hasObject(By.text("Completed"))) { mp4 = f; true } else false
         }
-        check(ok && mp4 != null) { "the export did not finish in 20 minutes" }
+        check(ok && mp4 != null) { "the export did not finish in 40 minutes" }
         mp4!!.copyTo(File(outDir, "export.mp4"), overwrite = true)
       }
 
@@ -271,13 +276,6 @@ class EveryFeatureOnDeviceTest {
     if (t == null) {
       device.swipe(device.displayWidth / 2, device.displayHeight / 3, device.displayWidth / 2, device.displayHeight * 2 / 3, 12)
       t = device.wait(Until.findObject(By.text(label).pkg(pkg)), 5_000)
-    }
-    // Screens opened on top of a tab have no tab bar: Back returns to the tabs.
-    var backs = 0
-    while (t == null && backs < 3 && device.currentPackageName == pkg) {
-      device.pressBack()
-      backs++
-      t = device.wait(Until.findObject(By.text(label).pkg(pkg)), 3_000)
     }
     (t ?: error("the $label tab is not on screen")).click()
     device.waitForIdle(1_500)

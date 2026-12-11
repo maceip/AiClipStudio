@@ -56,7 +56,8 @@ class TabBarScrollVisibility : NestedScrollConnection {
   override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
     // consumed.y < 0: the content moved up (finger dragging up, reading further down the page).
     if (consumed.y < -SCROLL_SLOP_PX) hiddenFraction = 1f
-    if (consumed.y > SCROLL_SLOP_PX) hiddenFraction = 0f
+    // Pulling down brings the bar back even when the list is already at its top.
+    if (consumed.y > SCROLL_SLOP_PX || available.y > SCROLL_SLOP_PX) hiddenFraction = 0f
     return Offset.Zero
   }
 
