@@ -51,7 +51,7 @@ data class VoiceRecorderState(
   val currentAmplitude: Float = 0f,
   val peakHoldAmplitude: Float = 0f,
   val currentDb: Float = -60f,
-  val waveformHistory: List<Float> = List(48) { 0.08f },
+  val waveformHistory: List<Float> = List(48) { 0f },
   val lastRecordedPath: String? = null,
   val lastRecordedTake: RecordedTake? = null,
   val playingPath: String? = null,
@@ -115,7 +115,7 @@ class VoiceRecorderEngine @Inject constructor(
         currentAmplitude = 0f,
         peakHoldAmplitude = 0f,
         currentDb = -60f,
-        waveformHistory = List(48) { 0.08f },
+        waveformHistory = List(48) { 0f },
         error = null,
       )
     }
@@ -135,7 +135,7 @@ class VoiceRecorderEngine @Inject constructor(
             // Drain mic buffer while paused so hardware stays warm without recording audio
             recorder.read(shortBuffer, 0, shortBuffer.size)
             lastTickMs = now
-            peakHold = (peakHold * 0.92f).coerceAtLeast(0.05f)
+            peakHold = peakHold * 0.92f
             _state.update { current ->
               current.copy(
                 currentAmplitude = 0.04f,
@@ -164,7 +164,7 @@ class VoiceRecorderEngine @Inject constructor(
             pcmBytes.write(byteBuf.array())
             val rms = sqrt(sumSq / read).toFloat().coerceIn(0.0001f, 1f)
             val db = (20f * log10(rms)).coerceIn(-60f, 0f)
-            val boosted = (rms * 3.4f).coerceIn(0.06f, 1f)
+            val boosted = meterLevelFromDb(db)
             peakHold = maxOf(boosted, peakHold * 0.96f)
 
             _state.update { current ->
@@ -405,3 +405,10 @@ class OnDeviceTtsEngine @Inject constructor(
       }
     }
 }
+
+/**
+ * Meter position (0..1) for a level in dBFS. Speech at arm's length sits around -45..-20 dBFS, which
+ * a linear amplitude scale squashes into the bottom of the meter, so the meter is laid out in
+ * decibels: -55 dBFS is empty, -10 dBFS is full.
+ */
+internal fun meterLevelFromDb(db: Float): Float = ((db + 55f) / 45f).coerceIn(0f, 1f)
