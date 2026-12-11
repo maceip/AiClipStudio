@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
@@ -368,7 +369,9 @@ class LiteRtLlmEngine @Inject constructor(
     }
   }
 
-  override fun streamSparkBeats(idea: String): Flow<LlmTokenEvent> {
+  override fun streamSparkBeats(idea: String): Flow<LlmTokenEvent> = withModelLoaded { sparkBeatsFlow(idea) }
+
+  private fun sparkBeatsFlow(idea: String): Flow<LlmTokenEvent> {
     if (_state.value.isReady && engine != null) {
       val systemPrompt =
         "You are a broadcast news producer. Write exactly 4 lines, one per beat, in this order: " +
@@ -395,6 +398,27 @@ class LiteRtLlmEngine @Inject constructor(
   }
 
   override fun streamBeatRewrite(
+    beat: StoryBeat,
+    tone: RewriteTone,
+    clipTitle: String,
+  ): Flow<LlmTokenEvent> = withModelLoaded { beatRewriteFlow(beat, tone, clipTitle) }
+
+  /**
+   * The text model is unloaded whenever voice or avatar work needs the memory, and is not loaded
+   * yet right after the app starts. Load the installed model first instead of reporting it missing.
+   */
+  private fun withModelLoaded(block: () -> Flow<LlmTokenEvent>): Flow<LlmTokenEvent> = flow {
+    if (!(_state.value.isReady && engine != null)) {
+      val loaded = autoLoadInstalledModel(LlmBackend.GPU)
+      if (loaded.isFailure) {
+        emit(LlmTokenEvent.Failed(loaded.exceptionOrNull()?.message ?: "The writing model could not be loaded."))
+        return@flow
+      }
+    }
+    emitAll(block())
+  }
+
+  private fun beatRewriteFlow(
     beat: StoryBeat,
     tone: RewriteTone,
     clipTitle: String,

@@ -329,11 +329,9 @@ fun SparkScreenContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
               ) {
-                StatusPill(text = "Streaming tokens", accentColor = StudioInfo)
-                Text(
-                  text = "${String.format(Locale.US, "%.1f", uiState.engineState.tokensPerSecond)} tok/s",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                StatusPill(
+                  text = if (uiState.engineState.isLoading) "Loading the writing model…" else "Writing your beats…",
+                  accentColor = StudioInfo,
                 )
               }
               ExpressiveWavyProgressBar(progress = null)
