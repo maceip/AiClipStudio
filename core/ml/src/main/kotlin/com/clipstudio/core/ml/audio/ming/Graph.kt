@@ -71,7 +71,7 @@ class Accelerators private constructor(
    * graphs and the decoder graph from two threads; on Tensor G6 two concurrent OpenCL calls on the
    * shared environment deadlocked both threads inside TensorBuffer.writeFloat (0% CPU, forever).
    */
-  val gpuLock = Any()
+  val gpuLock: Any = com.clipstudio.core.ml.harness.LiteRtGpuGate
 
   override fun close() {
     if (ownsEnv) {

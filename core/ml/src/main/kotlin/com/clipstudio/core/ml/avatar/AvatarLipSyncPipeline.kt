@@ -141,6 +141,8 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
         val inputs = model.createInputBuffers()
         val outputs = model.createOutputBuffers()
         // Warm-up inference to compile delegate kernels off the main thread
+        // Zero the inputs first: fresh buffers are uninitialised native memory.
+        inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
         model.run(inputs, outputs)
         compiledModel = model
         inputBuffers = inputs

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.clipstudio.core.ml.audio.PcmAudioResampler
+import com.clipstudio.core.ml.harness.LiteRtGpuGate
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.MemoryManagedEngine
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
@@ -155,12 +156,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
 
           val appSession = checkNotNull(enrollmentAppearance)
           appSession.inputs.first().writeFloat(rgbTensor)
-          appSession.model.run(appSession.inputs, appSession.outputs)
+          appSession.run()
           val fRef = appSession.outputs.first().readFloat()
 
           val motSession = checkNotNull(enrollmentMotion)
           motSession.inputs.first().writeFloat(rgbTensor)
-          motSession.model.run(motSession.inputs, motSession.outputs)
+          motSession.run()
           val mRef = motSession.outputs.first().readFloat()
           val kpSource = motSession.outputs.getOrNull(1)?.readFloat()
           val kpCanonical = motSession.outputs.getOrNull(2)?.readFloat()
@@ -289,7 +290,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
 
         // 1. Audio -> HuBERT streaming [1, 6400] (CPU XNNPACK)
         hubert.inputs.first().writeFloat(pcm16kWindow6400)
-        hubert.model.run(hubert.inputs, hubert.outputs)
+        hubert.run()
         val audioFeat = hubert.outputs.first().readFloat()
 
         // 2. Motion Diffusion (LMDM) -> driving keypoints [1, 1, 21, 3] (GPU)
@@ -302,12 +303,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
 
         // 3. 2D-Sliced 4D Warp Network -> warped [1, 256, 64, 64] (GPU)
         writeWarpInputs(warp, fRef, kpDriving, kpSource)
-        warp.model.run(warp.inputs, warp.outputs)
+        warp.run()
         val warpedFeatures = warp.outputs.first().readFloat()
 
         // 4. Decoder + Stitch -> [1, 3, 256, 256] frame (GPU)
         decoder.inputs.first().writeFloat(fitToSize(warpedFeatures, decoder.inputSizes.firstOrNull() ?: warpedFeatures.size))
-        decoder.model.run(decoder.inputs, decoder.outputs)
+        decoder.run()
         val rgbOut = decoder.outputs.first().readFloat()
 
         val bitmap = floatChwToBitmap(rgbOut, PORTRAIT_SIZE, PORTRAIT_SIZE)
@@ -385,7 +386,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
       for ((tCur, tNext) in stepPairs) {
         lmdm.inputs[xIdx].writeFloat(x)
         lmdm.inputs[timeIdx].writeFloat(floatArrayOf(tCur.toFloat()))
-        lmdm.model.run(lmdm.inputs, lmdm.outputs)
+        lmdm.run()
 
         val out0 = lmdm.outputs[0].readFloat()
         val out1 = lmdm.outputs.getOrNull(1)?.readFloat() ?: out0
@@ -418,7 +419,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     if (lmdm.inputs.size > 1 && mRef.isNotEmpty()) {
       lmdm.inputs[1].writeFloat(fitToSize(mRef, lmdm.inputSizes.getOrElse(1) { mRef.size }))
     }
-    lmdm.model.run(lmdm.inputs, lmdm.outputs)
+    lmdm.run()
     return lmdm.outputs.first().readFloat()
   }
 
@@ -648,7 +649,8 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           // warp graph compute NaN sampling coordinates and abort intermittently with
           // "Embedding Lookup: index out of bounds", so zero them first.
           inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
-          model.run(inputs, outputs)
+          if (candidate == AvatarAccelerator.CPU) model.run(inputs, outputs)
+          else synchronized(LiteRtGpuGate) { model.run(inputs, outputs) }
         }
         val inputSizes = inputs.map { buf -> runCatching { buf.readFloat().size }.getOrElse { 0 } }
         val outputSizes = outputs.map { buf -> runCatching { buf.readFloat().size }.getOrElse { 0 } }
@@ -772,6 +774,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     val outputSizes: List<Int>,
     val resolvedAccelerator: AvatarAccelerator,
   ) : AutoCloseable {
+    /** Runs the graph; GPU sessions go through the process-wide [LiteRtGpuGate]. */
+    fun run() {
+      if (resolvedAccelerator == AvatarAccelerator.CPU) model.run(inputs, outputs)
+      else synchronized(LiteRtGpuGate) { model.run(inputs, outputs) }
+    }
+
     override fun close() {
       inputs.forEach { runCatching { it.close() } }
       outputs.forEach { runCatching { it.close() } }

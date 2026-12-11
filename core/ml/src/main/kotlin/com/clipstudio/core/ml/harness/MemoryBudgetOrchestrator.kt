@@ -72,18 +72,15 @@ class MemoryBudgetOrchestrator @Inject constructor() {
     nextPhase
   }
 
+  /**
+   * Returns to IDLE if [expectedPhase] is still current. Deliberately lock-free: engines call this
+   * while holding their own mutex, and enterPhase() holds this orchestrator's mutex while waiting
+   * for engine mutexes in the release callbacks, so taking the mutex here is a lock-order inversion
+   * (and, from inside a release callback, a self-deadlock).
+   */
+  @Suppress("RedundantSuspendModifier")
   suspend fun finishPhase(expectedPhase: ActivePipelinePhase) {
-    if (coroutineContext[TransitionMarker.Key] != null) {
-      // Called from a release callback during enterPhase(): the lock is already held by this
-      // transition, which sets the next phase itself when the callbacks return.
-      if (_phase.value == expectedPhase) _phase.value = ActivePipelinePhase.IDLE
-      return
-    }
-    mutex.withLock {
-      if (_phase.value == expectedPhase) {
-        _phase.value = ActivePipelinePhase.IDLE
-      }
-    }
+    _phase.compareAndSet(expectedPhase, ActivePipelinePhase.IDLE)
   }
 
   private object TransitionMarker : AbstractCoroutineContextElement(Key) {
