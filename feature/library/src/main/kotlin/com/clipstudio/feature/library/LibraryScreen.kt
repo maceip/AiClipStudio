@@ -522,7 +522,7 @@ private fun ClipGridCard(
               overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text = "${clip.beats.size} beats · ${clip.attachedOverlayIds.size} overlays",
+              text = "${clip.beats.size} beats",
               style = MaterialTheme.typography.labelSmall,
               color = Color.White.copy(alpha = 0.78f),
               maxLines = 1,

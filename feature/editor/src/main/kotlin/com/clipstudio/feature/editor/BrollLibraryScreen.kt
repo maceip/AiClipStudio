@@ -245,7 +245,7 @@ fun BrollLibraryScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text("B-Roll & Overlays", style = MaterialTheme.typography.titleLarge)
             Text(
-              text = "CameraX live capture, Photo Picker, and broadcast overlays",
+              text = "Record or pick a video for this clip",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -366,11 +366,16 @@ fun BrollLibraryScreen(
         }
       }
 
-      item {
-        Text("Broadcast Overlays & Media Assets", style = MaterialTheme.typography.titleMedium)
+      // Only the creator's own media is listed: the old overlay catalogue had switches that
+      // changed nothing in the exported video.
+      val ownMedia = uiState.assets.filter { it.mediaUri != null }
+      if (ownMedia.isNotEmpty()) {
+        item {
+          Text("Your media", style = MaterialTheme.typography.titleMedium)
+        }
       }
 
-      items(uiState.assets, key = { it.id }) { asset ->
+      items(ownMedia, key = { it.id }) { asset ->
         val attached = uiState.clip?.attachedOverlayIds?.contains(asset.id) == true ||
           (asset.mediaUri != null && uiState.clip?.sourceVideoUri == asset.mediaUri)
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
@@ -398,7 +403,7 @@ fun BrollLibraryScreen(
             Column(modifier = Modifier.weight(1f)) {
               Text(text = asset.title, style = MaterialTheme.typography.titleSmall)
               Text(
-                text = "${asset.kind.label} · ${formatTimecode(asset.durationMs)} · ${asset.subtitle}",
+                text = "${asset.kind.label} · ${asset.subtitle}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
