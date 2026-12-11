@@ -1,0 +1,104 @@
+{
+ "blob": "ditto_consts_f32le.bin",
+ "total_floats": 6612,
+ "arrays": {
+  "emo_seq": {
+   "offset_floats": 0,
+   "shape": [
+    600,
+    8
+   ]
+  },
+  "ch_cond_frame": {
+   "offset_floats": 4800,
+   "shape": [
+    265
+   ]
+  },
+  "ch_sc": {
+   "offset_floats": 5065,
+   "shape": [
+    63
+   ]
+  },
+  "ch_eye_open": {
+   "offset_floats": 5128,
+   "shape": [
+    2
+   ]
+  },
+  "ch_eye_ball": {
+   "offset_floats": 5130,
+   "shape": [
+    6
+   ]
+  },
+  "ch_scale": {
+   "offset_floats": 5136,
+   "shape": [
+    1
+   ]
+  },
+  "v_min": {
+   "offset_floats": 5137,
+   "shape": [
+    265
+   ]
+  },
+  "v_max": {
+   "offset_floats": 5402,
+   "shape": [
+    265
+   ]
+  },
+  "delta_eye_arr": {
+   "offset_floats": 5667,
+   "shape": [
+    15,
+    63
+   ]
+  }
+ },
+ "default_kwargs_scalars": {
+  "max_size": 1920,
+  "template_n_frames": -1,
+  "crop_scale": 2.3,
+  "crop_vx_ratio": 0,
+  "crop_vy_ratio": -0.125,
+  "crop_flag_do_rot": true,
+  "smo_k_s": 13,
+  "eye_f0_mode": false,
+  "overlap_v2": 10,
+  "fix_kp_cond": 1,
+  "fix_kp_cond_dim": [
+   0,
+   202
+  ],
+  "sampling_timesteps": 50,
+  "online_mode": false,
+  "smo_k_d": 3,
+  "N_d": -1,
+  "use_d_keys": null,
+  "relative_d": true,
+  "drive_eye": null,
+  "delta_eye_open_n": 0,
+  "fade_type": "d0",
+  "fade_out_keys": [
+   "exp"
+  ],
+  "flag_stitching": true,
+  "overall_ctrl_info": "<class 'dict'>"
+ },
+ "audio2motion_cfg": {
+  "use_emo": true,
+  "use_sc": true,
+  "use_eye_open": true,
+  "use_eye_ball": true,
+  "seq_frames": 80,
+  "model_path": "models/lmdm_v0.4_hubert.pth",
+  "device": "cuda",
+  "motion_feat_dim": 265,
+  "audio_feat_dim": 1103,
+  "w2f_type": "hubert"
+ }
+}

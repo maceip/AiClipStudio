@@ -256,12 +256,12 @@ class EditorViewModel @Inject constructor(
     val secondDuration = (target.durationMs - firstDuration).coerceAtLeast(MIN_SPLIT_PART_MS)
 
     val firstHalf = target.copy(
-      headline = "${target.headline} (Pt 1)",
+      headline = target.headline,
       durationMs = firstDuration,
     )
     val secondHalf = target.copy(
       id = "beat_split_${UUID.randomUUID().toString().take(6)}",
-      headline = "${target.headline} (Pt 2)",
+      headline = target.headline,
       durationMs = secondDuration,
       voiceoverPath = null,
     )

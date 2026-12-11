@@ -510,13 +510,7 @@ object StudioFrameCanvasGenerator {
       typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
       textAlign = Paint.Align.RIGHT
     }
-    val modeTag = "${avatarStyle.label.uppercase(Locale.US)} · ON-DEVICE"
-    canvas.drawText(
-      modeTag,
-      width - marginX,
-      pillRect.centerY() - (studioLabelPaint.fontMetrics.ascent + studioLabelPaint.fontMetrics.descent) / 2f,
-      studioLabelPaint,
-    )
+    // No mode tag: the video carries only the story's own words.
 
     // Project Title
     val titleSize = (minOf(width, height) * 0.052f).coerceIn(38f, 64f)
@@ -525,7 +519,7 @@ object StudioFrameCanvasGenerator {
       textSize = titleSize
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
-    val resolvedTitle = title.ifBlank { "AI Clip Studio Story" }
+    val resolvedTitle = title
     val titleLayout = StaticLayout.Builder
       .obtain(resolvedTitle, 0, resolvedTitle.length, titlePaint, contentWidth.toInt().coerceAtLeast(100))
       .setAlignment(Layout.Alignment.ALIGN_NORMAL)

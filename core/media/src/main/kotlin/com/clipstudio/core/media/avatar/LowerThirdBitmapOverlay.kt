@@ -217,9 +217,9 @@ class LowerThirdBitmapOverlay(
 
     // Beat role tag beside desk pill
     val roleLabel = if (window != null) {
-      "BEAT ${window.beatIndex + 1}/${windows.size} · ${window.beat.role.displayTitle.uppercase(Locale.US)}"
+      "${window.beatIndex + 1}/${windows.size}"
     } else {
-      "ON AIR · LIVE BRIEF"
+      ""
     }
     val rolePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = LIGHT_CHARTREUSE_ARGB
@@ -235,7 +235,7 @@ class LowerThirdBitmapOverlay(
 
     // Headline row
     val headlineText = window?.beat?.headline?.takeIf { it.isNotBlank() }
-      ?: clipTitle.ifBlank { "AI Clip Studio Broadcast" }
+      ?: clipTitle
     val headlineSize = (h * 0.225f).coerceIn(26f, 48f)
     val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = 0xFFF5F7F4.toInt()
