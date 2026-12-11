@@ -2,6 +2,7 @@ package com.clipstudio.core.media.transformer
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +22,8 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.clipstudio.core.media.avatar.AvatarFrameSequenceOverlay
+import com.clipstudio.core.media.avatar.AvatarFrameTrack
 import com.clipstudio.core.media.avatar.AvatarMouthBitmapOverlay
 import com.clipstudio.core.media.avatar.AvatarStudioGlEffect
 import com.clipstudio.core.media.avatar.LowerThirdBitmapOverlay
@@ -56,6 +59,8 @@ data class StudioCompositionExportRequest(
   val applyStudioGrade: Boolean = true,
   val avatarPortraitBitmap: Bitmap? = null,
   val avatarMouthBitmapProvider: (() -> Bitmap?)? = null,
+  /** Talking-head frames rendered from the creator's video clone, placed over the portrait card. */
+  val avatarFrameTrack: AvatarFrameTrack? = null,
 )
 
 @Singleton
@@ -172,6 +177,7 @@ class ClipTransformerEngine @Inject constructor(
           frameRate = request.frameRate,
         )
 
+        val portraitRect = RectF()
         val backdropFile = if (plan.videoSegment.usesGeneratedBackdrop) {
           StudioFrameCanvasGenerator.generateBackdropPng(
             outputFile = File(stagingDir, "studio_backdrop.png"),
@@ -182,6 +188,7 @@ class ClipTransformerEngine @Inject constructor(
             height = plan.videoSegment.height,
             avatarPortraitBitmap = request.avatarPortraitBitmap,
             subtitle = request.clip.beats.firstOrNull()?.headline,
+            portraitRectOut = portraitRect,
           )
         } else {
           null
@@ -215,6 +222,7 @@ class ClipTransformerEngine @Inject constructor(
           backdropFile = backdropFile,
           silenceFilesByDuration = silenceFilesByDuration,
           needsExplicitAudioSequence = needsExplicitAudioSequence,
+          portraitRect = portraitRect,
         )
       }
 
@@ -225,6 +233,20 @@ class ClipTransformerEngine @Inject constructor(
 
           val plan = prepared.plan
           val overlays = buildList<TextureOverlay> {
+            val frameTrack = request.avatarFrameTrack
+            if (frameTrack != null && !prepared.portraitRect.isEmpty) {
+              add(
+                AvatarFrameSequenceOverlay(
+                  track = frameTrack,
+                  stillPortrait = checkNotNull(request.avatarPortraitBitmap) {
+                    "A talking-head frame track needs the enrolled portrait for silent stretches"
+                  },
+                  portraitRect = prepared.portraitRect,
+                  frameWidth = plan.videoSegment.width,
+                  frameHeight = plan.videoSegment.height,
+                ),
+              )
+            }
             if (request.avatarMouthBitmapProvider != null) {
               add(AvatarMouthBitmapOverlay(request.avatarMouthBitmapProvider))
             }
@@ -420,5 +442,6 @@ class ClipTransformerEngine @Inject constructor(
     val backdropFile: File?,
     val silenceFilesByDuration: Map<Long, File>,
     val needsExplicitAudioSequence: Boolean,
+    val portraitRect: RectF,
   )
 }

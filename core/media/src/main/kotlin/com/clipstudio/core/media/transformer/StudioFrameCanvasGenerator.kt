@@ -377,6 +377,7 @@ object StudioFrameCanvasGenerator {
     height: Int = ExportResolution.HD_1080_VERTICAL.height,
     avatarPortraitBitmap: Bitmap? = null,
     subtitle: String? = null,
+    portraitRectOut: RectF? = null,
   ): File {
     val safeW = width.coerceAtLeast(320)
     val safeH = height.coerceAtLeast(320)
@@ -394,6 +395,7 @@ object StudioFrameCanvasGenerator {
         avatarStyle = avatarStyle,
         avatarPortraitBitmap = avatarPortraitBitmap,
         subtitle = subtitle,
+        portraitRectOut = portraitRectOut,
       )
       FileOutputStream(outputFile).use { out ->
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -415,6 +417,7 @@ object StudioFrameCanvasGenerator {
     avatarStyle: AvatarStyle,
     avatarPortraitBitmap: Bitmap?,
     subtitle: String?,
+    portraitRectOut: RectF? = null,
   ) {
     val paletteRgb = (avatarStyle.studioPaletteHex and 0x00FFFFFFL).toInt()
     val midColor = 0xFF000000.toInt() or paletteRgb
@@ -563,6 +566,7 @@ object StudioFrameCanvasGenerator {
       val cy = stageRect.centerY()
       val portraitRect = RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
       val cardRadius = side * 0.08f
+      portraitRectOut?.set(portraitRect)
       val shader = BitmapShader(avatarPortraitBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
       val matrix = android.graphics.Matrix().apply {
         val sx = side / avatarPortraitBitmap.width.coerceAtLeast(1)
