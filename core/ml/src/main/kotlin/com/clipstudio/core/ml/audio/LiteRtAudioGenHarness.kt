@@ -73,13 +73,15 @@ class LiteRtAudioGenHarness @Inject constructor(
 
   init {
     memoryOrchestrator.register(this)
-    val existingCreatorSpeaker = File(context.filesDir, "enrollments/voice/creator_default/speaker_xvec.bin")
+    val existingCreatorSpeaker = File(context.filesDir, "enrollments/voice/creator_default/$MING_VOICE_BIN")
     if (existingCreatorSpeaker.isFile && existingCreatorSpeaker.length() > 0L) {
       _state.update { it.copy(enrolledSpeakerPath = existingCreatorSpeaker.absolutePath) }
     }
   }
 
-  override fun hasNeuralSpeakerEncoder(): Boolean = resolveSpeakerEncoderFile() != null
+  /** True when the files that turn a recording into a voice clone are on this phone. */
+  override fun hasNeuralSpeakerEncoder(): Boolean =
+    MingVoiceEncoder.missingFiles(harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS)).isEmpty()
 
   private fun resolveSpeakerEncoderFile(): File? = listOf(
     File(harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), "speaker_encoder.tflite"),

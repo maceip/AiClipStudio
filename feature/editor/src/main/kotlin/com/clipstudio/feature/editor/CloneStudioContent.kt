@@ -210,6 +210,10 @@ private fun VoiceCloneStep(
     MissingModelCard(what = "The speech model", onOpenModelManager = onOpenModelManager)
     return
   }
+  if (uiState.missingVoiceCloneFiles.isNotEmpty() && !uiState.isVoiceCloned) {
+    MissingModelCard(what = "The voice cloning model", onOpenModelManager = onOpenModelManager)
+    return
+  }
 
   when {
     uiState.isEnrollingVoice -> WorkingCard(

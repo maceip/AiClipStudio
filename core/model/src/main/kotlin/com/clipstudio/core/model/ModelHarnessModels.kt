@@ -133,7 +133,9 @@ data class CreatorCloneProfile(
   val avatarEnrolledAtMs: Long = 0L,
 ) {
   val hasVoiceClone: Boolean
-    get() = !voiceRefWavPath.isNullOrBlank() && !voiceSpeakerBinPath.isNullOrBlank()
+    // Only a voice encoded for the speech model (ming_voice.bin) is a clone; older builds saved
+    // other files under this field that no model can use.
+    get() = !voiceRefWavPath.isNullOrBlank() && voiceSpeakerBinPath?.endsWith("/ming_voice.bin") == true
 
   val hasVideoClone: Boolean
     get() = !avatarFRefPath.isNullOrBlank() && !avatarMRefPath.isNullOrBlank()

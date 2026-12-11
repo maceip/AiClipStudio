@@ -156,6 +156,8 @@ data class CloneStudioUiState(
   val isSynthesizingTest: Boolean = false,
   val voiceStatusMessage: String? = null,
   val voiceCloneProgress: Float? = null,
+  /** Cloning model files not on this phone; checked before the user is asked to record. */
+  val missingVoiceCloneFiles: List<String> = emptyList(),
   // Video clone state
   val dittoState: VideoAvatarHarnessState = VideoAvatarHarnessState(),
   val dittoBundleStatus: BundleDiskStatus? = null,
@@ -322,6 +324,7 @@ class CloneStudioViewModel @Inject constructor(
           bundleReadiness = voiceMap,
           dittoBundleStatus = dittoStatus,
           hasNeuralSpeakerEncoder = encoderPresent,
+          missingVoiceCloneFiles = if (encoderPresent) emptyList() else listOf("voice cloning model"),
         )
       }
     }
