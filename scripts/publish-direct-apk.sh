@@ -133,7 +133,7 @@ doc = f"""<!doctype html>
       <h1>AiClipStudio</h1>
       <p class="muted">Zero Drive. Zero Play Store. Zero 3.4 GB AAB uploads. Install straight to your phone.</p>
       <a class="btn" href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/app/AiClipStudio-debug.apk">
-        Download &amp; Install AiClipStudio APK ({APK_MB} MB)
+        Download &amp; Install AiClipStudio APK (${APK_MB} MB)
       </a>
       <div class="meta">
         <div>Commit: <code>${SHORT_SHA}</code> &mdash; {subject}</div>
