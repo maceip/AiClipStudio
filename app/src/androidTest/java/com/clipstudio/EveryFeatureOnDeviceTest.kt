@@ -187,7 +187,8 @@ class EveryFeatureOnDeviceTest {
         need(By.desc("Open Export Sheet"), 15_000, "no export button in the editor").click()
         val t0 = System.currentTimeMillis()
         need(By.res("confirm_enqueue_render_button"), 10_000, "no button to start the export").click()
-        tab("Clip")
+        // The app opens the list of exports by itself after the export starts.
+        need(By.text("Your videos"), 15_000, "the list of exports did not open after starting the export")
         val exports = File(context.filesDir, "exports")
         val ok = waitFor(1_200_000) {
           val f = exports.listFiles()?.filter { it.extension == "mp4" && it.lastModified() >= t0 }?.maxByOrNull { it.lastModified() }
@@ -221,7 +222,6 @@ class EveryFeatureOnDeviceTest {
       }
 
       step("10 the finished video can be shared") {
-        tab("Clip")
         check(device.wait(Until.hasObject(By.textContains("Share")), 5_000) || device.hasObject(By.descContains("Share"))) {
           "there is no Share button on the finished video"
         }
@@ -271,6 +271,13 @@ class EveryFeatureOnDeviceTest {
     if (t == null) {
       device.swipe(device.displayWidth / 2, device.displayHeight / 3, device.displayWidth / 2, device.displayHeight * 2 / 3, 12)
       t = device.wait(Until.findObject(By.text(label).pkg(pkg)), 5_000)
+    }
+    // Screens opened on top of a tab have no tab bar: Back returns to the tabs.
+    var backs = 0
+    while (t == null && backs < 3 && device.currentPackageName == pkg) {
+      device.pressBack()
+      backs++
+      t = device.wait(Until.findObject(By.text(label).pkg(pkg)), 3_000)
     }
     (t ?: error("the $label tab is not on screen")).click()
     device.waitForIdle(1_500)

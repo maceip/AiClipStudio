@@ -209,16 +209,16 @@ fun RenderQueueScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Render Queue", style = MaterialTheme.typography.headlineMedium)
+            Text("Your videos", style = MaterialTheme.typography.headlineMedium)
             Text(
-              text = "Media3 Transformer · WorkManager mediaProcessing foreground service",
+              text = "Exports made on this phone",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
           if (uiState.latestClip != null) {
             ExpressivePrimaryButton(
-              text = "Render Latest",
+              text = "Export latest",
               icon = Icons.Outlined.MovieCreation,
               onClick = {
                 if (notificationsGranted) {
@@ -236,7 +236,6 @@ fun RenderQueueScreen(
 
       uiState.latestClip?.let { latest ->
         item {
-          val hasVideo = !latest.sourceVideoUri.isNullOrBlank()
           val beatTotal = latest.beats.size.coerceAtLeast(1)
           val voiced = latest.voicedBeatCount
           val hasAvatar = latest.id in uiState.avatarEnrolledClipIds
@@ -258,28 +257,15 @@ fun RenderQueueScreen(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Text(
-                  text = "Ready to Export: ${latest.title}",
+                  text = "Ready to export: ${latest.title}",
                   style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.weight(1f),
-                )
-                StatusPill(
-                  text = if (hasVideo) "Video MP4" else "Studio Canvas MP4",
-                  accentColor = if (hasVideo) StudioSuccess else StudioInfo,
                 )
               }
               Text(
                 text = buildString {
-                  append("Audio: ")
-                  if (voiced > 0) {
-                    append("$voiced/$beatTotal beat WAVs + silence sync")
-                  } else if (!latest.voiceoverPath.isNullOrBlank()) {
-                    append("Clip WAV + silence sync")
-                  } else {
-                    append("$beatTotal silence-synced AAC tracks")
-                  }
-                  append(" · ")
-                  append(if (uiState.burnInLowerThird) "Lower-Third On" else "Lower-Third Off")
-                  if (hasAvatar) append(" · Ditto Avatar Enrolled")
+                  append("$voiced of $beatTotal beats spoken")
+                  if (hasAvatar) append(" · your face is set up")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -310,9 +296,9 @@ fun RenderQueueScreen(
                 tint = MaterialTheme.colorScheme.primary,
               )
               Column(modifier = Modifier.weight(1f)) {
-                Text("Enable render notifications", style = MaterialTheme.typography.titleSmall)
+                Text("Show export progress in notifications", style = MaterialTheme.typography.titleSmall)
                 Text(
-                  text = "Shows live Media3 export progress and a Cancel Render action while exporting in the foreground.",
+                  text = "Shows export progress and a Cancel button while a video is being made.",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -346,9 +332,9 @@ fun RenderQueueScreen(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(36.dp),
               )
-              Text("No exports queued yet", style = MaterialTheme.typography.titleMedium)
+              Text("No videos yet", style = MaterialTheme.typography.titleMedium)
               Text(
-                text = "Tap Export inside the Timeline Editor or render your latest clip right here.",
+                text = "Export a clip and it will show up here.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -428,17 +414,8 @@ private fun RenderJobCard(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             clip?.let { project ->
-              val videoKind = if (!project.sourceVideoUri.isNullOrBlank()) "Source Video" else "Studio Canvas"
-              val beatCount = project.beats.size.coerceAtLeast(1)
-              val voiced = project.voicedBeatCount
-              val audioKind = when {
-                voiced > 0 -> "$voiced/$beatCount beat WAVs"
-                !project.voiceoverPath.isNullOrBlank() -> "Clip WAV"
-                else -> "$beatCount silence-synced"
-              }
-              val avatarLabel = if (hasAvatarEnrollment) "Ditto Enrolled" else project.avatarStyle.label
               Text(
-                text = "$videoKind · $audioKind · $avatarLabel",
+                text = "${project.voicedBeatCount} of ${project.beats.size} beats spoken",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -556,7 +533,7 @@ private fun RenderJobCard(
         IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
           Icon(
             Icons.Outlined.DeleteOutline,
-            contentDescription = "Remove render job",
+            contentDescription = "Remove from this list",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
