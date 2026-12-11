@@ -69,6 +69,11 @@ class TalkingHeadFrameTrackRenderer @Inject constructor(
           val within = if (total > 0) done.toLong() * PROGRESS_UNITS / total else 0L
           onProgress(index * PROGRESS_UNITS + within.toInt(), stretches.size * PROGRESS_UNITS)
         }.getOrThrow()
+        android.util.Log.i(
+          "TalkingHeadExport",
+          "beat ${stretch.beatIndex + 1}: ${head.frameFiles.size} frames, ${head.audioSeconds} s speech, ${head.totalMillis} ms, " +
+            "source=${head.sourceOrigin} ${head.sourceNote.orEmpty()} calls=${head.graphCalls} meanMs=${head.graphMeanMillis} on=${head.graphAccelerators}",
+        )
         check(fps == 0 || fps == head.fps) { "Talking-head frame rate changed between beats." }
         fps = head.fps
         // Keep only the frames for the part of the speech that is in the video.
