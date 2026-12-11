@@ -82,7 +82,6 @@ private class AvatarStudioGlShaderProgram(
     try {
       glProgram.use()
       glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0)
-      glProgram.setFloatUniform("uTimeSec", (presentationTimeUs / 1_000_000.0).toFloat())
       glProgram.bindAttributesAndUniforms()
       GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4)
       GlUtil.checkGlError()
@@ -114,7 +113,6 @@ private class AvatarStudioGlShaderProgram(
       precision mediump float;
       uniform sampler2D uTexSampler;
       uniform float uVignetteStrength;
-      uniform float uTimeSec;
       varying vec2 vTexSamplingCoord;
       void main() {
         vec4 color = texture2D(uTexSampler, vTexSamplingCoord);
