@@ -287,7 +287,11 @@ class EveryFeatureOnDeviceTest {
     val end = System.currentTimeMillis() + timeoutMs
     var swipes = 0
     while (System.currentTimeMillis() < end) {
-      device.findObject(sel)?.let { return it }
+      if (device.findObject(sel) != null) {
+        // Let any scroll settle, then take a fresh handle so a tap lands where the control now is.
+        Thread.sleep(700)
+        device.findObject(sel)?.let { return it }
+      }
       Thread.sleep(1_000)
       if (device.findObject(sel) == null && swipes++ % 3 == 2) {
         val up = (swipes / 18) % 2 == 1
