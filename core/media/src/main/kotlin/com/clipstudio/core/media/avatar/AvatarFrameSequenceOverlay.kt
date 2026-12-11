@@ -40,6 +40,32 @@ data class AvatarFrameTrack(
   }
 }
 
+/** One spoken stretch of the finished video: where it starts (output time) and the speech in it. */
+data class VoicedStretch(
+  val beatIndex: Int,
+  val startMs: Long,
+  val wavFile: File,
+  val wavStartMs: Long,
+  val wavEndMs: Long,
+)
+
+/**
+ * Makes the talking-head frames for an export. Implemented where the avatar model lives; the
+ * export only knows this contract.
+ */
+interface AvatarFrameTrackRenderer {
+  /**
+   * @return the frames for every stretch, or null when the creator has no avatar (nothing to
+   * animate). Throws with a plain message when an avatar exists but its frames cannot be made.
+   */
+  suspend fun render(
+    clipId: String,
+    stretches: List<VoicedStretch>,
+    outDir: File,
+    onProgress: (framesDone: Int, framesTotal: Int) -> Unit,
+  ): AvatarFrameTrack?
+}
+
 /**
  * Draws the creator's talking-head frames over the portrait card of the studio backdrop, frame by
  * frame in step with the export timeline.
@@ -69,20 +95,36 @@ class AvatarFrameSequenceOverlay(
 
   private var shownFile: File? = null
   private var shown: Bitmap? = null
+  private var retired: Bitmap? = null
   private var still: Bitmap? = null
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
     val file = track.frameFileAt(presentationTimeUs / 1000L)
       ?: return still ?: compose(stillPortrait).also { still = it }
     shown?.let { if (file == shownFile) return it }
-    val decoded = checkNotNull(BitmapFactory.decodeFile(file.absolutePath)) {
-      "Talking-head frame is unreadable: ${file.name}"
+    val decoded = BitmapFactory.decodeFile(file.absolutePath)
+    if (decoded == null) {
+      // One unreadable frame holds the previous frame for 1/25 s instead of failing minutes of work.
+      return checkNotNull(shown) { "Talking-head frame is unreadable: ${file.name}" }
     }
     val composed = compose(decoded)
     decoded.recycle()
+    // The frame shown two steps ago is no longer referenced by the compositor.
+    retired?.recycle()
+    retired = shown
     shownFile = file
     shown = composed
     return composed
+  }
+
+  override fun release() {
+    retired?.recycle()
+    shown?.recycle()
+    still?.recycle()
+    retired = null
+    shown = null
+    still = null
+    super.release()
   }
 
   override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings

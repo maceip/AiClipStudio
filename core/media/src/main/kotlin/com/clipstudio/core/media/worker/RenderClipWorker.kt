@@ -1,5 +1,10 @@
 package com.clipstudio.core.media.worker
 
+import java.util.Optional
+import com.clipstudio.core.media.transformer.StudioAudioSegmentKind
+import com.clipstudio.core.media.transformer.StudioFrameCanvasGenerator
+import com.clipstudio.core.media.avatar.VoicedStretch
+import com.clipstudio.core.media.avatar.AvatarFrameTrackRenderer
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -63,11 +68,12 @@ class RenderClipWorker @AssistedInject constructor(
   private val clipRepository: ClipRepository,
   private val renderQueueRepository: RenderQueueRepository,
   private val transformerEngine: ClipTransformerEngine,
+  private val avatarFrameTrackRenderer: Optional<AvatarFrameTrackRenderer>,
 ) : CoroutineWorker(appContext, params) {
 
   override suspend fun getForegroundInfo(): ForegroundInfo {
     val title = inputData.getString(KEY_CLIP_TITLE) ?: "Clip Studio Export"
-    return createForegroundInfo(title, 0, "Preparing Media3 Transformer")
+    return createForegroundInfo(title, 0, "Getting ready")
   }
 
   override suspend fun doWork(): Result {
@@ -86,14 +92,10 @@ class RenderClipWorker @AssistedInject constructor(
       return Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to "Clip not found"))
     }
 
-    val beatAudioCount = clip.beats.size.coerceAtLeast(1)
-    val voicedBeatCount = clip.voicedBeatCount
-    val voiceHint = if (voicedBeatCount > 0) " ($voicedBeatCount voiced)" else ""
-    val initialStage =
-      "Compositing $beatAudioCount beat audio tracks + lower-third overlays$voiceHint · ${resolution.width}x${resolution.height}"
+    val initialStage = "Getting ready"
 
     promoteToForeground(clip.title, 0, initialStage)
-    emitProgress(jobId, clip.title, 2, initialStage)
+    emitProgress(jobId, clip.title, 0, initialStage)
 
     if (isStopped) {
       renderQueueRepository.updateJobState(jobId, RenderStatus.CANCELLED, 0)
@@ -109,8 +111,39 @@ class RenderClipWorker @AssistedInject constructor(
     val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     var lastDbUpdateJob: Job? = null
 
+    val stagingDir = File(applicationContext.cacheDir, "render_staging/$jobId/avatar")
     return try {
       var lastNotifiedPct = -1
+
+      // Step 1: the creator's face, animated to the speech of every voiced beat.
+      val plan = StudioFrameCanvasGenerator.buildCompositionPlan(clip, resolution, frameRate)
+      val stretches = plan.audioSegments
+        .filter { it.kind == StudioAudioSegmentKind.VOICEOVER_WAV && !it.sourceAudioPath.isNullOrBlank() }
+        .map { VoicedStretch(it.beatIndex, it.startMs, File(it.sourceAudioPath!!), it.clipStartOffsetMs, it.clipEndOffsetMs) }
+      val faceRenderer = avatarFrameTrackRenderer.orElse(null)
+      val animate = faceRenderer != null && stretches.isNotEmpty() &&
+        plan.videoSegment.usesGeneratedBackdrop && portraitBitmap != null
+      val steps = if (animate) 2 else 1
+      val frameTrack = if (animate) {
+        var lastFacePct = -1
+        faceRenderer!!.render(clip.id, stretches, stagingDir) { done, total ->
+          val facePct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
+          if (facePct != lastFacePct && !isStopped) {
+            lastFacePct = facePct
+            val stage = "Step 1 of 2: animating your face ($facePct%)"
+            val overall = facePct / 2
+            setProgressAsync(workDataOf(KEY_JOB_ID to jobId, KEY_CLIP_ID to clipId, KEY_PROGRESS to overall, KEY_STAGE to stage))
+            if (facePct % 5 == 0) runCatching { setForegroundAsync(createForegroundInfo(clip.title, overall, stage)) }
+            lastDbUpdateJob = progressScope.launch {
+              renderQueueRepository.updateJobState(jobId, RenderStatus.RUNNING, overall)
+            }
+          }
+        }
+      } else {
+        null
+      }
+      if (isStopped) throw CancellationException("stopped")
+
       transformerEngine.exportStudioComposition(
         request = StudioCompositionExportRequest(
           clip = clip,
@@ -119,13 +152,18 @@ class RenderClipWorker @AssistedInject constructor(
           outputFile = outputFile,
           burnInLowerThird = burnInLowerThird,
           avatarPortraitBitmap = portraitBitmap,
+          avatarFrameTrack = frameTrack,
         ),
-        onProgress = { pct ->
+        onProgress = { stepPct ->
+          val pct = if (steps == 2) 50 + stepPct / 2 else stepPct
           if (!isStopped && pct != lastNotifiedPct) {
             val shouldNotifyForeground = pct - lastNotifiedPct >= 4 || pct == 100
             lastNotifiedPct = pct
-            val stage =
-              "Compositing $beatAudioCount beat audio tracks + lower-third overlays$voiceHint · ${resolution.width}x${resolution.height} ($pct%)"
+            val stage = if (steps == 2) {
+              "Step 2 of 2: putting the video together ($stepPct%)"
+            } else {
+              "Putting the video together ($stepPct%)"
+            }
             setProgressAsync(
               workDataOf(
                 KEY_JOB_ID to jobId,
@@ -150,10 +188,10 @@ class RenderClipWorker @AssistedInject constructor(
 
       lastDbUpdateJob?.cancelAndJoin()
       if (!outputFile.isFile || outputFile.length() <= 0L) {
-        error("Media3 Transformer produced empty MP4 output at ${outputFile.absolutePath}")
+        error("The video file came out empty. Try exporting again.")
       }
 
-      emitProgress(jobId, clip.title, 100, "Finalizing H.264/AAC MP4 (${resolution.width}x${resolution.height})")
+      emitProgress(jobId, clip.title, 100, "Finishing")
       renderQueueRepository.updateJobState(
         jobId = jobId,
         status = RenderStatus.COMPLETED,
@@ -187,6 +225,7 @@ class RenderClipWorker @AssistedInject constructor(
       Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to (e.message ?: "Export failed")))
     } finally {
       runCatching { portraitBitmap?.recycle() }
+      runCatching { stagingDir.parentFile?.deleteRecursively() }
       progressScope.cancel()
     }
   }
