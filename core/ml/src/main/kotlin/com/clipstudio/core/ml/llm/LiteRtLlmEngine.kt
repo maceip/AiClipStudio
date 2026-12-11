@@ -99,9 +99,11 @@ class LiteRtLlmEngine @Inject constructor(
         return@withLock Result.success(Unit)
       }
       val orderedCandidates = listOf(
-        "Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"),
+        // Gemma first: Qwen3 0.6B is too small to follow the 4-beat format and produced one-word
+        // fields and echoed the format template when it was the default.
         "gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"),
         "gemma-4-E2B-it_Google_Tensor_G6.litertlm" to ("gemma-4-e2b-it-tensor-g6-litertlm" to "Gemma 4 E2B IT (Tensor G6 AOT)"),
+        "Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"),
         "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" to ("qwen3-0.6b-wi4b32-litertlm" to "Qwen3 0.6B (Compact)"),
       )
       var lastFailure: Result<Unit>? = null
@@ -369,9 +371,15 @@ class LiteRtLlmEngine @Inject constructor(
   override fun streamSparkBeats(idea: String): Flow<LlmTokenEvent> {
     if (_state.value.isReady && engine != null) {
       val systemPrompt =
-        "You are a concise broadcast news producer. Return exactly 4 lines formatted as: " +
-          "ROLE|HEADLINE|NARRATION|VISUAL_CUE where ROLE is HOOK, CONTEXT, PROOF, TAKEAWAY. " +
-          "Do not wrap in markdown or think tags."
+        "You are a broadcast news producer. Write exactly 4 lines, one per beat, in this order: " +
+          "HOOK, CONTEXT, PROOF, TAKEAWAY. Each line has four parts separated by the | character: " +
+          "the role name, a headline of 3 to 6 words, one or two complete narration sentences for " +
+          "the voiceover, and a short description of what the video shows. Write real content " +
+          "about the story. Never output the placeholder words HEADLINE, NARRATION or VISUAL_CUE. " +
+          "No markdown, no think tags, no extra lines.\n" +
+          "Example for the story \"A bakery gives away bread on Fridays\":\n" +
+          "HOOK|Free bread every Friday|A neighborhood bakery is now handing out fresh loaves " +
+          "every Friday, no questions asked.|Close-up of warm loaves passed across a counter."
       val userPrompt =
         "Turn this single-sentence story spark into 4 short-form vertical news video beats:\n$idea"
       return streamCompletionInternal(
@@ -517,6 +525,7 @@ object SparkScriptParser {
     RegexOption.IGNORE_CASE,
   )
   private val CODE_FENCE_REGEX = Regex("```[a-zA-Z0-9_-]*")
+  private val TEMPLATE_PLACEHOLDERS = setOf("ROLE", "HEADLINE", "NARRATION", "VISUAL_CUE")
   private val LIST_PREFIX_REGEX = Regex("^(?:\\d+[.)]|[-*•])\\s+")
 
   fun stripThinkingAndMarkdown(raw: String): String {
@@ -595,6 +604,8 @@ object SparkScriptParser {
   private fun parseSinglePipeLine(clipId: String, idx: Int, line: String): StoryBeat? {
     val parts = line.split("|").map { it.trim() }
     if (parts.size < 3) return null
+    // A model that echoes the format template instead of writing content is not a beat.
+    if (parts.drop(1).any { it.uppercase().replace(' ', '_') in TEMPLATE_PLACEHOLDERS }) return null
     val role = BeatRole.entries.firstOrNull {
       it.name.equals(parts[0], ignoreCase = true) ||
         it.displayTitle.equals(parts[0], ignoreCase = true)
