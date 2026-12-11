@@ -207,7 +207,10 @@ class ModelDownloadManager @Inject constructor(
             val downloaded = info.progress.getLong(ModelDownloadWorker.KEY_DOWNLOADED_BYTES, 0L)
             val total = info.progress.getLong(ModelDownloadWorker.KEY_TOTAL_BYTES, 1L)
             val resumed = info.progress.getLong(ModelDownloadWorker.KEY_RESUMED_BYTES, 0L)
-            val stage = info.progress.getString(ModelDownloadWorker.KEY_STAGE) ?: "Downloading"
+            // Work that is not running yet (waiting on network/storage constraints or retry
+            // backoff) has no progress payload; report it as queued rather than "Downloading".
+            val stage = info.progress.getString(ModelDownloadWorker.KEY_STAGE)
+              ?: if (info.state == WorkInfo.State.RUNNING) "Connecting" else "Queued"
             ModelDownloadState.Progress(
               modelId = modelId,
               downloadedBytes = downloaded,
@@ -248,7 +251,8 @@ class ModelDownloadManager @Inject constructor(
   suspend fun importLocalModel(uri: Uri, fileName: String): Result<Pair<File, String>> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val safeName = fileName.ifBlank { "imported_${System.currentTimeMillis()}.litertlm" }
+        // Strip any directory components so a crafted display name cannot escape models/.
+        val safeName = File(fileName).name.ifBlank { "imported_${System.currentTimeMillis()}.litertlm" }
         val destination = File(modelsDir, safeName)
         context.contentResolver.openInputStream(uri)?.use { input ->
           FileOutputStream(destination).use { output ->

@@ -18,14 +18,10 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.security.MessageDigest
 
 /**
  * Resumable WorkManager worker that downloads .litertlm weights using OkHttp 5 HTTP Range requests,
@@ -52,34 +48,17 @@ class ModelDownloadWorker @AssistedInject constructor(
     val targetFile = File(baseDir, fileName).also { it.parentFile?.mkdirs() }
     val partFile = File(baseDir, "$fileName.part").also { it.parentFile?.mkdirs() }
 
-    // Fast-path: already verified on disk
-    if (targetFile.isFile && expectedSize > 0L && targetFile.length() == expectedSize) {
-      val actualSha = computeSha256(targetFile)
-      if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
-        modelRepository.updateModelDownload(
-          modelId = modelId,
-          status = LlmModelStatus.INSTALLED,
-          downloadedBytes = targetFile.length(),
-          localPath = targetFile.absolutePath,
-          verifiedSha256 = actualSha,
-        )
-        return@withContext Result.success(
-          workDataOf(
-            KEY_MODEL_ID to modelId,
-            KEY_LOCAL_PATH to targetFile.absolutePath,
-            KEY_VERIFIED_SHA256 to actualSha,
-          ),
-        )
-      }
+    val existingBytes = when {
+      targetFile.isFile && expectedSize > 0L && targetFile.length() == expectedSize -> expectedSize
+      partFile.isFile -> partFile.length()
+      else -> 0L
     }
-
-    val existingBytes = if (partFile.exists()) partFile.length() else 0L
     val remainingBytes = (expectedSize - existingBytes).coerceAtLeast(0L)
 
     // Storage quota check with 256 MB safety headroom
     val availableBytes = StatFs(modelsRoot.absolutePath).availableBytes
     val requiredWithHeadroom = remainingBytes + MIN_STORAGE_HEADROOM_BYTES
-    if (availableBytes < requiredWithHeadroom) {
+    if (remainingBytes > 0L && availableBytes < requiredWithHeadroom) {
       val needMb = requiredWithHeadroom / (1024L * 1024L)
       val availMb = availableBytes / (1024L * 1024L)
       val msg = "Insufficient storage: need $needMb MB (with 256 MB headroom), only $availMb MB free"
@@ -100,145 +79,77 @@ class ModelDownloadWorker @AssistedInject constructor(
 
     promoteToForegroundIfPossible(modelId, fileName, if (existingBytes > 0L) "Resuming download" else "Starting download")
 
-    val requestBuilder = Request.Builder().url(url)
-    if (existingBytes > 0L) {
-      requestBuilder.header("Range", "bytes=$existingBytes-")
-    }
-
-    val call = okHttpClient.newCall(requestBuilder.build())
-    try {
-      call.execute().use { response ->
-        if (response.code == 416) {
-          if (expectedSize > 0L && partFile.isFile && partFile.length() == expectedSize) {
-            val actualSha = computeSha256(partFile)
-            if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
-              if (targetFile.exists()) targetFile.delete()
-              if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-              }
-              modelRepository.updateModelDownload(
-                modelId = modelId,
-                status = LlmModelStatus.INSTALLED,
-                downloadedBytes = targetFile.length(),
-                localPath = targetFile.absolutePath,
-                verifiedSha256 = actualSha,
-              )
-              return@withContext Result.success(
-                workDataOf(
-                  KEY_MODEL_ID to modelId,
-                  KEY_LOCAL_PATH to targetFile.absolutePath,
-                  KEY_VERIFIED_SHA256 to actualSha,
-                ),
-              )
-            }
-          }
-          partFile.delete()
-          val msg = "Resume offset expired (HTTP 416). Tap retry to download cleanly."
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, 0L, null, null)
-          return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
-        }
-
-        if (!response.isSuccessful) {
-          val msg = if (response.code == 404) {
-            "Remote release asset not found (HTTP 404). Install via Play Fast-Follow or push weights with adb."
-          } else {
-            "Download failed (HTTP ${response.code})"
-          }
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
-          return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
-        }
-
-        val isPartialResume = response.code == 206 && existingBytes > 0L
-        val body = response.body
-        val contentLen = body.contentLength()
-        val totalBytes = when {
-          isPartialResume && contentLen > 0L -> existingBytes + contentLen
-          contentLen > 0L -> contentLen
-          else -> expectedSize.coerceAtLeast(1L)
-        }
-
-        var downloaded = if (isPartialResume) existingBytes else 0L
-        var lastEmit = downloaded
-        val buffer = ByteArray(64 * 1024)
-
-        body.byteStream().use { input ->
-          FileOutputStream(partFile, isPartialResume).use { output ->
-            while (isActive && !isStopped) {
-              val read = input.read(buffer)
-              if (read == -1) break
-              output.write(buffer, 0, read)
-              downloaded += read
-              if (downloaded - lastEmit >= 512 * 1024L || downloaded >= totalBytes) {
-                lastEmit = downloaded
-                modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, downloaded, null, null)
-                setProgress(
-                  workDataOf(
-                    KEY_MODEL_ID to modelId,
-                    KEY_DOWNLOADED_BYTES to downloaded,
-                    KEY_TOTAL_BYTES to totalBytes,
-                    KEY_RESUMED_BYTES to if (isPartialResume) existingBytes else 0L,
-                    KEY_STAGE to "Downloading",
-                  ),
-                )
-              }
-            }
-          }
-        }
-
-        if (!isActive || isStopped) {
-          // Keep .part file intact so next download attempt resumes via HTTP Range
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, downloaded, null, null)
-          return@withContext Result.failure(workDataOf(KEY_ERROR to "Download paused/cancelled"))
-        }
-
-        // SHA-256 verification pass
-        modelRepository.updateModelDownload(modelId, LlmModelStatus.VERIFYING, downloaded, null, null)
+    val outcome = try {
+      ResumableFileDownloader(okHttpClient).download(
+        url = url,
+        targetFile = targetFile,
+        expectedSize = expectedSize,
+        expectedSha256 = expectedSha256,
+        isStopped = { isStopped },
+      ) { downloaded, total, resumedFrom, stage ->
+        val status = if (stage == STAGE_VERIFYING) LlmModelStatus.VERIFYING else LlmModelStatus.DOWNLOADING
+        modelRepository.updateModelDownload(modelId, status, downloaded, null, null)
         setProgress(
           workDataOf(
             KEY_MODEL_ID to modelId,
             KEY_DOWNLOADED_BYTES to downloaded,
-            KEY_TOTAL_BYTES to totalBytes,
-            KEY_STAGE to "Verifying SHA-256",
-          ),
-        )
-        val actualSha256 = computeSha256(partFile)
-        if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
-          partFile.delete()
-          val msg = "SHA-256 verification failed (expected ${expectedSha256.take(12)}…, got ${actualSha256.take(12)}…)"
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, 0L, null, null)
-          return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
-        }
-
-        if (targetFile.exists()) targetFile.delete()
-        if (!partFile.renameTo(targetFile)) {
-          partFile.copyTo(targetFile, overwrite = true)
-          partFile.delete()
-        }
-
-        modelRepository.updateModelDownload(
-          modelId = modelId,
-          status = LlmModelStatus.INSTALLED,
-          downloadedBytes = targetFile.length(),
-          localPath = targetFile.absolutePath,
-          verifiedSha256 = actualSha256,
-        )
-
-        Result.success(
-          workDataOf(
-            KEY_MODEL_ID to modelId,
-            KEY_LOCAL_PATH to targetFile.absolutePath,
-            KEY_VERIFIED_SHA256 to actualSha256,
+            KEY_TOTAL_BYTES to total,
+            KEY_RESUMED_BYTES to resumedFrom,
+            KEY_STAGE to stage,
           ),
         )
       }
     } catch (c: CancellationException) {
-      call.cancel()
-      modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, partFile.length(), null, null)
+      // The worker scope is already cancelled here, so the DB write must be non-cancellable or the
+      // row would stay DOWNLOADING forever after the user taps Cancel.
+      withContext(NonCancellable) {
+        val partBytes = if (partFile.isFile) partFile.length() else 0L
+        modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, partBytes, null, null)
+      }
       throw c
     } catch (e: Exception) {
-      modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, partFile.length(), null, null)
-      Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Network error during model download")))
+      ResumableFileDownloader.Outcome.Failed(
+        message = e.message ?: "Model download failed",
+        retryable = false,
+        partBytes = if (partFile.isFile) partFile.length() else 0L,
+      )
+    }
+
+    when (outcome) {
+      is ResumableFileDownloader.Outcome.Success -> {
+        modelRepository.updateModelDownload(
+          modelId = modelId,
+          status = LlmModelStatus.INSTALLED,
+          downloadedBytes = outcome.file.length(),
+          localPath = outcome.file.absolutePath,
+          verifiedSha256 = outcome.sha256,
+        )
+        Result.success(
+          workDataOf(
+            KEY_MODEL_ID to modelId,
+            KEY_LOCAL_PATH to outcome.file.absolutePath,
+            KEY_VERIFIED_SHA256 to outcome.sha256,
+          ),
+        )
+      }
+      is ResumableFileDownloader.Outcome.Stopped -> {
+        // Keep .part file intact so the next attempt resumes via HTTP Range
+        withContext(NonCancellable) {
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, outcome.partBytes, null, null)
+        }
+        Result.failure(workDataOf(KEY_ERROR to "Download paused/cancelled"))
+      }
+      is ResumableFileDownloader.Outcome.Failed -> {
+        if (outcome.retryable && runAttemptCount < MAX_AUTO_RETRIES) {
+          // Transient fault: WorkManager re-runs with backoff once the network constraint is met,
+          // resuming from the retained .part file.
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, outcome.partBytes, null, null)
+          Result.retry()
+        } else {
+          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, outcome.partBytes, null, null)
+          Result.failure(workDataOf(KEY_ERROR to outcome.message))
+        }
+      }
     }
   }
 
@@ -291,21 +202,12 @@ class ModelDownloadWorker @AssistedInject constructor(
     const val KEY_ERROR = "error"
     const val TAG_MODEL_DOWNLOAD = "clipstudio_model_download"
     const val DOWNLOAD_CHANNEL_ID = "clipstudio_model_downloads"
+    const val STAGE_VERIFYING = ResumableFileDownloader.STAGE_VERIFYING
+    const val MAX_AUTO_RETRIES = 5
     const val MIN_STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
 
     fun uniqueWorkName(modelId: String): String = "model_download_$modelId"
 
-    fun computeSha256(file: File): String {
-      val digest = MessageDigest.getInstance("SHA-256")
-      val buffer = ByteArray(64 * 1024)
-      FileInputStream(file).use { input ->
-        while (true) {
-          val read = input.read(buffer)
-          if (read == -1) break
-          digest.update(buffer, 0, read)
-        }
-      }
-      return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    fun computeSha256(file: File): String = ResumableFileDownloader.computeSha256(file)
   }
 }
