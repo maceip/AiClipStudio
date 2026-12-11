@@ -391,7 +391,7 @@ class LiteRtLlmEngine @Inject constructor(
       )
     }
 
-    return streamStructuredFallback(buildFallbackSparkOutput(idea))
+    return noModelLoaded()
   }
 
   override fun streamBeatRewrite(
@@ -414,42 +414,13 @@ class LiteRtLlmEngine @Inject constructor(
       )
     }
 
-    return streamStructuredFallback(buildFallbackBeatRewrite(beat, tone))
+    return noModelLoaded()
   }
 
-  private fun streamStructuredFallback(text: String): Flow<LlmTokenEvent> = flow {
-    val myRequest = ActiveRequest()
-    mutex.withLock {
-      if (myRequest.cancelFlag.get()) throw CancellationException("Cancelled")
-      activeRequest.set(myRequest)
-      _state.update { it.copy(isGenerating = true, mode = LlmEngineMode.STRUCTURED_FALLBACK) }
-      val words = text.split(" ")
-      val startNs = System.nanoTime()
-      val accumulated = StringBuilder()
-      try {
-        words.forEachIndexed { idx, word ->
-          if (myRequest.cancelFlag.get()) throw CancellationException("Cancelled")
-          val piece = if (idx == words.lastIndex) word else "$word "
-          accumulated.append(piece)
-          val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000f).coerceAtLeast(0.05f)
-          val tps = (idx + 1) / elapsedSec
-          _state.update { it.copy(tokensPerSecond = tps) }
-          emit(LlmTokenEvent.Delta(piece, tps))
-          delay(22L)
-        }
-        emit(
-          LlmTokenEvent.Completed(
-            fullText = accumulated.toString().trim(),
-            totalTokens = words.size,
-            mode = LlmEngineMode.STRUCTURED_FALLBACK,
-          ),
-        )
-      } finally {
-        activeRequest.compareAndSet(myRequest, null)
-        _state.update { it.copy(isGenerating = false) }
-      }
-    }
-  }.flowOn(engineDispatcher)
+  /** No text model on the device means no script: report it instead of inventing one. */
+  private fun noModelLoaded(): Flow<LlmTokenEvent> = flow {
+    emit(LlmTokenEvent.Failed("No text model is loaded on this phone. Open Models to install one."))
+  }
 
   override fun cancelGeneration() {
     val current = activeRequest.get() ?: return
@@ -491,27 +462,6 @@ class LiteRtLlmEngine @Inject constructor(
         activeModelName = "No weights loaded (Structured Studio Fallback)",
         mode = LlmEngineMode.STRUCTURED_FALLBACK,
       )
-    }
-  }
-
-  private fun buildFallbackSparkOutput(idea: String): String {
-    val clean = idea.trim().removeSuffix(".")
-    val focus = clean.ifBlank { "New local transit upgrade cuts commute times across downtown" }
-    return listOf(
-      "${BeatRole.HOOK.name}|Breaking shift hits today|Here is what just changed: $focus, and residents will feel it immediately.|Punchy opening frame with chartreuse headline lower-third.",
-      "${BeatRole.CONTEXT.name}|How we got here|Behind the headline, planners spent months aligning local infrastructure, funding, and neighborhood logistics around this rollout.|Mid-shot B-roll cutaway with clean timeline callout.",
-      "${BeatRole.PROOF.name}|The numbers that matter|Early rollout telemetry confirms measurable gains in speed, reliability, and day-to-day cost savings across participating blocks.|Data proof overlay card with source verification badge.",
-      "${BeatRole.TAKEAWAY.name}|What happens next|Watch the next thirty days closely as neighboring districts decide whether to adopt the exact same playbook.|Anchor close-up with closing news ticker.",
-    ).joinToString("\n")
-  }
-
-  private fun buildFallbackBeatRewrite(beat: StoryBeat, tone: RewriteTone): String {
-    val base = beat.narration.trim()
-    return when (tone) {
-      RewriteTone.PUNCHIER -> "Right now: ${base.replaceFirstChar { it.lowercase() }} — and the impact starts immediately."
-      RewriteTone.CALMER -> "Stepping back, ${base.replaceFirstChar { it.lowercase() }} with a steady transition planned for residents."
-      RewriteTone.SHORTER -> base.split(" ").take(12).joinToString(" ").trimEnd(',', ';', '.') + "."
-      RewriteTone.MORE_FORMAL -> "According to official reports, ${base.replaceFirstChar { it.lowercase() }}"
     }
   }
 }
@@ -574,24 +524,8 @@ object SparkScriptParser {
       .filter { it.contains("|") }
       .mapIndexedNotNull { idx, line -> parseSinglePipeLine(clipId, idx, line) }
 
-    if (parsedLines.size == 4) return parsedLines
-    if (parsedLines.size > 4) return parsedLines.take(4)
-
-    val fallbackRoles = listOf(BeatRole.HOOK, BeatRole.CONTEXT, BeatRole.PROOF, BeatRole.TAKEAWAY)
-    val sentences = cleaned.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }
-    return fallbackRoles.mapIndexed { idx, role ->
-      parsedLines.getOrNull(idx)?.copy(orderIndex = idx, role = role) ?: StoryBeat(
-        id = "beat_${clipId}_${idx + 1}",
-        clipId = clipId,
-        orderIndex = idx,
-        role = role,
-        headline = "${role.displayTitle} beat",
-        narration = sentences.getOrNull(idx)?.trim()
-          ?: cleaned.take(140).ifBlank { "Draft ${role.displayTitle.lowercase()} narration." },
-        visualCue = "Visual cue for ${role.displayTitle.lowercase()} segment.",
-        durationMs = role.defaultDurationMs,
-      )
-    }
+    // Only beats the model actually wrote; the caller reports a short script as a failure.
+    return parsedLines.take(4)
   }
 
   private fun normalizeBeatLine(line: String): String {
@@ -618,7 +552,7 @@ object SparkScriptParser {
       role = role,
       headline = parts[1].ifBlank { role.displayTitle },
       narration = narration,
-      visualCue = parts.getOrNull(3).orEmpty().ifBlank { "Cut to studio B-roll with lower-third." },
+      visualCue = parts.getOrNull(3).orEmpty(),
       durationMs = role.defaultDurationMs,
     )
   }

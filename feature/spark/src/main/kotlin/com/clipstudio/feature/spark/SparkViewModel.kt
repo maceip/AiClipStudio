@@ -352,6 +352,7 @@ class SparkViewModel @Inject constructor(
                   beats = parsed,
                   isGeneratingBeats = false,
                   streamingPreview = "",
+                  error = incompleteScriptError(parsed.size),
                 )
               }
             }
@@ -370,6 +371,7 @@ class SparkViewModel @Inject constructor(
                 beats = parsed,
                 isGeneratingBeats = false,
                 streamingPreview = "",
+                error = incompleteScriptError(parsed.size),
               )
             }
           } else {
@@ -519,4 +521,7 @@ class SparkViewModel @Inject constructor(
     const val KEY_TITLE = "spark_clip_title"
     const val KEY_BEATS_JSON = "spark_beats_json"
   }
+
+  private fun incompleteScriptError(beatCount: Int): String? =
+    if (beatCount >= 4) null else "The model wrote $beatCount of 4 beats. Tap Regenerate to try again."
 }
