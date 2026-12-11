@@ -71,7 +71,19 @@ class LiteRtAudioGenHarness @Inject constructor(
 
   init {
     memoryOrchestrator.register(this)
+    val existingCreatorSpeaker = File(context.filesDir, "enrollments/voice/creator_default/speaker_xvec.bin")
+    if (existingCreatorSpeaker.isFile && existingCreatorSpeaker.length() > 0L) {
+      _state.update { it.copy(enrolledSpeakerPath = existingCreatorSpeaker.absolutePath) }
+    }
   }
+
+  override fun hasNeuralSpeakerEncoder(): Boolean = resolveSpeakerEncoderFile() != null
+
+  private fun resolveSpeakerEncoderFile(): File? = listOf(
+    File(harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), "speaker_encoder.tflite"),
+    File(harnessRegistry.appModelsRoot(), "speaker_encoder.tflite"),
+    File(File(harnessRegistry.sideloadModelsRoot(), ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), "speaker_encoder.tflite"),
+  ).firstOrNull { it.isFile && ModelHarnessRegistry.hasValidTfliteHeader(it) }
 
   override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
     if (targetPhase == ActivePipelinePhase.AVATAR_ENROLLMENT) {
@@ -209,10 +221,7 @@ class LiteRtAudioGenHarness @Inject constructor(
           val cachedRefWav = File(enrollDir, "ref_24k.wav")
           PcmAudioResampler.writePcm16MonoWav(cachedRefWav, 24_000, resampled24k)
 
-          val speakerEncoderFile = listOf(
-            File(harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), "speaker_encoder.tflite"),
-            File(harnessRegistry.appModelsRoot(), "speaker_encoder.tflite"),
-          ).firstOrNull { it.isFile && ModelHarnessRegistry.hasValidTfliteHeader(it) }
+          val speakerEncoderFile = resolveSpeakerEncoderFile()
 
           val outBin = File(enrollDir, "speaker_xvec.bin")
           if (speakerEncoderFile != null) {

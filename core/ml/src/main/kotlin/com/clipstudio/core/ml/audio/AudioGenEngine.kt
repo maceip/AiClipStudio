@@ -29,5 +29,7 @@ interface AudioGenEngine {
 
   suspend fun synthesizeBeat(request: AudioSynthesisRequest): Result<AudioSynthesisResult>
 
+  fun hasNeuralSpeakerEncoder(): Boolean = false
+
   suspend fun unload()
 }

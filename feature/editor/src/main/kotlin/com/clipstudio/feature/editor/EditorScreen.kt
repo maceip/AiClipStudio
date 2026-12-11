@@ -2,6 +2,7 @@ package com.clipstudio.feature.editor
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,11 +13,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +47,7 @@ import androidx.compose.material.icons.outlined.FaceRetouchingNatural
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MovieCreation
+import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AssistChip
@@ -67,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -107,6 +114,7 @@ fun EditorScreen(
   onOpenAvatar: (String) -> Unit,
   onOpenBroll: (String) -> Unit,
   onOpenRenderQueue: () -> Unit,
+  onOpenCloneStudio: (Int) -> Unit = {},
   viewModel: EditorViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -131,6 +139,7 @@ fun EditorScreen(
     onOpenVoice = onOpenVoice,
     onOpenAvatar = onOpenAvatar,
     onOpenBroll = onOpenBroll,
+    onOpenCloneStudio = onOpenCloneStudio,
     exoPlayerProvider = { viewModel.playerController.getOrCreatePlayer() },
   )
 }
@@ -146,6 +155,7 @@ fun EditorScreenContent(
   onOpenAvatar: (String) -> Unit,
   onOpenBroll: (String) -> Unit,
   exoPlayerProvider: (() -> ExoPlayer)? = null,
+  onOpenCloneStudio: (Int) -> Unit = {},
 ) {
   val context = LocalContext.current
 
@@ -360,6 +370,22 @@ fun EditorScreenContent(
                   },
                   modifier = Modifier.fillMaxSize(),
                 )
+              } else if (!uiState.avatarPortraitPngPath.isNullOrBlank()) {
+                val avatarBmp = remember(uiState.avatarPortraitPngPath) {
+                  runCatching { BitmapFactory.decodeFile(uiState.avatarPortraitPngPath) }.getOrNull()
+                }
+                if (avatarBmp != null) {
+                  Image(
+                    bitmap = avatarBmp.asImageBitmap(),
+                    contentDescription = "Enrolled Video Clone portrait",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                      .align(Alignment.Center)
+                      .size(116.dp)
+                      .clip(RoundedCornerShape(18.dp))
+                      .border(2.dp, ChartreuseElectric, RoundedCornerShape(18.dp)),
+                  )
+                }
               }
 
               Column(
@@ -466,45 +492,58 @@ fun EditorScreenContent(
           }
         }
 
-        // Supporting pane tool triggers (adaptive multi-pane via SupportingPaneSceneStrategy)
+        // Full-screen studio tool triggers (Phone) / Supporting panes (Tablet/Desktop)
         item {
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-            item {
-              AssistChip(
-                onClick = { onOpenVoice(clipId) },
-                leadingIcon = { Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = {
-                  val voiced = clip?.voicedBeatCount ?: 0
-                  val total = clip?.beats?.size ?: 0
-                  Text(
-                    when {
-                      voiced > 0 -> "Voice ($voiced/$total)"
-                      clip?.voiceoverPath != null -> "Voice (Recorded)"
-                      else -> "Voice / TTS"
-                    },
-                  )
-                },
-                modifier = Modifier.testTag("editor_voice_chip"),
-              )
-            }
-            item {
-              AssistChip(
-                onClick = { onOpenAvatar(clipId) },
-                leadingIcon = { Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = {
-                  Text(if (uiState.avatarEnrolledOnDisk) "Avatar (Enrolled)" else "Avatar Lip-Sync")
-                },
-                modifier = Modifier.testTag("editor_avatar_chip"),
-              )
-            }
-            item {
-              AssistChip(
-                onClick = { onOpenBroll(clipId) },
-                leadingIcon = { Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("B-Roll & Overlays (${uiState.attachedAssets.size})") },
-                modifier = Modifier.testTag("editor_broll_chip"),
-              )
-            }
+          @OptIn(ExperimentalLayoutApi::class)
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            AssistChip(
+              onClick = { onOpenVoice(clipId) },
+              leadingIcon = { Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(18.dp)) },
+              label = {
+                val voiced = clip?.voicedBeatCount ?: 0
+                val total = clip?.beats?.size ?: 0
+                Text(
+                  when {
+                    voiced > 0 -> "Voice ($voiced/$total)"
+                    clip?.voiceoverPath != null -> "Voice (Recorded)"
+                    else -> "Voice / TTS"
+                  },
+                )
+              },
+              modifier = Modifier.testTag("editor_voice_chip"),
+            )
+            AssistChip(
+              onClick = { onOpenAvatar(clipId) },
+              leadingIcon = { Icon(Icons.Outlined.FaceRetouchingNatural, contentDescription = null, modifier = Modifier.size(18.dp)) },
+              label = {
+                Text(if (uiState.avatarEnrolledOnDisk) "Video Clone ✓" else "Video Clone")
+              },
+              modifier = Modifier.testTag("editor_avatar_chip"),
+            )
+            AssistChip(
+              onClick = { onOpenCloneStudio(0) },
+              leadingIcon = { Icon(Icons.Outlined.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
+              label = {
+                Text(
+                  when {
+                    uiState.voiceCloneReady && uiState.avatarEnrolledOnDisk -> "Clones ✓"
+                    uiState.voiceCloneReady || uiState.avatarEnrolledOnDisk -> "Clone Studio"
+                    else -> "Create Clones"
+                  },
+                )
+              },
+              modifier = Modifier.testTag("editor_clone_studio_chip"),
+            )
+            AssistChip(
+              onClick = { onOpenBroll(clipId) },
+              leadingIcon = { Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(18.dp)) },
+              label = { Text("B-Roll (${uiState.attachedAssets.size})") },
+              modifier = Modifier.testTag("editor_broll_chip"),
+            )
           }
         }
 

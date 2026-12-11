@@ -85,4 +85,16 @@ class PlayAiPackDeliveryTest {
     val dittoSource = bundles.first { it.id == ModelHarnessRegistry.BUNDLE_DITTO_SOURCE }
     assertFalse(dittoSource.runnableOnDevice)
   }
+
+  @Test
+  fun `formatFriendlyPlayError strips raw -100 Play Store developer URL`() {
+    val rawErr = IllegalStateException(
+      "-100: Asset Pack Download Error(-100): Unknown error downloading an asset pack. " +
+        "(https://developer.android.com/reference/com/google/android/play/core/assetpacks/model/AssetPackErrorCode.html#INTERNAL_ERROR)",
+    )
+    val sanitized = PlayAiPackDeliveryManager.formatFriendlyPlayError(rawErr)
+    assertFalse(sanitized.contains("developer.android.com"))
+    assertFalse(sanitized.contains("-100"))
+    assertTrue(sanitized.contains("local", ignoreCase = true))
+  }
 }

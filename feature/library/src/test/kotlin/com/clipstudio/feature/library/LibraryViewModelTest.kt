@@ -10,9 +10,12 @@ import com.clipstudio.core.data.db.LlmModelDao
 import com.clipstudio.core.data.db.LlmModelEntity
 import com.clipstudio.core.data.db.StoryBeatEntity
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.ModelRepository
 import com.clipstudio.core.ml.llm.LlmEngine
+import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmSamplerConfig
@@ -37,6 +40,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModelTest {
@@ -51,7 +55,7 @@ class LibraryViewModelTest {
     clipDao = FakeLibraryClipDao()
     val clipRepository = ClipRepository(clipDao, FakeLibraryBrollDao())
     val modelRepository = ModelRepository(FakeLibraryModelDao())
-    viewModel = LibraryViewModel(clipRepository, modelRepository, StubLlmEngine())
+    viewModel = LibraryViewModel(clipRepository, modelRepository, StubLlmEngine(), StubCreatorCloneStore())
   }
 
   @After
@@ -102,6 +106,16 @@ class LibraryViewModelTest {
       cancelAndIgnoreRemainingEvents()
     }
   }
+}
+
+private class StubCreatorCloneStore : CreatorCloneStore {
+  override val profile: Flow<CreatorCloneProfile> = MutableStateFlow(CreatorCloneProfile())
+  override suspend fun saveVoiceClone(profileId: String, displayName: String, refWavPath: String, speakerBinPath: String, transcript: String, durationMs: Long, usesNeuralEncoder: Boolean) = Unit
+  override suspend fun clearVoiceClone() = Unit
+  override suspend fun saveAvatarClone(profileId: String, displayName: String, portraitPngPath: String, fRefPath: String, mRefPath: String, cRefPath: String, faceDetected: Boolean) = Unit
+  override suspend fun clearAvatarClone() = Unit
+  override fun resolveEffectiveAvatarProfile(clipId: String?): AvatarEnrollmentProfile? = null
+  override fun resolveEffectiveAvatarPortraitFile(clipId: String?): File? = null
 }
 
 private class StubLlmEngine : LlmEngine {

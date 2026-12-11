@@ -1,5 +1,7 @@
 package com.clipstudio.navigation
 
+import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
+import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavKey
 import com.clipstudio.core.model.StudioNavKey
 import kotlinx.serialization.encodeToString
@@ -49,6 +51,10 @@ class Nav3BackStackTest {
     val stack = mutableListOf<NavKey>(StudioNavKey.Library)
     val controller = ClipStudioBackStackController(stack)
 
+    controller.switchTopLevel(StudioNavKey.CloneStudio(0))
+    assertEquals(2, controller.size)
+    assertEquals(TopLevelDestination.CLONES, controller.activeTopLevel)
+
     controller.switchTopLevel(StudioNavKey.Settings)
     assertEquals(2, controller.size)
     assertEquals(StudioNavKey.Library, stack.first())
@@ -64,6 +70,34 @@ class Nav3BackStackTest {
     controller.switchTopLevel(StudioNavKey.Library)
     assertEquals(1, controller.size)
     assertEquals(StudioNavKey.Library, controller.current)
+  }
+
+  @Test
+  fun tallPortraitPhoneNeverSplitsPanesVertically() {
+    // Reproduces Pixel Pro XL (412x915dp) where Material3 Adaptive defaults maxVerticalPartitions = 2
+    val tallPhoneDirective = PaneScaffoldDirective(
+      maxHorizontalPartitions = 1,
+      horizontalPartitionSpacerSize = 0.dp,
+      maxVerticalPartitions = 2,
+      verticalPartitionSpacerSize = 24.dp,
+      defaultPanePreferredWidth = 360.dp,
+      excludedBounds = emptyList(),
+    )
+    val resolvedPhone = computeStudioPaneDirective(
+      base = tallPhoneDirective,
+      isExpandedDesktopOrTablet = false,
+      isMediumOrWider = false,
+    )
+    assertEquals(1, resolvedPhone.maxHorizontalPartitions)
+    assertEquals(1, resolvedPhone.maxVerticalPartitions)
+
+    val resolvedTablet = computeStudioPaneDirective(
+      base = tallPhoneDirective,
+      isExpandedDesktopOrTablet = true,
+      isMediumOrWider = true,
+    )
+    assertEquals(2, resolvedTablet.maxHorizontalPartitions)
+    assertEquals(1, resolvedTablet.maxVerticalPartitions)
   }
 
   @Test
@@ -113,6 +147,8 @@ class Nav3BackStackTest {
     val json = Json
     val keys: List<StudioNavKey> = listOf(
       StudioNavKey.Library,
+      StudioNavKey.CloneStudio(0),
+      StudioNavKey.CloneStudio(1),
       StudioNavKey.Spark("City rail solar"),
       StudioNavKey.SparkPreview,
       StudioNavKey.Editor("clip-1"),

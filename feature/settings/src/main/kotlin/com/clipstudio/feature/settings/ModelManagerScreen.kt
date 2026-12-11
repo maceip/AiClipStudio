@@ -59,6 +59,8 @@ import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.designsystem.theme.StudioWarning
+import com.clipstudio.core.ml.harness.EffectivePackReadiness
+import com.clipstudio.core.ml.harness.EffectivePackSource
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
 import com.clipstudio.core.ml.llm.LlmEngine
@@ -93,6 +95,7 @@ data class ModelManagerUiState(
   val downloadStages: Map<String, String> = emptyMap(),
   val modalityBundles: List<Pair<ModelBundleSpec, BundleDiskStatus>> = emptyList(),
   val playPacks: List<PlayAiPackState> = emptyList(),
+  val effectivePacks: List<EffectivePackReadiness> = emptyList(),
   val message: String? = null,
 )
 
@@ -132,6 +135,7 @@ class ModelManagerViewModel @Inject constructor(
     val bundles = meta[2] as List<Pair<ModelBundleSpec, BundleDiskStatus>>
     @Suppress("UNCHECKED_CAST")
     val packs = meta[3] as List<PlayAiPackState>
+    val effective = packs.map { harnessRegistry.inspectEffectivePackReadiness(it) }
     ModelManagerUiState(
       models = models,
       selectedBackend = settings.preferredBackend,
@@ -140,6 +144,7 @@ class ModelManagerViewModel @Inject constructor(
       downloadStages = stages,
       modalityBundles = bundles,
       playPacks = packs,
+      effectivePacks = effective,
       message = message ?: engineState.lastError,
     )
   }.stateIn(
@@ -148,6 +153,9 @@ class ModelManagerViewModel @Inject constructor(
     initialValue = ModelManagerUiState(
       storageQuota = downloadManager.getStorageQuota(),
       playPacks = playAiPackDeliveryManager.packStates.value.values.toList(),
+      effectivePacks = playAiPackDeliveryManager.packStates.value.values.map {
+        harnessRegistry.inspectEffectivePackReadiness(it)
+      },
     ),
   )
 
@@ -179,14 +187,21 @@ class ModelManagerViewModel @Inject constructor(
 
   fun syncPlayPacks() {
     viewModelScope.launch {
-      messageFlow.value = "Checking Google Play Fast-Follow AI Packs…"
+      messageFlow.value = "Checking Google Play Fast-Follow AI Packs & local model storage…"
       playAiPackDeliveryManager.syncAllPacks()
         .onSuccess { states ->
-          val ready = states.values.count { it.status == PlayAiPackStatus.COMPLETED }
-          messageFlow.value = "Play AI Packs synced: $ready/${states.size} installed on device"
+          val readyPlay = states.values.count { it.status == PlayAiPackStatus.COMPLETED }
+          val readyLocal = states.values.count {
+            harnessRegistry.inspectEffectivePackReadiness(it).effectiveReady
+          }
+          messageFlow.value = if (readyPlay == states.size) {
+            "Play AI Packs synced: $readyPlay/${states.size} installed on device"
+          } else {
+            "$readyLocal/${states.size} model packs ready on device (Play Store packs: $readyPlay)"
+          }
         }
         .onFailure { err ->
-          messageFlow.value = err.message ?: "Play AI Delivery unavailable on sideloaded install"
+          messageFlow.value = PlayAiPackDeliveryManager.formatFriendlyPlayError(err)
         }
       refreshBundleStatuses()
       refreshStorageQuota()
@@ -425,12 +440,13 @@ fun ModelManagerScreen(
         }
       }
 
-      // Google Play On-Device AI Fast-Follow Packs Card
+      // Unified On-Device & Google Play Fast-Follow Model Packs Card
       item {
-        val readyPacks = uiState.playPacks.count { it.status == PlayAiPackStatus.COMPLETED }
-        val needsConfirm = uiState.playPacks.any {
-          it.status == PlayAiPackStatus.WAITING_FOR_WIFI ||
-            it.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION
+        val packs = uiState.effectivePacks
+        val readyPacks = packs.count { it.effectiveReady }
+        val needsConfirm = packs.any {
+          it.playState.status == PlayAiPackStatus.WAITING_FOR_WIFI ||
+            it.playState.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION
         }
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
           Column(
@@ -449,47 +465,53 @@ fun ModelManagerScreen(
                 horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
               ) {
                 Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Play Fast-Follow AI Packs", style = MaterialTheme.typography.titleSmall)
+                Text("On-Device AI Model Packs", style = MaterialTheme.typography.titleSmall)
               }
               StatusPill(
-                text = "$readyPacks/${uiState.playPacks.size} Ready",
-                accentColor = if (readyPacks == uiState.playPacks.size && readyPacks > 0) StudioSuccess else StudioInfo,
+                text = "$readyPacks/${packs.size} Ready",
+                accentColor = if (readyPacks == packs.size && readyPacks > 0) StudioSuccess else StudioInfo,
               )
             }
             Text(
-              text = "Installed automatically via Google Play right after app install, or pull Text + Audio directly over HTTPS when sideloaded.",
+              text = "Tracks weights across Play Fast-Follow packs, local app storage, and sideloaded weights.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            uiState.playPacks.forEach { pack ->
-              val packStatusLabel = when (pack.status) {
-                PlayAiPackStatus.COMPLETED -> "Ready"
-                PlayAiPackStatus.DOWNLOADING -> "${pack.transferProgressPercent}%"
-                PlayAiPackStatus.TRANSFERRING -> "Unpacking"
-                PlayAiPackStatus.PENDING -> "Queued"
-                PlayAiPackStatus.WAITING_FOR_WIFI -> "Wi-Fi Wait"
-                PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> "Confirm"
-                PlayAiPackStatus.NOT_INSTALLED -> "Pending"
-                PlayAiPackStatus.FAILED -> "Error ${pack.errorCode}"
-                PlayAiPackStatus.CANCELED -> "Canceled"
-                PlayAiPackStatus.UNKNOWN -> "Local/Play"
+            packs.forEach { readiness ->
+              val pack = readiness.playState
+              val packStatusLabel = when {
+                readiness.source == EffectivePackSource.PLAY_PACK -> "Ready · Play"
+                readiness.source == EffectivePackSource.APP_STORAGE -> "Ready · Local"
+                readiness.source == EffectivePackSource.SIDELOAD -> "Ready · Sideload"
+                pack.status == PlayAiPackStatus.DOWNLOADING -> "${pack.transferProgressPercent}%"
+                pack.status == PlayAiPackStatus.TRANSFERRING -> "Unpacking"
+                pack.status == PlayAiPackStatus.PENDING -> "Queued"
+                pack.status == PlayAiPackStatus.WAITING_FOR_WIFI -> "Wi-Fi Wait"
+                pack.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> "Confirm"
+                else -> "Not Installed"
               }
-              val accent = when (pack.status) {
-                PlayAiPackStatus.COMPLETED -> StudioSuccess
-                PlayAiPackStatus.DOWNLOADING, PlayAiPackStatus.TRANSFERRING -> StudioInfo
-                PlayAiPackStatus.FAILED -> StudioDanger
-                else -> StudioWarning
+              val accent = when {
+                readiness.effectiveReady -> StudioSuccess
+                pack.status == PlayAiPackStatus.DOWNLOADING || pack.status == PlayAiPackStatus.TRANSFERRING -> StudioInfo
+                pack.status == PlayAiPackStatus.WAITING_FOR_WIFI || pack.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> StudioWarning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
               }
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Text(
-                  text = pack.displayName,
-                  style = MaterialTheme.typography.labelMedium,
-                  modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = readiness.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                  )
+                  Text(
+                    text = readiness.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
                 StatusPill(text = packStatusLabel, accentColor = accent)
               }
               if (pack.status == PlayAiPackStatus.DOWNLOADING || pack.status == PlayAiPackStatus.TRANSFERRING) {

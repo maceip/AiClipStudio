@@ -8,11 +8,30 @@ import com.clipstudio.core.model.ModelArtifactFile
 import com.clipstudio.core.model.ModelBundleSpec
 import com.clipstudio.core.model.ModelLifecycleStage
 import com.clipstudio.core.model.ModelModality
+import com.clipstudio.core.model.PlayAiPackState
+import com.clipstudio.core.model.PlayAiPackStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.RandomAccessFile
 import javax.inject.Inject
 import javax.inject.Singleton
+
+enum class EffectivePackSource {
+  PLAY_PACK,
+  APP_STORAGE,
+  SIDELOAD,
+  MISSING,
+}
+
+data class EffectivePackReadiness(
+  val packName: String,
+  val displayName: String,
+  val modality: ModelModality,
+  val playState: PlayAiPackState,
+  val effectiveReady: Boolean,
+  val source: EffectivePackSource,
+  val detail: String,
+)
 
 /**
  * Single source of truth for all curated Text LLM, Audio TTS, and Video Avatar bundles.
@@ -29,6 +48,14 @@ class ModelHarnessRegistry @Inject constructor(
   fun appModelsRoot(): File = File(context.filesDir, "models").apply { mkdirs() }
 
   fun sideloadModelsRoot(): File = File(SIDELOAD_ROOT)
+
+  fun allModelStorageRoots(): List<File> = buildList {
+    add(appModelsRoot())
+    add(File(context.filesDir, "avatar_models"))
+    val sideload = sideloadModelsRoot()
+    if (sideload.isDirectory) add(sideload)
+    addAll(playAiPackDeliveryManager.resolvedPackDirectories())
+  }.distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
 
   fun bundles(): List<ModelBundleSpec> = Companion.allBundles()
 
@@ -67,6 +94,102 @@ class ModelHarnessRegistry @Inject constructor(
       File(sideloadModelsRoot(), fileName),
     )
     return candidates.firstOrNull { it.isFile && it.length() > 0L }
+  }
+
+  fun inspectEffectivePackReadiness(packState: PlayAiPackState): EffectivePackReadiness {
+    if (packState.status == PlayAiPackStatus.COMPLETED) {
+      return EffectivePackReadiness(
+        packName = packState.packName,
+        displayName = packState.displayName,
+        modality = packState.modality,
+        playState = packState,
+        effectiveReady = true,
+        source = EffectivePackSource.PLAY_PACK,
+        detail = "Installed via Play AI Pack",
+      )
+    }
+
+    fun sourceFromPath(path: String?): EffectivePackSource {
+      if (path.isNullOrBlank()) return EffectivePackSource.MISSING
+      val sideloadPath = sideloadModelsRoot().absolutePath
+      return if (path.startsWith(sideloadPath)) {
+        EffectivePackSource.SIDELOAD
+      } else {
+        EffectivePackSource.APP_STORAGE
+      }
+    }
+
+    when (packState.packName) {
+      PlayAiPackDeliveryManager.PACK_TEXT_QWEN3 -> {
+        val textFile = listOf(
+          "Qwen3-0.6B.litertlm",
+          "gemma-4-E2B-it.litertlm",
+          "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+        ).firstNotNullOfOrNull { resolveSingleFileModel(it) }
+        if (textFile != null) {
+          val src = sourceFromPath(textFile.absolutePath)
+          return EffectivePackReadiness(
+            packName = packState.packName,
+            displayName = packState.displayName,
+            modality = packState.modality,
+            playState = packState,
+            effectiveReady = true,
+            source = src,
+            detail = "${textFile.name} (${textFile.length() / (1024L * 1024L)} MB)",
+          )
+        }
+      }
+
+      PlayAiPackDeliveryManager.PACK_AUDIO_MING_LM,
+      PlayAiPackDeliveryManager.PACK_AUDIO_MING_VOCODER,
+      -> {
+        val mingStatus = inspectBundleOnDisk(BUNDLE_MING_TTS)
+        if (mingStatus.ready) {
+          val src = sourceFromPath(mingStatus.rootPath)
+          return EffectivePackReadiness(
+            packName = packState.packName,
+            displayName = packState.displayName,
+            modality = packState.modality,
+            playState = packState,
+            effectiveReady = true,
+            source = src,
+            detail = "${mingStatus.presentFiles}/${mingStatus.totalFiles} Ming-3.0 files ready",
+          )
+        }
+      }
+
+      PlayAiPackDeliveryManager.PACK_VIDEO_DITTO -> {
+        val dittoStatus = inspectBundleOnDisk(BUNDLE_DITTO_LITERT)
+        if (dittoStatus.ready) {
+          val src = sourceFromPath(dittoStatus.rootPath)
+          return EffectivePackReadiness(
+            packName = packState.packName,
+            displayName = packState.displayName,
+            modality = packState.modality,
+            playState = packState,
+            effectiveReady = true,
+            source = src,
+            detail = "6/6 Ditto subgraphs ready",
+          )
+        }
+      }
+    }
+
+    return EffectivePackReadiness(
+      packName = packState.packName,
+      displayName = packState.displayName,
+      modality = packState.modality,
+      playState = packState,
+      effectiveReady = false,
+      source = EffectivePackSource.MISSING,
+      detail = when (packState.status) {
+        PlayAiPackStatus.DOWNLOADING -> "Downloading ${packState.transferProgressPercent}%"
+        PlayAiPackStatus.TRANSFERRING -> "Unpacking Play pack"
+        PlayAiPackStatus.WAITING_FOR_WIFI -> "Waiting for Wi-Fi"
+        PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> "Tap Allow Download"
+        else -> "Not installed locally"
+      },
+    )
   }
 
   fun inspectBundleOnDisk(bundleId: String): BundleDiskStatus {

@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FaceRetouchingNatural
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Search
@@ -65,6 +66,7 @@ import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
 import com.clipstudio.core.designsystem.theme.LocalNavAnimatedVisibilityScope
 import com.clipstudio.core.designsystem.theme.LocalSharedTransitionScope
+import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.model.ClipProject
@@ -76,6 +78,7 @@ fun LibraryScreen(
   onOpenClip: (String) -> Unit,
   onNewSpark: (String) -> Unit,
   onOpenModelManager: () -> Unit,
+  onOpenCloneStudio: () -> Unit = {},
   viewModel: LibraryViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -91,6 +94,7 @@ fun LibraryScreen(
     onSearchChange = { viewModel.onIntent(LibraryIntent.UpdateSearch(it)) },
     onStatusFilterSelect = { viewModel.onIntent(LibraryIntent.SelectStatusFilter(it)) },
     onDeleteClip = { viewModel.onIntent(LibraryIntent.DeleteClip(it)) },
+    onOpenCloneStudio = onOpenCloneStudio,
   )
 }
 
@@ -104,6 +108,7 @@ fun LibraryScreenContent(
   onSearchChange: (String) -> Unit,
   onStatusFilterSelect: (ClipStatus?) -> Unit,
   onDeleteClip: (String) -> Unit,
+  onOpenCloneStudio: () -> Unit = {},
 ) {
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -140,7 +145,10 @@ fun LibraryScreenContent(
           clipCount = uiState.clips.size,
           engineReady = uiState.llmEngineState.mode == LlmEngineMode.LITERT_ON_DEVICE,
           backendLabel = uiState.llmEngineState.backend.label,
+          hasVoiceClone = uiState.hasVoiceClone,
+          hasVideoClone = uiState.hasVideoClone,
           onOpenModelManager = onOpenModelManager,
+          onOpenCloneStudio = onOpenCloneStudio,
           onQuickSpark = { onNewSpark("") },
         )
       }
@@ -245,7 +253,10 @@ private fun LibraryHeaderBanner(
   clipCount: Int,
   engineReady: Boolean,
   backendLabel: String,
+  hasVoiceClone: Boolean,
+  hasVideoClone: Boolean,
   onOpenModelManager: () -> Unit,
+  onOpenCloneStudio: () -> Unit,
   onQuickSpark: () -> Unit,
 ) {
   StudioHairlineCard(
@@ -320,6 +331,57 @@ private fun LibraryHeaderBanner(
           onClick = onQuickSpark,
           modifier = Modifier.testTag("header_new_spark_button"),
         )
+      }
+
+      Surface(
+        onClick = onOpenCloneStudio,
+        shape = RoundedCornerShape(12.dp),
+        color = if (hasVoiceClone && hasVideoClone) {
+          StudioSuccess.copy(alpha = 0.14f)
+        } else {
+          StudioInfo.copy(alpha = 0.12f)
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("library_clone_studio_badge"),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            modifier = Modifier.weight(1f),
+          ) {
+            Icon(
+              Icons.Outlined.FaceRetouchingNatural,
+              contentDescription = "Open Clone Studio",
+              tint = if (hasVoiceClone && hasVideoClone) StudioSuccess else MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = when {
+                hasVoiceClone && hasVideoClone -> "Voice & Video Ready"
+                hasVoiceClone -> "Voice Ready · Add Video"
+                hasVideoClone -> "Video Ready · Add Voice"
+                else -> "Set up Voice & Video"
+              },
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Text(
+            text = "Clone Studio",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
       }
     }
   }

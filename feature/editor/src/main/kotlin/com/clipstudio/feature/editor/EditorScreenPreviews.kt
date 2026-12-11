@@ -123,7 +123,8 @@ internal fun previewEditorSampleState(showExportSheet: Boolean = false): EditorU
     selectedResolution = ExportResolution.HD_1080_VERTICAL,
     selectedFrameRate = ExportFrameRate.FPS_30,
     avatarEnrolledOnDisk = true,
-    statusMessage = "3/4 beats voiced · Ditto portrait enrolled",
+    voiceCloneReady = true,
+    statusMessage = "3/4 beats voiced · Clones ready",
   )
 }
 

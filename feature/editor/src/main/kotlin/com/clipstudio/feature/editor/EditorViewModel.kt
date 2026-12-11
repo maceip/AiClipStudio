@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.media.player.ClipPlayerController
 import com.clipstudio.core.media.player.ClipPlayerState
@@ -57,6 +58,8 @@ data class EditorUiState(
   val isEnqueuingRender: Boolean = false,
   val statusMessage: String? = null,
   val avatarEnrolledOnDisk: Boolean = false,
+  val avatarPortraitPngPath: String? = null,
+  val voiceCloneReady: Boolean = false,
   val burnInLowerThird: Boolean = true,
   val compositionSummary: StudioCompositionPlan? = null,
 ) {
@@ -113,6 +116,7 @@ sealed interface EditorEffect {
 @HiltViewModel
 class EditorViewModel @Inject constructor(
   private val clipRepository: ClipRepository,
+  private val creatorCloneStore: CreatorCloneStore,
   private val settingsRepository: SettingsRepository,
   val playerController: ClipPlayerController,
   private val filmstripExtractor: FilmstripExtractor,
@@ -364,9 +368,15 @@ class EditorViewModel @Inject constructor(
         clipRepository.observeClip(clipId),
         clipRepository.observeBrollAssets(),
         playerController.state,
-      ) { clip, assets, playerState ->
-        Triple(clip, assets, playerState)
-      }.collect { (clip, assets, playerState) ->
+        creatorCloneStore.profile,
+      ) { clip, assets, playerState, cloneProfile ->
+        listOf(clip, assets, playerState, cloneProfile)
+      }.collect { tuple ->
+        val clip = tuple[0] as ClipProject?
+        @Suppress("UNCHECKED_CAST")
+        val assets = tuple[1] as List<BrollAsset>
+        val playerState = tuple[2] as ClipPlayerState
+        val cloneProfile = tuple[3] as com.clipstudio.core.model.CreatorCloneProfile
         if (clip != null) {
           val previousClip = _uiState.value.clip
           val previousUri = previousClip?.sourceVideoUri
@@ -395,9 +405,11 @@ class EditorViewModel @Inject constructor(
           val needsMetadataRefresh = previousClip != clip ||
             _uiState.value.trimRange != resolvedTrim ||
             _uiState.value.compositionSummary == null
-          val (avatarEnrolled, plan) = if (needsMetadataRefresh) {
+          val (avatarEnrolled, portraitPath, plan) = if (needsMetadataRefresh) {
             withContext(Dispatchers.IO) {
-              val enrolled = renderScheduler.isAvatarEnrolled(clip.id)
+              val enrolled = renderScheduler.isAvatarEnrolled(clip.id) || cloneProfile.hasVideoClone
+              val portrait = renderScheduler.resolveAvatarPortraitFile(clip.id)?.absolutePath
+                ?: cloneProfile.avatarPortraitPngPath
               val currentRes = _uiState.value.selectedResolution
               val currentFps = _uiState.value.selectedFrameRate
               val builtPlan = StudioFrameCanvasGenerator.buildCompositionPlan(
@@ -405,10 +417,14 @@ class EditorViewModel @Inject constructor(
                 resolution = currentRes,
                 frameRate = currentFps,
               )
-              enrolled to builtPlan
+              Triple(enrolled, portrait, builtPlan)
             }
           } else {
-            _uiState.value.avatarEnrolledOnDisk to _uiState.value.compositionSummary
+            Triple(
+              _uiState.value.avatarEnrolledOnDisk || cloneProfile.hasVideoClone,
+              _uiState.value.avatarPortraitPngPath ?: cloneProfile.avatarPortraitPngPath,
+              _uiState.value.compositionSummary,
+            )
           }
           _uiState.update {
             it.copy(
@@ -419,6 +435,8 @@ class EditorViewModel @Inject constructor(
               filmstripFrames = clearedFilmstrip,
               selectedBeatId = it.selectedBeatId ?: clip.beats.firstOrNull()?.id,
               avatarEnrolledOnDisk = avatarEnrolled,
+              avatarPortraitPngPath = portraitPath,
+              voiceCloneReady = cloneProfile.hasVoiceClone,
               compositionSummary = plan,
             )
           }
@@ -431,18 +449,23 @@ class EditorViewModel @Inject constructor(
     val state = _uiState.value
     val clip = state.clip ?: return
     viewModelScope.launch {
-      val (enrolled, plan) = withContext(Dispatchers.IO) {
-        val avatarEnrolled = renderScheduler.isAvatarEnrolled(clip.id)
+      val cloneProfile = creatorCloneStore.profile.first()
+      val (enrolled, portraitPath, plan) = withContext(Dispatchers.IO) {
+        val avatarEnrolled = renderScheduler.isAvatarEnrolled(clip.id) || cloneProfile.hasVideoClone
+        val portrait = renderScheduler.resolveAvatarPortraitFile(clip.id)?.absolutePath
+          ?: cloneProfile.avatarPortraitPngPath
         val builtPlan = StudioFrameCanvasGenerator.buildCompositionPlan(
           clip = clip.copy(trimRange = state.trimRange),
           resolution = state.selectedResolution,
           frameRate = state.selectedFrameRate,
         )
-        avatarEnrolled to builtPlan
+        Triple(avatarEnrolled, portrait, builtPlan)
       }
       _uiState.update {
         it.copy(
           avatarEnrolledOnDisk = enrolled,
+          avatarPortraitPngPath = portraitPath,
+          voiceCloneReady = cloneProfile.hasVoiceClone,
           compositionSummary = plan,
         )
       }

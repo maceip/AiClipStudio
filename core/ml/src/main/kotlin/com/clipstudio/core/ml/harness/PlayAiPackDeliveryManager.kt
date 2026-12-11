@@ -110,7 +110,7 @@ class PlayAiPackDeliveryManager @Inject constructor(
     refreshPackLocationsOnly()
     val sdk = manager
       ?: return@withContext Result.failure(
-        IllegalStateException("Play AI Delivery unavailable (sideloaded install). Use Direct HTTPS or adb push."),
+        IllegalStateException("Play AI Delivery unavailable on this build — using local and direct HTTPS weights instead."),
       )
     val statesResult = suspendCancellableCoroutine<Result<Map<String, PlayAiPackState>>> { cont ->
       runCatching {
@@ -121,13 +121,19 @@ class PlayAiPackDeliveryManager @Inject constructor(
             cont.resume(Result.success(_packStates.value))
           }
           .addOnFailureListener { err ->
-            cont.resume(Result.failure(err))
+            cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
           }
       }.onFailure { err ->
-        cont.resume(Result.failure(err))
+        cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
       }
     }
     statesResult
+  }
+
+  fun resolvedPackDirectories(): List<File> = ALL_PACK_NAMES.mapNotNull { packName ->
+    val location = runCatching { manager?.getPackLocation(packName) }.getOrNull()
+    val path = location?.assetsPath() ?: location?.path()
+    path?.let(::File)?.takeIf { it.isDirectory }
   }
 
   fun hasPacksNeedingUserConfirmation(): Boolean = _packStates.value.values.any { state ->
@@ -309,6 +315,24 @@ class PlayAiPackDeliveryManager @Inject constructor(
         }
       }
       return copiedAny
+    }
+
+    fun formatFriendlyPlayError(error: Throwable?): String {
+      val raw = error?.message.orEmpty()
+      val isKnownUnavailable = raw.contains("-100") ||
+        raw.contains("INTERNAL_ERROR", ignoreCase = true) ||
+        raw.contains("APP_UNAVAILABLE", ignoreCase = true) ||
+        raw.contains("PACK_UNAVAILABLE", ignoreCase = true) ||
+        raw.contains("ACCESS_DENIED", ignoreCase = true) ||
+        raw.contains("API_NOT_AVAILABLE", ignoreCase = true) ||
+        raw.contains("AssetPackException", ignoreCase = true)
+      if (isKnownUnavailable || raw.contains("developer.android.com", ignoreCase = true)) {
+        return "Play AI Pack service unavailable on this sideloaded/unregistered build — using local and direct HTTPS weights instead."
+      }
+      val sanitized = raw.replace(Regex("https?://\\S+"), "").replace(Regex("\\s+"), " ").trim()
+      return sanitized.ifBlank {
+        "Play AI Pack sync unavailable on this build — using local and direct HTTPS weights."
+      }
     }
   }
 }
