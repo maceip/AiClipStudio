@@ -62,6 +62,7 @@ fun CloneStudioScreenContent(
   onCaptureSelfie: () -> Unit,
   onPickPhoto: () -> Unit,
   onRedoAvatar: () -> Unit,
+  onKeepAvatar: () -> Unit = {},
   onToggleTalkingPreview: () -> Unit,
   onShowAvatarStep: () -> Unit,
   onDone: () -> Unit,
@@ -98,6 +99,7 @@ fun CloneStudioScreenContent(
           onCaptureSelfie = onCaptureSelfie,
           onPickPhoto = onPickPhoto,
           onRedoAvatar = onRedoAvatar,
+          onKeepAvatar = onKeepAvatar,
           onToggleTalkingPreview = onToggleTalkingPreview,
           onDone = onDone,
           cameraViewContent = cameraViewContent,
@@ -311,6 +313,7 @@ private fun AvatarCloneStep(
   onCaptureSelfie: () -> Unit,
   onPickPhoto: () -> Unit,
   onRedoAvatar: () -> Unit,
+  onKeepAvatar: () -> Unit = {},
   onToggleTalkingPreview: () -> Unit,
   onDone: () -> Unit,
   cameraViewContent: @Composable () -> Unit,
@@ -326,7 +329,7 @@ private fun AvatarCloneStep(
   }
 
   val portrait = uiState.drivenAvatarBitmap ?: uiState.portraitCropBitmap
-  val hasClone = uiState.cloneProfile.hasVideoClone
+  val hasClone = uiState.cloneProfile.hasVideoClone && !uiState.isReplacingAvatar
 
   if (uiState.isCameraActive || portrait != null) {
     Box(
@@ -410,6 +413,9 @@ private fun AvatarCloneStep(
         icon = Icons.Outlined.PhotoLibrary,
         modifier = Modifier.fillMaxWidth().testTag("avatar_pick"),
       )
+      if (uiState.isReplacingAvatar) {
+        TextButton(onClick = onKeepAvatar, modifier = Modifier.testTag("avatar_keep_current")) { Text("Keep current photo") }
+      }
     }
   }
 }

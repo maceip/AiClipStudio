@@ -173,6 +173,8 @@ data class CloneStudioUiState(
   val avatarStatusMessage: String? = null,
   val voiceError: String? = null,
   val avatarError: String? = null,
+  /** The creator asked for a different photo; the current avatar stays until a new one is built. */
+  val isReplacingAvatar: Boolean = false,
 ) {
   /** A voice counts as cloned only once it has been encoded for the speech model. */
   val isVoiceCloned: Boolean
@@ -627,17 +629,46 @@ class CloneStudioViewModel @Inject constructor(
         _uiState.update {
           it.copy(
             isEnrollingAvatar = false,
+            isReplacingAvatar = false,
             avatarStatusMessage = null,
           )
         }
       }.onFailure { err ->
+        val saved = savedPortraitBitmap()
         _uiState.update {
           it.copy(
             isEnrollingAvatar = false,
             avatarStatusMessage = null,
+            // The picture shown is always the avatar that is really saved.
+            portraitCropBitmap = saved ?: it.portraitCropBitmap.takeIf { _ -> !it.cloneProfile.hasVideoClone },
             avatarError = err.message ?: "Your avatar could not be built.",
           )
         }
+      }
+    }
+  }
+
+  private suspend fun savedPortraitBitmap(): Bitmap? {
+    val path = _uiState.value.cloneProfile.avatarPortraitPngPath?.takeIf { File(it).isFile } ?: return null
+    return withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+  }
+
+  /** Opens the photo chooser. The current avatar is kept until a new one has been built. */
+  fun startReplacingAvatar() {
+    stopTalkingPreview()
+    _uiState.update { it.copy(isReplacingAvatar = true, avatarError = null, avatarStatusMessage = null) }
+  }
+
+  fun keepCurrentAvatar() {
+    viewModelScope.launch {
+      val saved = savedPortraitBitmap()
+      _uiState.update {
+        it.copy(
+          isReplacingAvatar = false,
+          isCameraActive = false,
+          avatarError = null,
+          portraitCropBitmap = saved ?: it.portraitCropBitmap,
+        )
       }
     }
   }
@@ -881,7 +912,8 @@ fun CloneStudioScreen(
         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
       )
     },
-    onRedoAvatar = viewModel::clearVideoClone,
+    onRedoAvatar = viewModel::startReplacingAvatar,
+    onKeepAvatar = viewModel::keepCurrentAvatar,
     onToggleTalkingPreview = viewModel::toggleTalkingClonePreview,
     onShowAvatarStep = onShowAvatarStep,
     onDone = onDone,
