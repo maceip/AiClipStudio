@@ -440,17 +440,48 @@ class SparkViewModel @Inject constructor(
     if (state.beats.isEmpty()) return
     viewModelScope.launch {
       val totalDuration = state.beats.sumOf { it.durationMs }.coerceAtLeast(12_000L)
-      val project = ClipProject(
-        id = state.draftClipId,
-        title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
-        ideaPrompt = state.ideaInput.trim(),
-        deskTag = state.deskTag,
-        status = ClipStatus.SCRIPTED,
-        beats = state.beats.mapIndexed { idx, b -> b.copy(orderIndex = idx) },
-        trimRange = TrimRange(startMs = 0L, endMs = totalDuration),
-        attachedOverlayIds = listOf("overlay-lower-third-breaking"),
-        accentSeed = state.draftClipId.hashCode(),
-      )
+      val title = state.clipTitle.ifBlank { state.ideaInput.take(48) }
+      val existing = clipRepository.getClip(state.draftClipId)
+      val project = if (existing == null) {
+        ClipProject(
+          id = state.draftClipId,
+          title = title,
+          ideaPrompt = state.ideaInput.trim(),
+          deskTag = state.deskTag,
+          status = ClipStatus.SCRIPTED,
+          beats = state.beats.mapIndexed { idx, b -> b.copy(orderIndex = idx) },
+          trimRange = TrimRange(startMs = 0L, endMs = totalDuration),
+          attachedOverlayIds = listOf("overlay-lower-third-breaking"),
+          accentSeed = state.draftClipId.hashCode(),
+        )
+      } else {
+        // Saving the script again must not throw away work done on the clip since: a beat keeps
+        // its recorded or generated voice as long as its words are unchanged.
+        val saved = existing.beats.associateBy { it.id }
+        val merged = state.beats.mapIndexed { idx, b ->
+          val old = saved[b.id]
+          val keepVoice = old != null && old.narration.trim() == b.narration.trim()
+          b.copy(
+            orderIndex = idx,
+            voiceoverPath = if (keepVoice) old!!.voiceoverPath else null,
+            durationMs = if (keepVoice) old!!.durationMs else b.durationMs,
+          )
+        }
+        val scriptUnchanged = merged.size == existing.beats.size &&
+          merged.all { m -> saved[m.id]?.let { it.narration.trim() == m.narration.trim() && it.orderIndex == m.orderIndex } == true }
+        existing.copy(
+          title = title,
+          ideaPrompt = state.ideaInput.trim(),
+          deskTag = state.deskTag,
+          beats = merged,
+          status = when {
+            scriptUnchanged -> existing.status
+            merged.any { !it.voiceoverPath.isNullOrBlank() } -> ClipStatus.VOICED
+            else -> ClipStatus.SCRIPTED
+          },
+          trimRange = if (scriptUnchanged) existing.trimRange else TrimRange(0L, merged.sumOf { it.durationMs }.coerceAtLeast(12_000L)),
+        )
+      }
       clipRepository.saveClip(project)
       if (toVoice) {
         _effects.emit(SparkEffect.NavigateToVoice(project.id))

@@ -45,16 +45,15 @@ class ClipRepository @Inject constructor(
 ) {
   private val seedMutex = Mutex()
   private var seeded = false
+  private val LEGACY_SAMPLE_CLIP_IDS = listOf("clip-metro-solar", "clip-ondevice-ai", "clip-night-markets")
 
   suspend fun ensureSeeded() {
     if (seeded) return
     seedMutex.withLock {
       if (seeded) return
-      if (clipDao.countClips() == 0) {
-        StudioSeedCatalog.starterClips().forEach { clip ->
-          clipDao.upsertClipWithBeats(clip.toEntity(), clip.beats.map { it.toEntity() })
-        }
-      }
+      // The library only ever holds clips the user made. Earlier builds inserted three sample
+      // stories; remove them from existing installs.
+      LEGACY_SAMPLE_CLIP_IDS.forEach { clipDao.deleteClip(it) }
       if (brollDao.countAssets() == 0) {
         brollDao.upsertAssets(StudioSeedCatalog.defaultBrollAssets().map { it.toEntity() })
       }

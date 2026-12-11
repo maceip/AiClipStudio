@@ -17,6 +17,7 @@ import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.data.db.StudioSeedCatalog
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmSamplerConfig
 import com.clipstudio.core.model.LlmTokenEvent
@@ -48,12 +49,13 @@ class LibraryViewModelTest {
   private val testDispatcher = StandardTestDispatcher()
   private lateinit var clipDao: FakeLibraryClipDao
   private lateinit var viewModel: LibraryViewModel
+  private lateinit var clipRepository: ClipRepository
 
   @Before
   fun setUp() {
     Dispatchers.setMain(testDispatcher)
     clipDao = FakeLibraryClipDao()
-    val clipRepository = ClipRepository(clipDao, FakeLibraryBrollDao())
+    clipRepository = ClipRepository(clipDao, FakeLibraryBrollDao())
     val modelRepository = ModelRepository(FakeLibraryModelDao())
     viewModel = LibraryViewModel(clipRepository, modelRepository, StubLlmEngine(), StubCreatorCloneStore())
   }
@@ -64,14 +66,17 @@ class LibraryViewModelTest {
   }
 
   @Test
-  fun seedsStarterClipsAndFiltersBySearchAndStatus() = runTest(testDispatcher) {
+  fun freshLibraryIsEmptyAndFiltersTheUsersOwnClips() = runTest(testDispatcher) {
     viewModel.uiState.test {
       awaitItem() // initial loading state
       advanceUntilIdle()
+      val fresh = expectMostRecentItem()
+      assertFalse(fresh.isLoading)
+      assertEquals("a new library must not contain clips the user did not make", 0, fresh.clips.size)
 
-      val loaded = expectMostRecentItem()
-      assertFalse(loaded.isLoading)
-      assertEquals(3, loaded.clips.size)
+      StudioSeedCatalog.starterClips().forEach { clipRepository.saveClip(it.copy(id = "user-" + it.id)) }
+      advanceUntilIdle()
+      assertEquals(3, expectMostRecentItem().clips.size)
 
       viewModel.onIntent(LibraryIntent.UpdateSearch("Solar"))
       advanceUntilIdle()
@@ -93,6 +98,8 @@ class LibraryViewModelTest {
   fun deleteClipRemovesItemFromObservedLibrary() = runTest(testDispatcher) {
     viewModel.uiState.test {
       awaitItem()
+      advanceUntilIdle()
+      StudioSeedCatalog.starterClips().forEach { clipRepository.saveClip(it.copy(id = "user-" + it.id)) }
       advanceUntilIdle()
       val loaded = expectMostRecentItem()
       val targetId = loaded.clips.first().id
