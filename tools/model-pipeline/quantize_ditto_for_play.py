@@ -70,7 +70,8 @@ def main() -> int:
         )
         print(f"Quantizing {src.name} with {args.recipe}...")
         qt = quantizer.Quantizer(float_model=str(backup), quantization_recipe=selected_recipe)
-        qt.quantize(serialize_to_path=str(tmp_out))
+        # ai-edge-quantizer >= 0.5 returns a QuantizationResult instead of taking serialize_to_path.
+        qt.quantize().export_model(str(tmp_out), overwrite=True)
 
         rc = inspect_tflite(str(tmp_out))
         if rc != 0:
