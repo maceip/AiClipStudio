@@ -11,4 +11,8 @@ if [[ ! -x "${VENV_DIR}/bin/python" ]]; then
 fi
 
 export PORT="${PORT:-8787}"
-exec "${VENV_DIR}/bin/python" "${ROOT_DIR}/tools/journey-review/server.py"
+if [[ $# -ge 1 ]]; then
+  export ANDROID_PROJECT_DIR="$1"
+  shift
+fi
+exec "${VENV_DIR}/bin/python" "${ROOT_DIR}/tools/journey-review/server.py" --project-dir "${ANDROID_PROJECT_DIR:-${ROOT_DIR}}" "$@"

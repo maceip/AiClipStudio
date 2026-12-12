@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AiClipStudio — Compose Preview User Journey (Current vs Proposed)</title>
+  <title>HUMAN REVIEW PANEL</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Goldman:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #0b0d0f;
@@ -17,8 +20,9 @@
       --muted: #93a0ad;
       --danger: #ff6464;
       --info: #38bdf8;
-      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --title-font: "Goldman", sans-serif;
+      --sans: "Inter", sans-serif;
+      --mono: "Inter", sans-serif;
     }
 
     * { box-sizing: border-box; }
@@ -74,33 +78,30 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-      padding-bottom: 10px;
+      gap: 12px;
+      flex-wrap: nowrap;
+      padding-bottom: 8px;
+    }
+
+    .brand {
+      min-width: 0;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: 17.5px;
+      font-family: var(--title-font);
+      font-size: 20px;
       font-weight: 700;
-      letter-spacing: -0.015em;
-    }
-    .live-status-text {
-      margin-top: 2px;
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--muted);
-    }
-    .live-status-text strong {
-      color: var(--accent);
-      font-weight: 600;
+      letter-spacing: 0.04em;
+      line-height: 1.15;
+      white-space: nowrap;
     }
 
     .global-actions {
       display: flex;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
+      flex-shrink: 0;
     }
 
     .nav-row {
@@ -186,43 +187,126 @@
       padding: 18px 20px 88px;
     }
 
+    #viewsPane .anno-toolbar {
+      margin-top: 26px;
+    }
+    #drawToolbar {
+      justify-content: center;
+      margin-top: 12px;
+      margin-bottom: 10px;
+      padding-bottom: 4px;
+      border-bottom: none;
+    }
     .anno-toolbar {
+      position: relative;
+      z-index: 65;
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: flex-start;
       gap: 14px;
-      flex-wrap: wrap;
-      padding-bottom: 12px;
-      margin-bottom: 18px;
+      padding-top: 6px;
+      padding-bottom: 10px;
+      margin-bottom: 16px;
       border-bottom: 1px solid var(--border);
     }
     .anno-tools-left {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      flex-wrap: wrap;
-    }
-    .color-dots {
       display: inline-flex;
       align-items: center;
+      gap: 10px;
+      flex-wrap: nowrap;
+    }
+    .icon-tool-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .icon-tool-tabs button {
+      width: 34px;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 0;
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 120ms ease, border-color 120ms ease;
+    }
+    .icon-tool-tabs button:hover {
+      color: var(--text);
+    }
+    .icon-tool-tabs button.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    .icon-tool-tabs svg {
+      width: 18px;
+      height: 18px;
+      display: block;
+    }
+
+    .color-picker-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      margin-left: 4px;
+    }
+    .color-trigger {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.9);
+      padding: 0;
+      cursor: pointer;
+      transition: transform 120ms ease;
+    }
+    .color-trigger:hover {
+      transform: scale(1.1);
+    }
+    .color-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 50%;
+      transform: translateX(-50%) translateY(6px) scale(0.92);
+      transform-origin: bottom center;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
       gap: 7px;
+      padding: 6px 9px;
+      border-radius: 999px;
+      background: rgba(21, 26, 30, 0.96);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease, transform 140ms ease;
+      z-index: 95;
+      scroll-margin-top: 140px;
+    }
+    .color-popover.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0) scale(1);
     }
     .color-dot {
-      width: 17px;
-      height: 17px;
+      width: 18px;
+      height: 18px;
       border-radius: 50%;
       border: 2px solid transparent;
       padding: 0;
       cursor: pointer;
       transition: transform 120ms ease;
     }
+    .color-dot:hover {
+      transform: scale(1.12);
+    }
     .color-dot.active {
       border-color: #ffffff;
-      transform: scale(1.15);
-    }
-    .anno-hint {
-      font-size: 12px;
-      color: var(--muted);
     }
 
     section.step-section {
@@ -608,8 +692,8 @@
     .toast {
       position: fixed;
       right: 20px;
-      bottom: 20px;
-      z-index: 80;
+      bottom: 64px;
+      z-index: 95;
       background: var(--surface-2);
       border: 1px solid var(--border);
       color: var(--text);
@@ -621,6 +705,285 @@
       transition: opacity 150ms ease;
     }
     .toast.show { opacity: 1; }
+
+    /* Live Cross-Agent & Chat Cognizance Pulse + Popover (Active Across All Views & Tabs) */
+    .cognizance-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      min-width: 0;
+    }
+    .cognizance-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      max-width: 240px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cognizance-trigger:hover { color: var(--text); }
+    .cognizance-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+      box-shadow: 0 0 8px rgba(196, 248, 42, 0.8);
+    }
+    .cognizance-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .cognizance-drawer {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      width: min(380px, 88vw);
+      max-height: 320px;
+      overflow-y: auto;
+      background: rgba(18, 23, 28, 0.96);
+      backdrop-filter: blur(22px) saturate(150%);
+      -webkit-backdrop-filter: blur(22px) saturate(150%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+      padding: 10px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 98;
+    }
+    .cognizance-drawer.open { display: flex; }
+    .cog-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 7px 9px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.035);
+      font-size: 12px;
+      cursor: default;
+    }
+    .cog-item.clickable { cursor: pointer; }
+    .cog-item.clickable:hover { background: rgba(196, 248, 42, 0.09); }
+    .cog-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+    }
+    .cog-summary {
+      color: var(--text);
+      line-height: 1.38;
+      word-break: break-word;
+    }
+
+    .icon-action-btn {
+      width: 30px;
+      height: 30px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 0;
+      border-radius: 8px;
+    }
+    .icon-action-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+    .icon-action-btn svg { width: 16px; height: 16px; }
+
+    /* Horizontal Sliding 2-Tab Viewport (Tab 1: VIEWS, Tab 2: DRAW) */
+    .viewport-slider {
+      width: 100%;
+      overflow-x: clip;
+      overflow-y: visible;
+    }
+    .viewport-track {
+      display: flex;
+      width: 200%;
+      align-items: flex-start;
+      transform: translate3d(0%, 0, 0);
+      transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+    .viewport-track.tab-draw {
+      transform: translate3d(-50%, 0, 0);
+    }
+    .tab-pane {
+      width: 50%;
+      flex-shrink: 0;
+    }
+    .pane-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 16px 20px 96px;
+    }
+
+    /* DRAW Tab Popovers & Empty Canvas */
+    .tool-pop-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+    .mini-up-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 50%;
+      transform: translateX(-50%) translateY(6px) scale(0.92);
+      transform-origin: bottom center;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 4px;
+      padding: 5px;
+      border-radius: 12px;
+      background: rgba(21, 26, 30, 0.96);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease, transform 140ms ease;
+      z-index: 95;
+    }
+    .mini-up-popover.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0) scale(1);
+    }
+    .mini-up-popover button {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .mini-up-popover button:hover,
+    .mini-up-popover button.active {
+      color: var(--accent);
+      background: rgba(196, 248, 42, 0.1);
+    }
+    .mini-up-popover svg { width: 16px; height: 16px; }
+
+    .draw-stage {
+      position: relative;
+      width: 100%;
+      height: clamp(440px, 66vh, 740px);
+      background: #0d1115;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      cursor: crosshair;
+    }
+    .draw-stage.erase-mode { cursor: cell; }
+    .draw-stage svg#drawSvg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .draw-selected {
+      filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.75));
+    }
+    .draw-note-bar {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    .draw-note-bar input {
+      flex: 1;
+      height: 36px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      padding: 0 14px;
+      outline: none;
+    }
+    .draw-note-bar input:focus { border-color: var(--accent); }
+
+    /* Thin Floating Liquid Glass Pill Tab Bar */
+    .liquid-glass-dock {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 90;
+      height: 36px;
+      min-width: 188px;
+      padding: 3px;
+      border-radius: 999px;
+      display: inline-grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: center;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.045) 100%);
+      backdrop-filter: blur(26px) saturate(180%);
+      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.28),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+        0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+    .liquid-glass-thumb {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      left: 3px;
+      width: calc(50% - 3px);
+      border-radius: 999px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.08) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+      transform: translate3d(0%, 0, 0);
+      transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+    .liquid-glass-dock[data-active-tab="draw"] .liquid-glass-thumb {
+      transform: translate3d(100%, 0, 0);
+    }
+    .liquid-glass-dock button {
+      position: relative;
+      z-index: 1;
+      height: 100%;
+      border: none;
+      background: transparent;
+      color: rgba(238, 242, 245, 0.68);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      padding: 0 18px;
+      cursor: pointer;
+      border-radius: 999px;
+      transition: color 160ms ease;
+    }
+    .liquid-glass-dock button.active {
+      color: #ffffff;
+    }
   </style>
 </head>
 <body>
@@ -629,52 +992,201 @@
     <div class="header-inner">
       <div class="top-row">
         <div class="brand">
-          <h1>AiClipStudio — User Journey (Current vs Proposed Compose Previews)</h1>
-          <div id="liveStatusText" class="live-status-text">Connecting to live Compose Preview & Antigravity SDK server…</div>
+          <h1 id="panelTitle">HUMAN REVIEW PANEL</h1>
         </div>
         <div class="global-actions">
-          <button id="rerenderBtn" class="btn" type="button">Re-render Previews</button>
-          <button id="cancelAgentBtn" class="btn btn-danger" type="button" style="display:none;">Stop Antigravity</button>
-          <button id="copyAllBtn" class="btn btn-primary" type="button">Copy All Feedback</button>
-          <button id="downloadJsonBtn" class="btn" type="button">Export JSON</button>
+          <div class="cognizance-wrap" id="cognizanceWrap">
+            <button type="button" id="cognizanceTrigger" class="cognizance-trigger" title="Live chat & cross-agent activity">
+              <span class="cognizance-dot"></span>
+              <span id="cognizanceHeadline" class="cognizance-label">Live sync</span>
+            </button>
+            <div id="cognizanceDrawer" class="cognizance-drawer"></div>
+          </div>
+          <button id="switchProjectBtn" class="icon-action-btn" type="button" aria-label="Switch Android project" title="Switch Android project">
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 5C2.5 4.17 3.17 3.5 4 3.5H7.2L8.8 5.2H14C14.83 5.2 15.5 5.87 15.5 6.7V13.5C15.5 14.33 14.83 15 14 15H4C3.17 15 2.5 14.33 2.5 13.5V5Z" />
+            </svg>
+          </button>
+          <button id="cancelAgentBtn" class="btn btn-danger" type="button" style="display:none;">Stop</button>
         </div>
       </div>
 
-      <div class="nav-row">
+      <div class="nav-row" id="viewsNavRow">
         <div class="step-nav-wrap">
           <button id="prevStepBtn" class="btn btn-text" type="button" title="Previous screen">←</button>
           <nav class="underline-tabs" id="stepJumpTabs"></nav>
           <button id="nextStepBtn" class="btn btn-text" type="button" title="Next screen">→</button>
         </div>
         <div class="underline-tabs">
-          <button id="toggleAllStepsBtn" type="button">Show All 12</button>
+          <button id="toggleAllStepsBtn" type="button">All 12</button>
         </div>
       </div>
     </div>
   </header>
 
-  <main>
-    <div class="anno-toolbar">
-      <div class="anno-tools-left">
-        <div class="underline-tabs" id="annoToolTabs">
-          <button type="button" data-tool="arrow" class="active">Draw Arrow</button>
-          <button type="button" data-tool="text">Add Text</button>
-          <button type="button" data-tool="move">Move / Edit</button>
-        </div>
-        <div class="color-dots" id="colorPalette">
-          <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
-          <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
-          <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
-          <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
+  <div class="viewport-slider" id="viewportSlider">
+    <div class="viewport-track" id="viewportTrack">
+      <!-- TAB 1: COMPOSE PREVIEW VIEWS -->
+      <div class="tab-pane" id="viewsPane">
+        <div class="pane-inner">
+          <div class="anno-toolbar">
+            <div class="anno-tools-left">
+              <div class="icon-tool-tabs" id="annoToolTabs">
+                <button type="button" data-tool="arrow" class="active" aria-label="Draw arrow" title="Draw arrow">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 14L14 4" />
+                    <path d="M6.5 4H14V11.5" />
+                  </svg>
+                </button>
+                <button type="button" data-tool="text" aria-label="Add text" title="Add text">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3.5 4H14.5" />
+                    <path d="M9 4V14.5" />
+                    <path d="M6.5 14.5H11.5" />
+                  </svg>
+                </button>
+                <button type="button" data-tool="move" aria-label="Move or edit" title="Move or edit">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 2V16" />
+                    <path d="M2 9H16" />
+                    <path d="M6.75 4.25L9 2L11.25 4.25" />
+                    <path d="M6.75 13.75L9 16L11.25 13.75" />
+                    <path d="M4.25 6.75L2 9L4.25 11.25" />
+                    <path d="M13.75 6.75L16 9L13.75 11.25" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="color-picker-wrap" id="colorPickerWrap">
+                <button type="button" id="activeColorTrigger" class="color-trigger" style="background:#C4F82A;" aria-label="Annotation color" title="Color"></button>
+                <div class="color-popover" id="colorPalette">
+                  <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
+                  <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
+                  <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
+                  <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="detailSectionsContainer"></div>
         </div>
       </div>
-      <div class="anno-hint">
-        Global Voice & Avatar Clones configured once in Clones · Drag on either screen to draw an arrow · Double-click to label · <a href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/ux_storybook.html?v=4" target="_blank" rel="noopener">Swarm Archive (12 Docs)</a>
+
+      <!-- TAB 2: EMPTY DRAW CANVAS -->
+      <div class="tab-pane" id="drawPane">
+        <div class="pane-inner">
+          <div class="draw-stage" id="drawStage">
+            <svg id="drawSvg" viewBox="0 0 1000 700" preserveAspectRatio="none"></svg>
+          </div>
+
+          <div class="anno-toolbar" id="drawToolbar">
+            <div class="anno-tools-left">
+              <div class="icon-tool-tabs" id="drawToolTabs">
+                <!-- Pen -->
+                <button type="button" data-draw-tool="pen" class="active" aria-label="Pen" title="Pen">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12.8 2.8L15.2 5.2L6.2 14.2L3 15L3.8 11.8L12.8 2.8Z" />
+                  </svg>
+                </button>
+              </div>
+
+              <!-- Color (single color dot -> pops upward) -->
+              <div class="color-picker-wrap" id="drawColorPickerWrap">
+                <button type="button" id="drawColorTrigger" class="color-trigger" style="background:#C4F82A;" aria-label="Draw color" title="Color"></button>
+                <div class="color-popover" id="drawColorPalette">
+                  <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
+                  <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
+                  <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
+                  <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
+                </div>
+              </div>
+
+              <div class="icon-tool-tabs" id="drawToolTabsSecondary">
+                <!-- Shapes (pops upward Rect / Circle) -->
+                <div class="tool-pop-wrap" id="drawShapeWrap">
+                  <button type="button" id="drawShapeBtn" data-draw-tool="shape" aria-label="Shapes" title="Shapes">
+                    <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="2.8" y="3" width="7.8" height="7.8" rx="1.4" />
+                      <circle cx="11.8" cy="11.8" r="3.6" />
+                    </svg>
+                  </button>
+                  <div class="mini-up-popover" id="drawShapePopover">
+                    <button type="button" data-shape-kind="ellipse" aria-label="Circle" title="Circle">
+                      <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="9" r="5.5" /></svg>
+                    </button>
+                    <button type="button" data-shape-kind="rect" class="active" aria-label="Rectangle" title="Rectangle">
+                      <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4" width="11" height="10" rx="1.6" /></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Arrow -->
+                <button type="button" data-draw-tool="arrow" aria-label="Arrow" title="Arrow">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 14L14 4" />
+                    <path d="M6.5 4H14V11.5" />
+                  </svg>
+                </button>
+
+                <!-- Layering (pops upward Bring Forward / Send Backward) -->
+                <div class="tool-pop-wrap" id="drawLayerWrap">
+                  <button type="button" id="drawLayerBtn" aria-label="Layering" title="Layering">
+                    <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 2.8L15.2 6.2L9 9.6L2.8 6.2L9 2.8Z" />
+                      <path d="M2.8 9.6L9 13L15.2 9.6" />
+                      <path d="M2.8 12.6L9 16L15.2 12.6" />
+                    </svg>
+                  </button>
+                  <div class="mini-up-popover" id="drawLayerPopover">
+                    <button type="button" id="drawLayerFrontBtn" aria-label="Bring forward" title="Bring forward">
+                      <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M9 14V4" /><path d="M5 8L9 4L13 8" />
+                      </svg>
+                    </button>
+                    <button type="button" id="drawLayerBackBtn" aria-label="Send backward" title="Send backward">
+                      <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M9 4V14" /><path d="M5 10L9 14L13 10" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Erase -->
+                <button type="button" data-draw-tool="erase" aria-label="Erase" title="Erase">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M7.2 14.8H14.8" />
+                    <path d="M3.2 10.8L10.4 3.6C11 3 12 3 12.6 3.6L14.8 5.8C15.4 6.4 15.4 7.4 14.8 8L8 14.8H5.4L3.2 12.6C2.6 12 2.6 11.4 3.2 10.8Z" />
+                  </svg>
+                </button>
+
+                <!-- Undo -->
+                <button type="button" id="drawUndoBtn" aria-label="Undo" title="Undo">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6.2 5.2L3 8.4L6.2 11.6" />
+                    <path d="M3.2 8.4H10.6C13 8.4 14.8 10.1 14.8 12.4C14.8 13.4 14.4 14.2 13.8 14.8" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <form class="draw-note-bar" id="drawCommentForm">
+            <input type="text" name="comment" placeholder="Send sketch note…" autocomplete="off" />
+            <button type="submit" class="btn btn-primary">Send</button>
+          </form>
+          <div class="thread-list" data-thread-list="_draw"></div>
+        </div>
       </div>
     </div>
+  </div>
 
-    <div id="detailSectionsContainer"></div>
-  </main>
+  <!-- Thin Floating Liquid Glass Pill Tab Bar -->
+  <nav class="liquid-glass-dock" id="bottomGlassDock" data-active-tab="views" aria-label="View mode">
+    <div class="liquid-glass-thumb"></div>
+    <button type="button" data-main-tab="views" class="active">VIEWS</button>
+    <button type="button" data-main-tab="draw">DRAW</button>
+  </nav>
 
   <div id="toast" class="toast"></div>
 
@@ -1030,15 +1542,25 @@
     const LOCAL_STORAGE_KEY = "aiclipstudio_journey_review_v2";
     const appState = {
       liveServer: false,
+      projectName: "",
+      projectDir: "",
       antigravityAuth: "Static Mode",
       sidecarConnected: false,
       isRendering: false,
       activeStepId: null,
+      mainTab: "views",
       selectedIndex: 0,
       showAllSteps: false,
       activeTool: "arrow",
       activeColor: "#C4F82A",
       selectedAnnoId: null,
+      drawTool: "pen",
+      drawShapeKind: "rect",
+      drawColor: "#C4F82A",
+      drawItems: [],
+      drawUndoStack: [],
+      selectedDrawId: null,
+      cognizance: [],
       steps: FALLBACK_STEPS,
       versions: {},
       boundsCache: {},
@@ -1053,6 +1575,7 @@
         const parsed = JSON.parse(raw);
         if (parsed.annotations) appState.annotations = parsed.annotations;
         if (parsed.comments) appState.comments = parsed.comments;
+        if (Array.isArray(parsed.drawItems)) appState.drawItems = parsed.drawItems;
       } catch (_) {}
     }
 
@@ -1060,7 +1583,8 @@
       try {
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({
           annotations: appState.annotations,
-          comments: appState.comments
+          comments: appState.comments,
+          drawItems: appState.drawItems
         }));
       } catch (_) {}
     }
@@ -1131,6 +1655,7 @@
       if (!tree || !tree.width || !tree.height || !Array.isArray(tree.components)) return null;
       const px = (xPct / 100) * tree.width;
       const py = (yPct / 100) * tree.height;
+      const fw = new Set(["LazyLayout.kt", "LazyDsl.kt", "Box.kt", "Column.kt", "Row.kt", "Scaffold.kt", "Surface.kt", "SubcomposeLayout.kt"]);
       let best = null;
       function walk(nodes) {
         for (const n of nodes) {
@@ -1138,10 +1663,12 @@
           if (b && px >= b.left && px <= b.right && py >= b.top && py <= b.bottom) {
             const area = Math.max(1, (b.right - b.left) * (b.bottom - b.top));
             const src = n.sourceLocation;
-            const loc = src && src.fileName ? `${src.fileName}:${src.lineNumber}` : "";
+            const fname = src && src.fileName ? src.fileName : "";
+            const loc = fname ? `${fname}:${src.lineNumber}` : "";
+            const isProjLoc = Boolean(loc && !fw.has(fname));
             const label = loc ? `${n.name} (${loc})` : n.name;
-            if ((loc && (!best || !best.hasLoc || area <= best.area)) || (!best || area < best.area)) {
-              best = { area, label, hasLoc: Boolean(loc) };
+            if (!best || (isProjLoc && !best.isProjLoc) || (isProjLoc === best.isProjLoc && area <= best.area)) {
+              best = { area, label, isProjLoc };
             }
           }
           if (Array.isArray(n.children)) walk(n.children);
@@ -1152,21 +1679,11 @@
     }
 
     function updateStatusHeader() {
-      const el = document.getElementById("liveStatusText");
       const bar = document.getElementById("liveProgressLine");
       const cancelBtn = document.getElementById("cancelAgentBtn");
       const busy = appState.isRendering || Boolean(appState.activeStepId);
       bar.classList.toggle("active", busy);
       cancelBtn.style.display = appState.activeStepId ? "inline-flex" : "none";
-
-      if (!appState.liveServer) {
-        el.innerHTML = "Static Compose @Preview journey · Start <code>scripts/start-journey-review.sh</code> for live Antigravity SDK & preview hot-reload";
-        return;
-      }
-      const engineText = appState.sidecarConnected ? "Compose Preview sidecar live" : "Roborazzi Compose renderer ready";
-      const renderNote = appState.isRendering ? " · <strong>Rendering Compose Previews…</strong>" : "";
-      const agentNote = appState.activeStepId ? ` · <strong>Antigravity working on ${escapeHtml(appState.activeStepId)}…</strong>` : "";
-      el.innerHTML = `${engineText} · Antigravity SDK: <strong>${escapeHtml(appState.antigravityAuth)}</strong>${renderNote}${agentNote}`;
     }
 
     // ========================================================================
@@ -1473,7 +1990,7 @@
       document.getElementById("nextStepBtn").disabled = appState.showAllSteps || appState.selectedIndex >= appState.steps.length - 1;
       const allBtn = document.getElementById("toggleAllStepsBtn");
       allBtn.classList.toggle("active", appState.showAllSteps);
-      allBtn.textContent = appState.showAllSteps ? "Single Pair View" : "Show All 12";
+      allBtn.textContent = appState.showAllSteps ? "Single" : `All ${appState.steps.length}`;
     }
 
     function renderDetailSections() {
@@ -1517,10 +2034,8 @@
         sec.innerHTML = `
           <div class="step-header">
             <div>
-              <h2>${step.step} / ${appState.steps.length} · ${escapeHtml(step.title)}</h2>
-              <p>${escapeHtml(step.narrative)}</p>
+              <h2>${step.step}. ${escapeHtml(step.title)}</h2>
             </div>
-            <div class="step-file-ref">${escapeHtml(step.sourceFile)}</div>
           </div>
 
           <div class="renders-pair">
@@ -1530,14 +2045,13 @@
                 <span class="pane-actions">
                   <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="current">Undo</button>
                   <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="current">Clear</button>
-                  <button type="button" class="btn btn-text" data-png="${step.id}" data-side="current">Save PNG</button>
                 </span>
               </div>
               <div class="stage-wrap" data-step="${step.id}" data-side="current">
                 <img class="preview-img" data-fqn="${escapeHtml(step.currentFqn)}"
                   src="${escapeHtml(imageSrcFor(step, "current"))}" alt="${escapeHtml(step.title)} current" crossorigin="anonymous" />
               </div>
-              <div class="composable-readout" data-readout="${step.id}_current">Hover or drag arrow on Current Compose @Preview</div>
+              <div class="composable-readout" data-readout="${step.id}_current"></div>
             </div>
 
             <div class="render-pane proposed-pane">
@@ -1546,31 +2060,30 @@
                 <span class="pane-actions">
                   <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="proposed">Undo</button>
                   <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="proposed">Clear</button>
-                  <button type="button" class="btn btn-text" data-png="${step.id}" data-side="proposed">Save PNG</button>
                 </span>
               </div>
               <div class="stage-wrap" data-step="${step.id}" data-side="proposed">
                 <img class="preview-img" data-fqn="${escapeHtml(fqnFor(step, "proposed"))}"
                   src="${escapeHtml(imageSrcFor(step, "proposed"))}" alt="${escapeHtml(step.title)} proposed" crossorigin="anonymous" />
               </div>
-              <div class="composable-readout" data-readout="${step.id}_proposed">Hover or drag arrow on Proposed Compose @Preview</div>
+              <div class="composable-readout" data-readout="${step.id}_proposed"></div>
             </div>
           </div>
 
           <div class="below-pair-grid">
             ${fixCardHtml}
             <div class="agy-box">
-              <h3>Annotations & Google Antigravity SDK</h3>
+              <h3>Feedback</h3>
               <div class="anno-summary-list" data-anno-list="${step.id}"></div>
 
               <form class="comment-form" data-comment-form="${step.id}">
-                <textarea name="comment" placeholder="Add a comment on ${escapeHtml(step.shortTitle)} — Antigravity responds live here and refreshes Compose Previews without reloading…"></textarea>
+                <textarea name="comment" placeholder="Comment on ${escapeHtml(step.shortTitle)}…"></textarea>
                 <div class="comment-form-actions">
                   <div class="underline-tabs" data-target-side="${step.id}">
-                    <button type="button" data-side="current" class="active">Target: Current</button>
-                    <button type="button" data-side="proposed">Target: Proposed</button>
+                    <button type="button" data-side="current" class="active">Current</button>
+                    <button type="button" data-side="proposed">Proposed</button>
                   </div>
-                  <button type="submit" class="btn btn-primary">Send to Antigravity</button>
+                  <button type="submit" class="btn btn-primary">Send</button>
                 </div>
               </form>
 
@@ -1919,10 +2432,16 @@
         try {
           const data = JSON.parse(msg.data);
           if (data.type === "connected") {
+            appState.projectName = data.projectName || appState.projectName;
+            appState.projectDir = data.projectDir || appState.projectDir;
             appState.antigravityAuth = data.antigravityAuth || appState.antigravityAuth;
             appState.isRendering = Boolean(data.isRendering);
             appState.activeStepId = data.activeStepId || null;
             if (data.versions) appState.versions = data.versions;
+            if (Array.isArray(data.cognizance)) {
+              appState.cognizance = data.cognizance;
+              renderCognizanceUI();
+            }
             updateStatusHeader();
           } else if (data.type === "render_status") {
             appState.isRendering = data.status === "running";
@@ -1934,6 +2453,21 @@
             hotSwapUpdatedPreviews(data.versions || {});
           } else if (data.type === "agent_event") {
             handleAgentSseEvent(data);
+          } else if (data.type === "cognizance_event" && data.event) {
+            appState.cognizance.push(data.event);
+            if (appState.cognizance.length > 32) appState.cognizance.shift();
+            renderCognizanceUI();
+          } else if (data.type === "project_changed") {
+            appState.projectName = data.projectName || "";
+            appState.projectDir = data.projectDir || "";
+            if (Array.isArray(data.steps) && data.steps.length) {
+              appState.steps = data.steps;
+              appState.selectedIndex = 0;
+              renderNavigationTabs();
+              renderDetailSections();
+            }
+            renderCognizanceUI();
+            showToast(`Loaded ${appState.projectName || "Android project"}`);
           }
         } catch (_) {}
       };
@@ -1982,33 +2516,454 @@
       });
     });
 
-    document.getElementById("colorPalette").querySelectorAll(".color-dot").forEach(dot => {
-      dot.addEventListener("click", () => {
-        document.querySelectorAll("#colorPalette .color-dot").forEach(d => d.classList.remove("active"));
-        dot.classList.add("active");
-        appState.activeColor = dot.dataset.color;
+    // ========================================================================
+    // Live Cross-Agent & Chat Cognizance + Universal Project Switcher
+    // ========================================================================
+
+    function renderCognizanceUI() {
+      const headlineEl = document.getElementById("cognizanceHeadline");
+      const drawerEl = document.getElementById("cognizanceDrawer");
+      const items = appState.cognizance || [];
+      if (!items.length) {
+        headlineEl.textContent = appState.projectName || "Live sync";
+        drawerEl.innerHTML = `<div class="cog-item"><div class="cog-summary">Listening for chat & workspace edits…</div></div>`;
+        return;
+      }
+      const latest = items[items.length - 1];
+      headlineEl.textContent = `${latest.actor}: ${latest.summary}`;
+
+      drawerEl.innerHTML = "";
+      items.slice().reverse().forEach((ev) => {
+        const div = document.createElement("div");
+        div.className = "cog-item" + (ev.stepId ? " clickable" : "");
+        const stepLabel = ev.stepTitle ? ` · ${ev.step}. ${ev.stepTitle}` : "";
+        div.innerHTML = `
+          <div class="cog-head">
+            <span>${escapeHtml(ev.actor)}${escapeHtml(stepLabel)}</span>
+            <span>${escapeHtml(ev.ts || "")}</span>
+          </div>
+          <div class="cog-summary">${escapeHtml(ev.summary)}</div>
+        `;
+        if (ev.stepId) {
+          div.addEventListener("click", () => {
+            const idx = appState.steps.findIndex(s => s.id === ev.stepId);
+            if (idx >= 0) {
+              setMainTab("views");
+              selectStep(idx);
+              drawerEl.classList.remove("open");
+            }
+          });
+        }
+        drawerEl.appendChild(div);
+      });
+    }
+
+    const cogWrap = document.getElementById("cognizanceWrap");
+    const cogTrigger = document.getElementById("cognizanceTrigger");
+    const cogDrawer = document.getElementById("cognizanceDrawer");
+    cogTrigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cogDrawer.classList.toggle("open");
+    });
+
+    document.getElementById("switchProjectBtn").addEventListener("click", async () => {
+      const nextDir = prompt("Android project root directory:", appState.projectDir || "");
+      if (!nextDir || !nextDir.trim()) return;
+      if (!appState.liveServer) {
+        showToast("Start live server to switch Android projects");
+        return;
+      }
+      const res = await fetch("/api/project", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectDir: nextDir.trim() })
+      });
+      if (!res.ok) {
+        showToast(await res.text());
+        return;
+      }
+      const data = await res.json();
+      appState.projectName = data.projectName || "";
+      appState.projectDir = data.projectDir || "";
+      if (Array.isArray(data.steps) && data.steps.length) {
+        appState.steps = data.steps;
+        appState.selectedIndex = 0;
+        renderNavigationTabs();
+        renderDetailSections();
+      }
+      renderCognizanceUI();
+    });
+
+    // ========================================================================
+    // Bottom Liquid Glass Pill Tab Bar & Sliding DRAW Canvas
+    // ========================================================================
+
+    function setMainTab(tab) {
+      appState.mainTab = tab === "draw" ? "draw" : "views";
+      const track = document.getElementById("viewportTrack");
+      const dock = document.getElementById("bottomGlassDock");
+      const navRow = document.getElementById("viewsNavRow");
+      track.classList.toggle("tab-draw", appState.mainTab === "draw");
+      dock.dataset.activeTab = appState.mainTab;
+      dock.querySelectorAll("button[data-main-tab]").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.mainTab === appState.mainTab);
+      });
+      navRow.style.display = appState.mainTab === "draw" ? "none" : "flex";
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+
+    document.getElementById("bottomGlassDock").querySelectorAll("button[data-main-tab]").forEach(btn => {
+      btn.addEventListener("click", () => setMainTab(btn.dataset.mainTab));
+    });
+
+    const DRAW_COLORS = ["#C4F82A", "#FF5E5B", "#38BDF8", "#F8FAFC", "#A78BFA", "#F59E0B"];
+
+    function pushDrawUndoSnapshot() {
+      appState.drawUndoStack.push(JSON.parse(JSON.stringify(appState.drawItems)));
+      if (appState.drawUndoStack.length > 60) appState.drawUndoStack.shift();
+    }
+
+    async function persistDrawCanvas() {
+      saveLocalFallback();
+      if (appState.liveServer) {
+        try {
+          await fetch("/api/draw", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ items: appState.drawItems })
+          });
+        } catch (_) {}
+      }
+    }
+
+    function renderDrawCanvas() {
+      const svg = document.getElementById("drawSvg");
+      if (!svg) return;
+      const defs = `<defs>${DRAW_COLORS.map((col, i) => `
+        <marker id="dah_${i}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="${col}" />
+        </marker>`).join("")}</defs>`;
+      const cIdx = (c) => {
+        const i = DRAW_COLORS.indexOf((c || "").toUpperCase());
+        return i >= 0 ? i : 0;
+      };
+      const body = appState.drawItems.map((it) => {
+        const col = it.color || "#C4F82A";
+        const sel = it.id === appState.selectedDrawId ? ' class="draw-selected"' : "";
+        if (it.kind === "pen" && Array.isArray(it.pts) && it.pts.length) {
+          const d = it.pts.map((p, i) => `${i === 0 ? "M" : "L"}${p[0]} ${p[1]}`).join(" ");
+          return `<path data-draw-id="${it.id}"${sel} d="${d}" fill="none" stroke="${col}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />`;
+        }
+        if (it.kind === "rect") {
+          const x = Math.min(it.x1, it.x2);
+          const y = Math.min(it.y1, it.y2);
+          const w = Math.max(2, Math.abs(it.x2 - it.x1));
+          const h = Math.max(2, Math.abs(it.y2 - it.y1));
+          return `<rect data-draw-id="${it.id}"${sel} x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${col}18" stroke="${col}" stroke-width="3.5" />`;
+        }
+        if (it.kind === "ellipse") {
+          const cx = (it.x1 + it.x2) / 2;
+          const cy = (it.y1 + it.y2) / 2;
+          const rx = Math.max(2, Math.abs(it.x2 - it.x1) / 2);
+          const ry = Math.max(2, Math.abs(it.y2 - it.y1) / 2);
+          return `<ellipse data-draw-id="${it.id}"${sel} cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="${col}18" stroke="${col}" stroke-width="3.5" />`;
+        }
+        if (it.kind === "arrow") {
+          return `<line data-draw-id="${it.id}"${sel} x1="${it.x1}" y1="${it.y1}" x2="${it.x2}" y2="${it.y2}" stroke="${col}" stroke-width="4" stroke-linecap="round" marker-end="url(#dah_${cIdx(col)})" />`;
+        }
+        return "";
+      }).join("");
+      svg.innerHTML = defs + body;
+    }
+
+    function setDrawTool(tool) {
+      appState.drawTool = tool;
+      document.querySelectorAll("#drawToolbar button[data-draw-tool]").forEach(b => {
+        b.classList.toggle("active", b.dataset.drawTool === tool);
+      });
+      document.getElementById("drawStage").classList.toggle("erase-mode", tool === "erase");
+    }
+
+    const drawColorTrigger = document.getElementById("drawColorTrigger");
+    const drawColorPopover = document.getElementById("drawColorPalette");
+    const drawColorWrap = document.getElementById("drawColorPickerWrap");
+    const drawShapeWrap = document.getElementById("drawShapeWrap");
+    const drawShapeBtn = document.getElementById("drawShapeBtn");
+    const drawShapePopover = document.getElementById("drawShapePopover");
+    const drawLayerWrap = document.getElementById("drawLayerWrap");
+    const drawLayerBtn = document.getElementById("drawLayerBtn");
+    const drawLayerPopover = document.getElementById("drawLayerPopover");
+
+    document.querySelectorAll('#drawToolbar button[data-draw-tool]').forEach(btn => {
+      if (btn.id === "drawShapeBtn") return;
+      btn.addEventListener("click", () => {
+        drawShapePopover.classList.remove("open");
+        drawLayerPopover.classList.remove("open");
+        setDrawTool(btn.dataset.drawTool);
       });
     });
 
-    document.getElementById("rerenderBtn").addEventListener("click", async () => {
+    drawShapeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setDrawTool("shape");
+      drawColorPopover.classList.remove("open");
+      drawLayerPopover.classList.remove("open");
+      drawShapePopover.classList.toggle("open");
+    });
+
+    drawShapePopover.querySelectorAll("button[data-shape-kind]").forEach(b => {
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        drawShapePopover.querySelectorAll("button").forEach(x => x.classList.remove("active"));
+        b.classList.add("active");
+        appState.drawShapeKind = b.dataset.shapeKind;
+        setDrawTool("shape");
+        drawShapePopover.classList.remove("open");
+      });
+    });
+
+    drawColorTrigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      drawShapePopover.classList.remove("open");
+      drawLayerPopover.classList.remove("open");
+      drawColorPopover.classList.toggle("open");
+    });
+
+    drawColorPopover.querySelectorAll(".color-dot").forEach(dot => {
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        drawColorPopover.querySelectorAll(".color-dot").forEach(d => d.classList.remove("active"));
+        dot.classList.add("active");
+        appState.drawColor = dot.dataset.color;
+        drawColorTrigger.style.background = dot.dataset.color;
+        drawColorPopover.classList.remove("open");
+      });
+    });
+
+    drawLayerBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      drawColorPopover.classList.remove("open");
+      drawShapePopover.classList.remove("open");
+      drawLayerPopover.classList.toggle("open");
+    });
+
+    function shiftDrawLayer(delta) {
+      if (!appState.drawItems.length) return;
+      const targetId = appState.selectedDrawId || appState.drawItems[appState.drawItems.length - 1].id;
+      const idx = appState.drawItems.findIndex(x => x.id === targetId);
+      if (idx < 0) return;
+      const nextIdx = Math.max(0, Math.min(appState.drawItems.length - 1, idx + delta));
+      if (nextIdx === idx) return;
+      pushDrawUndoSnapshot();
+      const [moved] = appState.drawItems.splice(idx, 1);
+      appState.drawItems.splice(nextIdx, 0, moved);
+      appState.selectedDrawId = moved.id;
+      renderDrawCanvas();
+      persistDrawCanvas();
+    }
+
+    document.getElementById("drawLayerFrontBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      shiftDrawLayer(1);
+      drawLayerPopover.classList.remove("open");
+    });
+
+    document.getElementById("drawLayerBackBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      shiftDrawLayer(-1);
+      drawLayerPopover.classList.remove("open");
+    });
+
+    document.getElementById("drawUndoBtn").addEventListener("click", () => {
+      if (!appState.drawUndoStack.length) return;
+      appState.drawItems = appState.drawUndoStack.pop();
+      renderDrawCanvas();
+      persistDrawCanvas();
+    });
+
+    (function wireDrawStage() {
+      const stage = document.getElementById("drawStage");
+      let activeDraw = null;
+
+      function svgPt(e) {
+        const r = stage.getBoundingClientRect();
+        const x = Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * 1000);
+        const y = Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * 700);
+        return [Math.max(2, Math.min(998, x)), Math.max(2, Math.min(698, y))];
+      }
+
+      function eraseAtPoint(px, py) {
+        const hitRadius = 24;
+        const beforeLen = appState.drawItems.length;
+        const hitIdx = appState.drawItems.findIndex((it) => {
+          if (it.kind === "pen" && Array.isArray(it.pts)) {
+            return it.pts.some(p => Math.hypot(p[0] - px, p[1] - py) <= hitRadius);
+          }
+          const minX = Math.min(it.x1, it.x2) - hitRadius;
+          const maxX = Math.max(it.x1, it.x2) + hitRadius;
+          const minY = Math.min(it.y1, it.y2) - hitRadius;
+          const maxY = Math.max(it.y1, it.y2) + hitRadius;
+          return px >= minX && px <= maxX && py >= minY && py <= maxY;
+        });
+        if (hitIdx >= 0) {
+          if (!activeDraw.pushedUndo) {
+            pushDrawUndoSnapshot();
+            activeDraw.pushedUndo = true;
+          }
+          appState.drawItems.splice(hitIdx, 1);
+          if (appState.drawItems.length !== beforeLen) renderDrawCanvas();
+        }
+      }
+
+      stage.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const hitEl = e.target.closest("[data-draw-id]");
+        if (hitEl) appState.selectedDrawId = hitEl.dataset.drawId;
+        const [x, y] = svgPt(e);
+
+        if (appState.drawTool === "erase") {
+          activeDraw = { mode: "erase", pushedUndo: false };
+          stage.setPointerCapture(e.pointerId);
+          eraseAtPoint(x, y);
+          return;
+        }
+
+        pushDrawUndoSnapshot();
+        const id = `d_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+        let item;
+        if (appState.drawTool === "pen") {
+          item = { id, kind: "pen", color: appState.drawColor, pts: [[x, y]] };
+        } else if (appState.drawTool === "shape") {
+          item = { id, kind: appState.drawShapeKind || "rect", color: appState.drawColor, x1: x, y1: y, x2: x + 2, y2: y + 2 };
+        } else {
+          item = { id, kind: "arrow", color: appState.drawColor, x1: x, y1: y, x2: x + 4, y2: y + 4 };
+        }
+        appState.drawItems.push(item);
+        appState.selectedDrawId = id;
+        activeDraw = { mode: "create", id };
+        stage.setPointerCapture(e.pointerId);
+        renderDrawCanvas();
+      });
+
+      stage.addEventListener("pointermove", (e) => {
+        if (!activeDraw) return;
+        const [x, y] = svgPt(e);
+        if (activeDraw.mode === "erase") {
+          eraseAtPoint(x, y);
+          return;
+        }
+        const item = appState.drawItems.find(it => it.id === activeDraw.id);
+        if (!item) return;
+        if (item.kind === "pen") {
+          const last = item.pts[item.pts.length - 1];
+          if (!last || Math.hypot(x - last[0], y - last[1]) >= 3) item.pts.push([x, y]);
+        } else {
+          item.x2 = x;
+          item.y2 = y;
+        }
+        renderDrawCanvas();
+      });
+
+      stage.addEventListener("pointerup", (e) => {
+        if (!activeDraw) return;
+        activeDraw = null;
+        try { stage.releasePointerCapture(e.pointerId); } catch (_) {}
+        persistDrawCanvas();
+      });
+    })();
+
+    async function rasterizeDrawCanvasDataUrl() {
+      const svgEl = document.getElementById("drawSvg");
+      const xml = new XMLSerializer().serializeToString(svgEl);
+      const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = url;
+        });
+        const canvas = document.createElement("canvas");
+        canvas.width = 1000;
+        canvas.height = 700;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#0d1115";
+        ctx.fillRect(0, 0, 1000, 700);
+        ctx.drawImage(img, 0, 0, 1000, 700);
+        return canvas.toDataURL("image/png");
+      } catch (_) {
+        return null;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    document.getElementById("drawCommentForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const inp = e.target.querySelector('input[name="comment"]');
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = "";
+      const annotatedImageDataUrl = await rasterizeDrawCanvasDataUrl();
       if (!appState.liveServer) {
-        showToast("Start scripts/start-journey-review.sh for live Compose Preview rendering");
+        showToast("Saved sketch note locally");
         return;
       }
-      appState.isRendering = true;
-      updateStatusHeader();
-      showToast("Triggering live Compose Preview render…");
-      try {
-        const res = await fetch("/api/render", { method: "POST" });
+      const res = await fetch("/api/screens/_draw/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          side: "draw",
+          annotations: [],
+          annotatedImageDataUrl,
+          runAntigravity: true
+        })
+      });
+      if (res.ok) {
         const data = await res.json();
-        if (data.ok && data.versions) {
-          hotSwapUpdatedPreviews(data.versions);
-        } else if (data.error) {
-          showToast(`Render failed: ${data.error}`);
-        }
-      } finally {
-        appState.isRendering = false;
-        updateStatusHeader();
+        appState.comments["_draw"] = appState.comments["_draw"] || [];
+        appState.comments["_draw"].push(data.comment);
+        renderThreadForStep("_draw");
+      }
+    });
+
+    const colorTrigger = document.getElementById("activeColorTrigger");
+    const colorPopover = document.getElementById("colorPalette");
+    const colorWrap = document.getElementById("colorPickerWrap");
+
+    colorTrigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      colorPopover.classList.toggle("open");
+    });
+
+    colorPopover.querySelectorAll(".color-dot").forEach(dot => {
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        colorPopover.querySelectorAll(".color-dot").forEach(d => d.classList.remove("active"));
+        dot.classList.add("active");
+        appState.activeColor = dot.dataset.color;
+        colorTrigger.style.background = dot.dataset.color;
+        colorPopover.classList.remove("open");
+      });
+    });
+
+    document.addEventListener("pointerdown", (e) => {
+      if (!colorWrap.contains(e.target)) colorPopover.classList.remove("open");
+      if (!drawColorWrap.contains(e.target)) drawColorPopover.classList.remove("open");
+      if (!drawShapeWrap.contains(e.target)) drawShapePopover.classList.remove("open");
+      if (!drawLayerWrap.contains(e.target)) drawLayerPopover.classList.remove("open");
+      if (!cogWrap.contains(e.target)) cogDrawer.classList.remove("open");
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        colorPopover.classList.remove("open");
+        drawColorPopover.classList.remove("open");
+        drawShapePopover.classList.remove("open");
+        drawLayerPopover.classList.remove("open");
+        cogDrawer.classList.remove("open");
       }
     });
 
@@ -2018,44 +2973,6 @@
       showToast("Stopping active Antigravity turn…");
     });
 
-    document.getElementById("copyAllBtn").addEventListener("click", async () => {
-      const lines = ["# AiClipStudio Compose Preview Journey Review", ""];
-      appState.steps.forEach((s) => {
-        const curA = getAnnotations(s.id, "current");
-        const propA = getAnnotations(s.id, "proposed");
-        const comms = appState.comments[s.id] || [];
-        if (!curA.length && !propA.length && !comms.length) return;
-        lines.push(`## ${s.step}. ${s.title} (${s.sourceFile})`);
-        [...curA.map(a => ({ ...a, side: "current" })), ...propA.map(a => ({ ...a, side: "proposed" }))].forEach(a => {
-          if (a.kind === "arrow") {
-            lines.push(`- [Arrow on ${a.side}] (${a.x1}%,${a.y1}%) -> (${a.x2}%,${a.y2}%)${a.hit ? ` @ ${a.hit}` : ""}${a.text ? `: ${a.text}` : ""}`);
-          } else {
-            lines.push(`- [Text on ${a.side}] (${a.x}%,${a.y}%): ${a.text}`);
-          }
-        });
-        comms.forEach(c => {
-          lines.push(`- [Comment on ${c.side}] ${c.text}`);
-          if (c.agentReply) lines.push(`  - Antigravity: ${c.agentReply.replace(/\n+/g, " ")}`);
-        });
-        lines.push("");
-      });
-      await navigator.clipboard.writeText(lines.join("\n"));
-      showToast("Copied all annotations & Antigravity threads");
-    });
-
-    document.getElementById("downloadJsonBtn").addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify({
-        annotations: appState.annotations,
-        comments: appState.comments
-      }, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "aiclipstudio-compose-journey-review.json";
-      a.click();
-      URL.revokeObjectURL(url);
-    });
-
     async function bootstrap() {
       loadLocalFallback();
       try {
@@ -2063,6 +2980,8 @@
         if (res.ok) {
           const data = await res.json();
           appState.liveServer = Boolean(data.liveServer);
+          appState.projectName = data.projectName || "";
+          appState.projectDir = data.projectDir || "";
           appState.sidecarConnected = Boolean(data.sidecarConnected);
           appState.antigravityAuth = data.antigravityAuth || "Ready";
           appState.isRendering = Boolean(data.isRendering);
@@ -2071,14 +2990,19 @@
           appState.versions = data.versions || {};
           appState.annotations = data.annotations || appState.annotations;
           appState.comments = data.comments || appState.comments;
+          if (Array.isArray(data.drawCanvas)) appState.drawItems = data.drawCanvas;
+          if (Array.isArray(data.cognizance)) appState.cognizance = data.cognizance;
         }
       } catch (_) {
         appState.liveServer = false;
       }
 
       updateStatusHeader();
+      renderCognizanceUI();
       renderNavigationTabs();
       renderDetailSections();
+      renderDrawCanvas();
+      renderThreadForStep("_draw");
 
       if (appState.liveServer) {
         connectLiveSse();

@@ -15,12 +15,15 @@ Serves `docs/design-review/index.html` with:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
+import collections
 import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -53,6 +56,13 @@ SIDECAR_CONVERSATION_ID = os.environ.get(
     "AGY_CONVERSATION_ID",
     "954f52d3-7b8d-4232-838b-5df082f8c1f9",
 )
+BRAIN_ROOT_DIR = Path(
+    os.environ.get("AGY_BRAIN_ROOT", os.path.expanduser("~/.gemini/antigravity/brain"))
+)
+ACTIVE_PROJECT_DIR: Path = Path(
+    os.environ.get("ANDROID_PROJECT_DIR", str(REPO_ROOT))
+).expanduser().resolve()
+ACTIVE_GRADLE_REFERENCE: str = "gradle://.?:app@debug"
 
 JOURNEY_STEPS: list[dict[str, Any]] = [{'id': '01_first_load',
   'step': 1,
@@ -487,10 +497,166 @@ JOURNEY_STEPS: list[dict[str, Any]] = [{'id': '01_first_load',
                              '`cleanFriendlyLabels = true`.'}}]
 
 ALL_FQNS: list[str] = []
-for _step in JOURNEY_STEPS:
-    ALL_FQNS.append(_step["currentFqn"])
-    if _step.get("proposedFqn"):
-        ALL_FQNS.append(_step["proposedFqn"])
+
+
+def rebuild_all_fqns() -> None:
+    ALL_FQNS.clear()
+    for _step in JOURNEY_STEPS:
+        if _step.get("currentFqn"):
+            ALL_FQNS.append(_step["currentFqn"])
+        if _step.get("proposedFqn"):
+            ALL_FQNS.append(_step["proposedFqn"])
+
+
+DEFAULT_AICLIPSTUDIO_STEPS: list[dict[str, Any]] = list(JOURNEY_STEPS)
+rebuild_all_fqns()
+
+
+def detect_gradle_preview_reference(project_dir: Path) -> str:
+    for settings_name in ("settings.gradle.kts", "settings.gradle"):
+        sf = project_dir / settings_name
+        if not sf.is_file():
+            continue
+        txt = sf.read_text(encoding="utf-8", errors="replace")
+        mods = re.findall(r'include\s*\(\s*["\'](:[^"\']+)["\']', txt)
+        if not mods:
+            mods = re.findall(r'include\s+["\'](:[^"\']+)["\']', txt)
+        if ":app" in mods or (project_dir / "app").is_dir():
+            return "gradle://.?:app@debug"
+        if mods:
+            return f"gradle://.?{mods[0]}@debug"
+    return "gradle://.?:app@debug"
+
+
+def _humanize_preview_name(fn_name: str) -> str:
+    clean = re.sub(r"(Preview|Current|Proposed|Before|After)$", "", fn_name)
+    clean = re.sub(r"^(Journey\d+|Proposed\d+|Step\d+)", "", clean)
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", clean).strip()
+    return words or fn_name
+
+
+def discover_android_project_steps(project_dir: Path) -> list[dict[str, Any]]:
+    """Discovers @Preview composables for ANY Android repository on disk."""
+    manifest_file = project_dir / "human-review.json"
+    if manifest_file.is_file():
+        try:
+            data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(data.get("steps"), list) and data["steps"]:
+                return data["steps"]
+        except Exception as exc:
+            logger.warning("Failed reading %s: %s", manifest_file, exc)
+
+    if (project_dir / "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt").is_file():
+        return [dict(s) for s in DEFAULT_AICLIPSTUDIO_STEPS]
+
+    discovered: list[dict[str, Any]] = []
+    preview_re = re.compile(
+        r"@Preview(?:\s*\([^)]*\))?(?:\s*@[A-Za-z0-9_]+(?:\([^)]*\))?)*\s+fun\s+([A-Za-z0-9_]+)\s*\(",
+        re.MULTILINE | re.DOTALL,
+    )
+    pkg_re = re.compile(r"^\s*package\s+([A-Za-z0-9_.]+)", re.MULTILINE)
+
+    raw_entries: list[dict[str, str]] = []
+    for kt_file in sorted(project_dir.rglob("*.kt")):
+        rel = str(kt_file.relative_to(project_dir))
+        if "/build/" in f"/{rel}" or "/test/" in f"/{rel}" or "/androidTest/" in f"/{rel}":
+            continue
+        if "/src/main/" not in f"/{rel}" and "/src/debug/" not in f"/{rel}":
+            continue
+        try:
+            src = kt_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "@Preview" not in src:
+            continue
+        pkg_m = pkg_re.search(src)
+        pkg = pkg_m.group(1) if pkg_m else ""
+        file_cls = f"{kt_file.stem}Kt"
+        for m in preview_re.finditer(src):
+            fn = m.group(1)
+            fqn = f"{pkg}.{file_cls}.{fn}" if pkg else f"{file_cls}.{fn}"
+            raw_entries.append({"fn": fn, "fqn": fqn, "rel": rel})
+
+    # Pair Current/Before with Proposed/After when present; otherwise emit standalone steps
+    by_stem: dict[str, dict[str, dict[str, str]]] = {}
+    ordered_stems: list[str] = []
+    for entry in raw_entries:
+        fn = entry["fn"]
+        lower = fn.lower()
+        role = "current"
+        stem = fn
+        for tag, target_role in (
+            ("proposed", "proposed"),
+            ("after", "proposed"),
+            ("current", "current"),
+            ("before", "current"),
+        ):
+            idx = lower.find(tag)
+            if idx >= 0:
+                role = target_role
+                stem = (fn[:idx] + fn[idx + len(tag):]).strip("_")
+                break
+        key = stem.lower() or fn.lower()
+        if key not in by_stem:
+            by_stem[key] = {}
+            ordered_stems.append(key)
+        by_stem[key][role] = entry
+
+    for i, key in enumerate(ordered_stems, start=1):
+        pair = by_stem[key]
+        cur = pair.get("current") or pair.get("proposed")
+        prop = pair.get("proposed") if "current" in pair else None
+        if not cur:
+            continue
+        human = _humanize_preview_name(cur["fn"])
+        step_id = f"{i:02d}_{re.sub(r'[^a-z0-9]+', '_', human.lower()).strip('_') or 'view'}"
+        discovered.append(
+            {
+                "id": step_id,
+                "step": i,
+                "shortTitle": human[:22],
+                "title": human,
+                "narrative": f"Compose @Preview in {cur['rel']}",
+                "sourceFile": cur["rel"],
+                "previewFile": cur["rel"],
+                "currentFqn": cur["fqn"],
+                "roborazziCurrent": None,
+                "proposedFqn": prop["fqn"] if prop else None,
+                "roborazziProposed": None,
+                "changes": [f"Proposed variant `{prop['fn']}` paired automatically."] if prop else [],
+                "suggestedFix": (
+                    {
+                        "id": f"fix_{step_id}",
+                        "title": f"Promote {prop['fn']} into {Path(cur['rel']).name}",
+                        "summary": f"Applies the proposed Compose changes from {prop['fn']}.",
+                        "prompt": f"In `{cur['rel']}`, promote the proposed UI improvements from `{prop['fn']}` into `{cur['fn']}` and call `rerender_compose_previews`.",
+                    }
+                    if prop
+                    else None
+                ),
+            }
+        )
+    return discovered
+
+
+def configure_active_project(project_dir: Path) -> dict[str, Any]:
+    global ACTIVE_PROJECT_DIR, ACTIVE_GRADLE_REFERENCE
+    resolved = project_dir.expanduser().resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"Project directory does not exist: {resolved}")
+    ACTIVE_PROJECT_DIR = resolved
+    ACTIVE_GRADLE_REFERENCE = detect_gradle_preview_reference(resolved)
+    steps = discover_android_project_steps(resolved)
+    JOURNEY_STEPS.clear()
+    JOURNEY_STEPS.extend(steps)
+    rebuild_all_fqns()
+    return {
+        "projectDir": str(ACTIVE_PROJECT_DIR),
+        "projectName": ACTIVE_PROJECT_DIR.name,
+        "gradleReference": ACTIVE_GRADLE_REFERENCE,
+        "stepCount": len(JOURNEY_STEPS),
+        "previewCount": len(ALL_FQNS),
+    }
 
 
 # ============================================================================
@@ -669,7 +835,7 @@ class ComposePreviewOrchestrator:
                     state = await asyncio.to_thread(self._sidecar_get_sync, sidecar_url, "/api/state")
                     session = state.get("session") or {}
                     same_session = (
-                        session.get("project_dir") == str(REPO_ROOT)
+                        session.get("project_dir") == str(ACTIVE_PROJECT_DIR)
                         and session.get("output_dir") == str(COMPOSE_PREVIEWS_DIR)
                         and session.get("fqns") == ALL_FQNS
                     )
@@ -686,8 +852,8 @@ class ComposePreviewOrchestrator:
                             sidecar_url,
                             "/api/session",
                             {
-                                "project_dir": str(REPO_ROOT),
-                                "reference": "gradle://.?:app@debug",
+                                "project_dir": str(ACTIVE_PROJECT_DIR),
+                                "reference": ACTIVE_GRADLE_REFERENCE,
                                 "output_dir": str(COMPOSE_PREVIEWS_DIR),
                                 "fqns": ALL_FQNS,
                                 "render": True,
@@ -772,7 +938,17 @@ def lookup_composable_at_percent(fqn: str, x_pct: float, y_pct: float) -> str | 
         px = (x_pct / 100.0) * width
         py = (y_pct / 100.0) * height
 
-        best: tuple[float, str] | None = None
+        best: tuple[bool, float, str] | None = None
+        framework_files = {
+            "LazyLayout.kt",
+            "LazyDsl.kt",
+            "Box.kt",
+            "Column.kt",
+            "Row.kt",
+            "Scaffold.kt",
+            "Surface.kt",
+            "SubcomposeLayout.kt",
+        }
 
         def walk(nodes: list[dict[str, Any]]) -> None:
             nonlocal best
@@ -799,14 +975,19 @@ def lookup_composable_at_percent(fqn: str, x_pct: float, y_pct: float) -> str | 
                         if txt:
                             label_bits.append(f"semantics={txt}")
                     desc = " · ".join(str(x) for x in label_bits)
-                    if fname or best is None or area <= best[0]:
-                        best = (area, desc)
+                    is_project_loc = bool(fname and line and fname not in framework_files)
+                    if (
+                        best is None
+                        or (is_project_loc and not best[0])
+                        or (is_project_loc == best[0] and area <= best[1])
+                    ):
+                        best = (is_project_loc, area, desc)
                 children = node.get("children") or []
                 if children:
                     walk(children)
 
         walk(tree.get("components") or [])
-        return best[1] if best else None
+        return best[2] if best else None
     except Exception:
         return None
 
@@ -834,28 +1015,29 @@ def detect_gcp_project() -> str | None:
     return None
 
 
-SYSTEM_INSTRUCTIONS = """You are the embedded Google Antigravity SDK UI & Runtime Engineer inside AiClipStudio's Live 2-Up Compose Preview Review Web App.
-
-ARCHITECTURAL & SWARM AUDIT KNOWLEDGE (from `ux_storybook.html` v3/v4 and all 12 swarm docs `01_PROJECT.md`–`12_TEST_INFRA.md` vs live `HEAD`):
-1. GLOBAL PERSONA CLONES vs PER-CLIP FLOW (`00_PREAMBLE.md` §2):
-   - Voice Clone and Avatar Clone are global reusable persona presets configured ONCE in top-level `Clones` (`CreatorCloneStore`, `CreatorCloneProfile.DEFAULT_PROFILE_ID`).
-   - Every new 4-beat Spark story should auto-apply the saved Voice & Avatar Clones (`Spark -> Voiced & Avatar-Synced Timeline -> Export`).
-   - Per-clip `AvatarPreviewScreen` must NEVER show per-clip `Take Selfie` / `Pick Photo` or overwrite global `CreatorCloneStore` from `enrollments/avatar/$clipId` (`FP-28`).
-2. ZERO DEAD CONTROLS (Constitutional Law 2):
-   - Every UI toggle, tab, and button must drive real persisted backend/ViewModel state. For example, `StudioSettings.speechEngine` (`SYSTEM_TTS | MING_3_0 | QWEN3_TTS`) in `SettingsScreen` must be honored by `VoiceRecordViewModel.synthesizeTargetBeats()` in `VoiceRecordScreen.kt`.
-3. ALREADY LANDED IN `HEAD` (Do not regress):
-   - Room 3 `@Upsert` + `updateClipScriptPreservingMedia` preserving beat WAVs across edits (`P0-1`, `FP-24`); `MemoryBudgetOrchestrator` reentrant-safe phase transitions + co-resident Qwen3 + Ming startup preload (`P0-2`); single-vendor NPU dispatch isolation (`NpuDispatchDirectoryResolver.kt`); sequenced beat WAV `MediaPlayer` + `SpeedParameters` export + real PCM16 `waveformPeaks` (`FP-29`, `FP-30`); 25 fps `TalkingHeadFrameTrackRenderer` + `ExportMediaActions` Watch/Save/Share (`FP-27`, `FP-32`, `FP-33`).
-4. STRICT UI CONSTITUTION (NON-NEGOTIABLE):
-   - NEVER add `StatusPill`, `FilterChip`, `AssistChip`, `SuggestionChip`, `BeatRoleChip`, `ClipStatusBadge`, `ExpressiveSplitActionButton`, `HorizontalFloatingToolbar`, status pills, badge chips, tag chips, callout boxes, or numbered pins.
-   - Communicate strictly through typography, icons, color/opacity contrast (`#0B0D0F` obsidian, `#C4F82A` chartreuse), `StudioUnderlineTabBar`, `ExpressivePrimaryButton`, `ExpressiveOutlinedPillButton`, `StudioHairlineCard`, and direct controls.
-   - Use `Kyant0/AndroidLiquidGlass` (`backdrop:2.0.2` + `shapes:1.2.1`) only (never Haze 2), and DigitalOcean Spaces (`tensor.sfo3.digitaloceanspaces.com/aiclipstudio/`) only (never Google Drive).
+UNIVERSAL_SYSTEM_INSTRUCTIONS = """You are the embedded Google Antigravity SDK UI & Runtime Engineer inside the Universal Android Compose Preview Human Review Panel.
 
 EXECUTION WORKFLOW:
-1. Stream concise, direct progress about what you are inspecting and editing.
-2. Read target Kotlin file(s) in `/Users/mac/AiClipStudio` using `view_file` before editing with `edit_file`.
-3. Update both the production screen/ViewModel AND its `@Preview` in `app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt` when visual defaults change.
-4. Call `rerender_compose_previews` right after saving Kotlin edits so the Compose Preview sidecar rebuilds and hot-swaps the browser view live without page reload.
-5. End with a crisp 2-3 sentence summary of the exact files and changes made.
+1. If the user is asking a question or explicitly says not to edit files, inspect the attached annotated screenshot and hit-tested composable metadata directly (doing at most 1 targeted `view_file` only if needed) and reply immediately in 1–2 concise sentences.
+2. When the user requests a UI or code fix:
+   - Read target Kotlin file(s) in the active Android workspace using `view_file` before editing with `edit_file`.
+   - Ensure zero dead/mocked UI controls: every interactive button, toggle, or tab must drive real state/callbacks.
+   - Update both the production Composable/ViewModel AND its `@Preview` function if preview parameters changed.
+   - Call `rerender_compose_previews` immediately after saving Kotlin edits so the Compose Preview sidecar rebuilds and hot-swaps the browser view live without page reload.
+3. End with a crisp 1–3 sentence summary.
+"""
+
+AICLIPSTUDIO_DOMAIN_INSTRUCTIONS = """
+AICLIPSTUDIO ARCHITECTURAL & SWARM AUDIT RULES (`ux_storybook.html` v3/v4 + `01_PROJECT.md`–`12_TEST_INFRA.md` vs `HEAD`):
+1. GLOBAL PERSONA CLONES vs PER-CLIP FLOW (`00_PREAMBLE.md` §2):
+   - Voice Clone and Avatar Clone are global reusable persona presets configured ONCE in top-level `Clones` (`CreatorCloneStore`, `CreatorCloneProfile.DEFAULT_PROFILE_ID`).
+   - Every new 4-beat Spark story auto-applies saved Voice & Avatar Clones (`Spark -> Voiced & Avatar-Synced Timeline -> Export`).
+   - Per-clip `AvatarPreviewScreen` must NEVER show per-clip `Take Selfie` / `Pick Photo` or overwrite global `CreatorCloneStore` from `enrollments/avatar/$clipId` (`FP-28`).
+2. ALREADY LANDED IN `HEAD` (Do not regress):
+   - Room 3 `@Upsert` + `updateClipScriptPreservingMedia` preserving beat WAVs (`P0-1`, `FP-24`); `MemoryBudgetOrchestrator` co-resident Qwen3 + Ming startup preload (`P0-2`); single-vendor NPU dispatch isolation (`NpuDispatchDirectoryResolver.kt`); sequenced beat WAV `MediaPlayer` + `SpeedParameters` export + real PCM16 `waveformPeaks` (`FP-29`, `FP-30`); 25 fps `TalkingHeadFrameTrackRenderer` + `ExportMediaActions` Watch/Save/Share (`FP-27`, `FP-32`, `FP-33`).
+3. STRICT UI CONSTITUTION (NON-NEGOTIABLE):
+   - NEVER add `StatusPill`, `FilterChip`, `AssistChip`, `SuggestionChip`, `BeatRoleChip`, `ClipStatusBadge`, `ExpressiveSplitActionButton`, `HorizontalFloatingToolbar`, status pills, badge chips, tag chips, callout boxes, vertical left-border highlight bars, or numbered pins.
+   - Use `Kyant0/AndroidLiquidGlass` (`backdrop:2.0.2` + `shapes:1.2.1`) only (never Haze 2), and DigitalOcean Spaces (`tensor.sfo3.digitaloceanspaces.com/aiclipstudio/`) only.
 """
 
 
@@ -883,14 +1065,24 @@ class AntigravityReviewEngine:
 
         app_data = str(STATE_DIR / "agy_brain")
         Path(app_data).mkdir(parents=True, exist_ok=True)
+        ws_list = [str(ACTIVE_PROJECT_DIR)]
+        sys_instructions = UNIVERSAL_SYSTEM_INSTRUCTIONS
+        if ACTIVE_PROJECT_DIR == REPO_ROOT:
+            sys_instructions += "\n" + AICLIPSTUDIO_DOMAIN_INSTRUCTIONS
+        else:
+            for rule_doc in ("AGENTS.md", "GEMINI.md"):
+                rp = ACTIVE_PROJECT_DIR / rule_doc
+                if rp.is_file():
+                    with contextlib.suppress(OSError):
+                        sys_instructions += f"\n\nPROJECT RULES ({rp.name}):\n" + rp.read_text(encoding="utf-8")[:4000]
 
         litert_model = os.environ.get("AGY_LITERT_MODEL_PATH")
         if litert_model and Path(os.path.expanduser(litert_model)).is_file():
             self.auth_mode = f"LiteRT ({Path(litert_model).name})"
             return LiteRTAgentConfig(
                 model_path=os.path.expanduser(litert_model),
-                system_instructions=SYSTEM_INSTRUCTIONS,
-                workspaces=[str(REPO_ROOT)],
+                system_instructions=sys_instructions,
+                workspaces=ws_list,
                 tools=[rerender_compose_previews],
                 policies=[policy.allow_all()],
                 app_data_dir=app_data,
@@ -901,9 +1093,9 @@ class AntigravityReviewEngine:
             self.auth_mode = "Gemini API Key"
             return LocalAgentConfig(
                 api_key=api_key,
-                system_instructions=SYSTEM_INSTRUCTIONS,
+                system_instructions=sys_instructions,
                 capabilities=types.CapabilitiesConfig(),
-                workspaces=[str(REPO_ROOT)],
+                workspaces=ws_list,
                 tools=[rerender_compose_previews],
                 policies=[policy.allow_all()],
                 app_data_dir=app_data,
@@ -917,9 +1109,9 @@ class AntigravityReviewEngine:
                 vertex=True,
                 project=project,
                 location=location,
-                system_instructions=SYSTEM_INSTRUCTIONS,
+                system_instructions=sys_instructions,
                 capabilities=types.CapabilitiesConfig(),
-                workspaces=[str(REPO_ROOT)],
+                workspaces=ws_list,
                 tools=[rerender_compose_previews],
                 policies=[policy.allow_all()],
                 app_data_dir=app_data,
@@ -927,9 +1119,9 @@ class AntigravityReviewEngine:
 
         self.auth_mode = "Missing GEMINI_API_KEY / ADC"
         return LocalAgentConfig(
-            system_instructions=SYSTEM_INSTRUCTIONS,
+            system_instructions=sys_instructions,
             capabilities=types.CapabilitiesConfig(),
-            workspaces=[str(REPO_ROOT)],
+            workspaces=ws_list,
             tools=[rerender_compose_previews],
             policies=[policy.allow_all()],
             app_data_dir=app_data,
@@ -998,11 +1190,15 @@ class AntigravityReviewEngine:
                 return
 
             prompt_lines = [
+                f"Active Android Project: `{ACTIVE_PROJECT_DIR.name}` (`{ACTIVE_PROJECT_DIR}`)",
                 f"Screen: Step {step['step']} — {step['title']} (`{step_id}`)",
                 f"Target view variant: {comment_record.get('side', 'current')}",
                 f"Primary screen Kotlin file: `{step['sourceFile']}`",
                 f"Compose @Preview Kotlin file: `{step['previewFile']}` (Current FQN `{step['currentFqn']}`, Proposed FQN `{step.get('proposedFqn')}`)",
             ]
+            live_ctx = cognizance_tracker.format_for_agent_prompt()
+            if live_ctx:
+                prompt_lines.append(live_ctx)
             if step.get("verifiedInHead"):
                 prompt_lines.append(f"Verified already landed in HEAD: {step['verifiedInHead']}")
             if step.get("unfinishedGaps"):
@@ -1256,18 +1452,325 @@ def _summarize_tool_result(res: Any) -> str:
 
 def latest_kotlin_mtime_ns() -> int:
     latest = 0
-    for sub in ("app/src/main", "feature", "core/designsystem/src/main"):
-        base = REPO_ROOT / sub
-        if not base.exists():
+    for kt in ACTIVE_PROJECT_DIR.rglob("*.kt"):
+        s = str(kt)
+        if "/build/" in s or "/.gradle/" in s or "/test/" in s or "/androidTest/" in s:
             continue
-        for kt in base.rglob("*.kt"):
-            if "/build/" in str(kt):
-                continue
-            with contextlib.suppress(OSError):
-                m = kt.stat().st_mtime_ns
-                if m > latest:
-                    latest = m
+        with contextlib.suppress(OSError):
+            m = kt.stat().st_mtime_ns
+            if m > latest:
+                latest = m
     return latest
+
+
+def match_file_to_step(file_path: str) -> dict[str, Any] | None:
+    if not file_path:
+        return None
+    norm = file_path.replace("\\", "/")
+    fname = Path(norm).name
+    for s in JOURNEY_STEPS:
+        src = (s.get("sourceFile") or "").replace("\\", "/")
+        prev = (s.get("previewFile") or "").replace("\\", "/")
+        if (src and norm.endswith(src)) or (src and Path(src).name == fname):
+            return {"stepId": s["id"], "step": s["step"], "shortTitle": s["shortTitle"]}
+        if prev and Path(prev).name == fname and len(JOURNEY_STEPS) == 1:
+            return {"stepId": s["id"], "step": s["step"], "shortTitle": s["shortTitle"]}
+    return None
+
+
+class CognizanceTracker:
+    """Watches live Antigravity chat transcripts, sibling agents, git commits, and file edits."""
+
+    def __init__(self) -> None:
+        self._events: collections.deque[dict[str, Any]] = collections.deque(maxlen=40)
+        self._seen_keys: set[str] = set()
+        self._transcript_offsets: dict[str, int] = {}
+        self._relevant_brains: dict[str, bool] = {}
+        self._last_git_head: str | None = None
+        self._file_mtimes: dict[str, int] = {}
+        self._initialized_files = False
+
+    def recent_events(self, limit: int = 18) -> list[dict[str, Any]]:
+        return list(self._events)[-limit:]
+
+    def format_for_agent_prompt(self, limit: int = 8) -> str:
+        items = self.recent_events(limit=limit)
+        if not items:
+            return ""
+        lines = ["\nLive Cross-Agent & User Chat Context (stay cognizant of ongoing chat & touched files):"]
+        for ev in items:
+            step_tag = f" [Step {ev['step']}: {ev['stepTitle']}]" if ev.get("stepTitle") else ""
+            lines.append(f"  - ({ev['kind']} · {ev['actor']}){step_tag} {ev['summary']}")
+        return "\n".join(lines)
+
+    def _record(
+        self,
+        *,
+        dedupe_key: str,
+        kind: str,
+        actor: str,
+        summary: str,
+        file_path: str | None = None,
+        created_at: str | None = None,
+    ) -> dict[str, Any] | None:
+        if dedupe_key in self._seen_keys:
+            return None
+        self._seen_keys.add(dedupe_key)
+        clean = " ".join(summary.strip().split())
+        if not clean:
+            return None
+        if len(clean) > 190:
+            clean = clean[:187] + "…"
+        matched = match_file_to_step(file_path or "")
+        ev: dict[str, Any] = {
+            "id": f"ev_{uuid.uuid4().hex[:8]}",
+            "kind": kind,
+            "actor": actor,
+            "summary": clean,
+            "file": file_path,
+            "stepId": matched["stepId"] if matched else None,
+            "step": matched["step"] if matched else None,
+            "stepTitle": matched["shortTitle"] if matched else None,
+            "ts": created_at or time.strftime("%H:%M:%S"),
+        }
+        self._events.append(ev)
+        return ev
+
+    def _extract_user_request(self, raw: str) -> str:
+        m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw, flags=re.DOTALL)
+        if m:
+            return m.group(1).strip()
+        if "<SYSTEM_MESSAGE>" in raw or "<CONTEXT_SUMMARY>" in raw:
+            return ""
+        return raw.strip()
+
+    def _parse_transcript_line(self, conv_id: str, line: str) -> list[dict[str, Any]]:
+        added: list[dict[str, Any]] = []
+        try:
+            obj = json.loads(line)
+        except Exception:
+            return added
+        step_idx = obj.get("step_index", 0)
+        t_type = obj.get("type")
+        is_primary_chat = conv_id == SIDECAR_CONVERSATION_ID
+        actor = "Chat" if is_primary_chat else f"Agent {conv_id[:6]}"
+        ts_raw = str(obj.get("created_at") or "")
+        hhmm = ts_raw[11:19] if len(ts_raw) >= 19 else time.strftime("%H:%M:%S")
+        proj_prefix = str(ACTIVE_PROJECT_DIR) + "/"
+
+        if t_type == "USER_INPUT" and is_primary_chat:
+            txt = self._extract_user_request(str(obj.get("content") or ""))
+            if txt:
+                ev = self._record(
+                    dedupe_key=f"{conv_id}:{step_idx}:user",
+                    kind="chat",
+                    actor="You",
+                    summary=txt,
+                    created_at=hhmm,
+                )
+                if ev:
+                    added.append(ev)
+        elif t_type == "PLANNER_RESPONSE":
+            touched_this_project = False
+            for tc_i, tc in enumerate(obj.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                name = str(tc.get("name") or "")
+                args = tc.get("args") or {}
+                if not isinstance(args, dict):
+                    continue
+                if name == "update_focus" and is_primary_chat:
+                    foc = str(args.get("focus") or "").strip('" ')
+                    if foc:
+                        ev = self._record(
+                            dedupe_key=f"{conv_id}:{step_idx}:focus:{tc_i}",
+                            kind="focus",
+                            actor=actor,
+                            summary=foc,
+                            created_at=hhmm,
+                        )
+                        if ev:
+                            added.append(ev)
+                elif name in ("edit_file", "write_file"):
+                    raw_p = str(args.get("Path") or args.get("AbsolutePath") or "").strip('" ')
+                    is_in_proj = bool(
+                        raw_p
+                        and (
+                            raw_p.startswith(proj_prefix)
+                            or (is_primary_chat and not raw_p.startswith("/"))
+                        )
+                    )
+                    if is_in_proj:
+                        touched_this_project = True
+                        short_p = raw_p.replace(proj_prefix, "")
+                        ev = self._record(
+                            dedupe_key=f"{conv_id}:{step_idx}:edit:{tc_i}:{short_p}",
+                            kind="edit",
+                            actor=actor,
+                            summary=f"Edited {Path(short_p).name} ({short_p})",
+                            file_path=short_p,
+                            created_at=hhmm,
+                        )
+                        if ev:
+                            added.append(ev)
+                elif not is_primary_chat and name in ("read_file", "view_file"):
+                    raw_p = str(args.get("Path") or args.get("AbsolutePath") or "").strip('" ')
+                    if raw_p.startswith(proj_prefix):
+                        short_p = raw_p.replace(proj_prefix, "")
+                        if match_file_to_step(short_p) is not None:
+                            ev = self._record(
+                                dedupe_key=f"{conv_id}:{step_idx}:read:{tc_i}:{short_p}",
+                                kind="inspect",
+                                actor=actor,
+                                summary=f"Inspecting {Path(short_p).name}",
+                                file_path=short_p,
+                                created_at=hhmm,
+                            )
+                            if ev:
+                                added.append(ev)
+            reply = str(obj.get("content") or "").strip()
+            if reply and (is_primary_chat or touched_this_project):
+                first_line = reply.splitlines()[0].strip()
+                ev = self._record(
+                    dedupe_key=f"{conv_id}:{step_idx}:reply",
+                    kind="reply",
+                    actor="Antigravity" if is_primary_chat else actor,
+                    summary=first_line,
+                    created_at=hhmm,
+                )
+                if ev:
+                    added.append(ev)
+        return added
+
+    def poll_sync(self) -> list[dict[str, Any]]:
+        new_events: list[dict[str, Any]] = []
+        now = time.time()
+
+        # 1. Scan active Antigravity transcripts (this conversation + any sibling agent touching ACTIVE_PROJECT_DIR)
+        if BRAIN_ROOT_DIR.is_dir():
+            candidates: list[Path] = []
+            primary = BRAIN_ROOT_DIR / SIDECAR_CONVERSATION_ID / ".system_generated" / "logs" / "transcript.jsonl"
+            if primary.is_file():
+                candidates.append(primary)
+            with contextlib.suppress(OSError):
+                for child in BRAIN_ROOT_DIR.iterdir():
+                    if child.name == SIDECAR_CONVERSATION_ID or not child.is_dir():
+                        continue
+                    tp = child / ".system_generated" / "logs" / "transcript.jsonl"
+                    if not tp.is_file():
+                        continue
+                    if (now - tp.stat().st_mtime) > 21_600:
+                        continue
+                    candidates.append(tp)
+
+            proj_str = str(ACTIVE_PROJECT_DIR)
+            for tp in candidates:
+                conv_id = tp.parents[2].name
+                try:
+                    size = tp.stat().st_size
+                except OSError:
+                    continue
+                if conv_id != SIDECAR_CONVERSATION_ID:
+                    is_rel = self._relevant_brains.get(conv_id)
+                    if is_rel is None or (not is_rel and size != self._transcript_offsets.get(conv_id, -1)):
+                        with contextlib.suppress(OSError):
+                            with tp.open("rb") as fh:
+                                if size > 262_144:
+                                    fh.seek(size - 262_144)
+                                tail_sample = fh.read().decode("utf-8", errors="replace")
+                            is_rel = proj_str in tail_sample
+                            self._relevant_brains[conv_id] = is_rel
+                    if not is_rel:
+                        self._transcript_offsets[conv_id] = size
+                        continue
+
+                prev_off = self._transcript_offsets.get(conv_id)
+                if prev_off is None:
+                    # First boot: read last ~256 KB for primary chat (covers large checkpoints) and ~96 KB for sibling agents
+                    boot_window = 262_144 if conv_id == SIDECAR_CONVERSATION_ID else 98_304
+                    start_off = max(0, size - boot_window)
+                elif size < prev_off:
+                    start_off = 0
+                elif size == prev_off:
+                    continue
+                else:
+                    start_off = prev_off
+
+                try:
+                    with tp.open("rb") as fh:
+                        fh.seek(start_off)
+                        chunk = fh.read().decode("utf-8", errors="replace")
+                    self._transcript_offsets[conv_id] = size
+                    lines = chunk.splitlines()
+                    if start_off > 0 and prev_off is None and lines:
+                        lines = lines[1:]
+                    for ln in lines:
+                        if ln.strip():
+                            new_events.extend(self._parse_transcript_line(conv_id, ln))
+                except OSError:
+                    pass
+
+        # 2. Check latest git commit on ACTIVE_PROJECT_DIR (catches Devin / CLI / other agents committing)
+        try:
+            git_out = subprocess.check_output(
+                ["git", "log", "-1", "--format=%h|%an|%s"],
+                cwd=str(ACTIVE_PROJECT_DIR),
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.5,
+            ).strip()
+            if git_out:
+                sha, author, subj = (git_out.split("|", 2) + ["", ""])[:3]
+                if self._last_git_head is None:
+                    self._last_git_head = sha
+                    self._record(
+                        dedupe_key=f"git:{sha}",
+                        kind="git",
+                        actor=author or "git",
+                        summary=f"{sha} · {subj}",
+                    )
+                elif sha != self._last_git_head:
+                    self._last_git_head = sha
+                    ev = self._record(
+                        dedupe_key=f"git:{sha}",
+                        kind="git",
+                        actor=author or "git",
+                        summary=f"{sha} · {subj}",
+                    )
+                    if ev:
+                        new_events.append(ev)
+        except Exception:
+            pass
+
+        # 3. Watch workspace source file touches (.kt, .xml, .html) across any agent
+        current_mtimes: dict[str, int] = {}
+        for ext in ("*.kt", "*.html"):
+            for fp in ACTIVE_PROJECT_DIR.rglob(ext):
+                s = str(fp)
+                if "/build/" in s or "/.gradle/" in s or "/.venv" in s or "/state/" in s:
+                    continue
+                with contextlib.suppress(OSError):
+                    st = fp.stat().st_mtime_ns
+                    rel = str(fp.relative_to(ACTIVE_PROJECT_DIR))
+                    current_mtimes[rel] = st
+                    if self._initialized_files:
+                        old = self._file_mtimes.get(rel)
+                        if old is not None and st > old:
+                            ev = self._record(
+                                dedupe_key=f"file:{rel}:{st // 1_000_000_000}",
+                                kind="file",
+                                actor="Workspace",
+                                summary=f"Updated {fp.name}",
+                                file_path=rel,
+                            )
+                            if ev:
+                                new_events.append(ev)
+        self._file_mtimes = current_mtimes
+        self._initialized_files = True
+        return new_events
+
+
+cognizance_tracker = CognizanceTracker()
 
 
 agy_engine = AntigravityReviewEngine()
@@ -1280,13 +1783,19 @@ agy_engine._build_config()
 # ============================================================================
 
 async def background_live_watcher() -> None:
-    last_kt_mtime = latest_kotlin_mtime_ns()
-    last_png_versions = collect_preview_versions()
+    await asyncio.to_thread(cognizance_tracker.poll_sync)
+    last_kt_mtime = await asyncio.to_thread(latest_kotlin_mtime_ns)
+    last_png_versions = await asyncio.to_thread(collect_preview_versions)
     pending_kt_change_since: float | None = None
 
     while True:
         await asyncio.sleep(1.2)
         try:
+            # 0. Poll live Antigravity chat & sibling agent file/git cognizance
+            cog_events = await asyncio.to_thread(cognizance_tracker.poll_sync)
+            for cev in cog_events:
+                await event_bus.publish("cognizance_event", {"event": cev})
+
             # 1. Immediate PNG change broadcast (e.g. external compose-preview sidecar render finished)
             cur_versions = await asyncio.to_thread(collect_preview_versions)
             if cur_versions != last_png_versions:
@@ -1331,6 +1840,7 @@ _watcher_task: asyncio.Task[None] | None = None
 async def _on_startup() -> None:
     global _watcher_task
     ensure_dirs()
+    configure_active_project(ACTIVE_PROJECT_DIR)
     await asyncio.to_thread(mirror_static_screens)
     _watcher_task = asyncio.create_task(background_live_watcher())
 
@@ -1346,6 +1856,14 @@ class AnnotationSetPayload(BaseModel):
     stepId: str
     side: str = "current"
     items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DrawCanvasPayload(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ProjectSwitchPayload(BaseModel):
+    projectDir: str
 
 
 class CommentSubmitPayload(BaseModel):
@@ -1402,6 +1920,9 @@ async def get_journey_state() -> JSONResponse:
     return JSONResponse(
         {
             "liveServer": True,
+            "projectDir": str(ACTIVE_PROJECT_DIR),
+            "projectName": ACTIVE_PROJECT_DIR.name,
+            "gradleReference": ACTIVE_GRADLE_REFERENCE,
             "sidecarConnected": bool(sidecar_url),
             "sidecarUrl": sidecar_url,
             "antigravityAuth": agy_engine.auth_mode,
@@ -1412,8 +1933,61 @@ async def get_journey_state() -> JSONResponse:
             "annotations": review_store.get("annotations", {}),
             "comments": review_store.get("comments", {}),
             "appliedFixes": review_store.get("appliedFixes", []),
+            "drawCanvas": review_store.get("drawCanvas", []),
+            "cognizance": cognizance_tracker.recent_events(limit=18),
         }
     )
+
+
+@app.get("/api/cognizance")
+async def get_cognizance() -> JSONResponse:
+    await asyncio.to_thread(cognizance_tracker.poll_sync)
+    return JSONResponse(
+        {
+            "projectDir": str(ACTIVE_PROJECT_DIR),
+            "projectName": ACTIVE_PROJECT_DIR.name,
+            "events": cognizance_tracker.recent_events(limit=24),
+        }
+    )
+
+
+@app.get("/api/project")
+async def get_active_project() -> JSONResponse:
+    return JSONResponse(
+        {
+            "projectDir": str(ACTIVE_PROJECT_DIR),
+            "projectName": ACTIVE_PROJECT_DIR.name,
+            "gradleReference": ACTIVE_GRADLE_REFERENCE,
+            "stepCount": len(JOURNEY_STEPS),
+        }
+    )
+
+
+@app.post("/api/project")
+async def switch_active_project(payload: ProjectSwitchPayload) -> JSONResponse:
+    try:
+        info = await asyncio.to_thread(configure_active_project, Path(payload.projectDir))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await agy_engine.shutdown()
+    agy_engine._build_config()
+    await event_bus.publish("project_changed", {**info, "steps": JOURNEY_STEPS})
+    if ALL_FQNS and not preview_orchestrator.is_rendering:
+        asyncio.create_task(preview_orchestrator.render_all(reason="project_switched"))
+    return JSONResponse({"ok": True, **info, "steps": JOURNEY_STEPS})
+
+
+@app.get("/api/draw")
+async def get_draw_canvas() -> JSONResponse:
+    return JSONResponse({"items": review_store.get("drawCanvas", [])})
+
+
+@app.put("/api/draw")
+async def save_draw_canvas(payload: DrawCanvasPayload) -> JSONResponse:
+    review_store["drawCanvas"] = payload.items
+    save_persisted_state(review_store)
+    await event_bus.publish("draw_updated", {"count": len(payload.items)})
+    return JSONResponse({"ok": True, "count": len(payload.items)})
 
 
 @app.put("/api/annotations")
@@ -1439,7 +2013,19 @@ async def clear_all_review_data() -> JSONResponse:
 
 @app.post("/api/screens/{step_id}/comments")
 async def post_comment_and_run_antigravity(step_id: str, payload: CommentSubmitPayload) -> JSONResponse:
-    step = next((s for s in JOURNEY_STEPS if s["id"] == step_id), None)
+    if step_id == "_draw":
+        step = {
+            "id": "_draw",
+            "step": 0,
+            "shortTitle": "DRAW",
+            "title": "Freeform DRAW Canvas Sketch",
+            "sourceFile": str(ACTIVE_PROJECT_DIR),
+            "previewFile": str(ACTIVE_PROJECT_DIR),
+            "currentFqn": "",
+            "proposedFqn": None,
+        }
+    else:
+        step = next((s for s in JOURNEY_STEPS if s["id"] == step_id), None)
     if step is None:
         raise HTTPException(status_code=404, detail=f"Unknown journey step {step_id}")
     text = payload.text.strip()
@@ -1515,10 +2101,13 @@ async def sse_events(request: Request) -> StreamingResponse:
             hello = json.dumps(
                 {
                     "type": "connected",
+                    "projectName": ACTIVE_PROJECT_DIR.name,
+                    "projectDir": str(ACTIVE_PROJECT_DIR),
                     "antigravityAuth": agy_engine.auth_mode,
                     "isRendering": preview_orchestrator.is_rendering,
                     "activeStepId": agy_engine.active_step_id,
                     "versions": versions,
+                    "cognizance": cognizance_tracker.recent_events(limit=18),
                 }
             )
             yield f"data: {hello}\n\n"
@@ -1547,5 +2136,9 @@ async def sse_events(request: Request) -> StreamingResponse:
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.environ.get("PORT", "8787"))
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    parser = argparse.ArgumentParser(description="Universal Android Compose Preview Human Review Panel")
+    parser.add_argument("--project-dir", default=os.environ.get("ANDROID_PROJECT_DIR", str(REPO_ROOT)))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8787")))
+    cli_args = parser.parse_args()
+    configure_active_project(Path(cli_args.project_dir))
+    uvicorn.run(app, host="127.0.0.1", port=cli_args.port, log_level="info")

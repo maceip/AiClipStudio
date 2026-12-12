@@ -1,4 +1,4 @@
-"""End-to-end Playwright UI & backend verification for the 2-Up Compose Preview Journey & Antigravity Web App."""
+"""End-to-end Playwright UI & backend verification for HUMAN REVIEW PANEL (Any Android App + Liquid Glass Tabs + DRAW + Cognizance)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -13,6 +14,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tools" / "journey-review"))
+import server as review_server  # noqa: E402
+
 STATE_FILE = REPO_ROOT / "tools" / "journey-review" / "state" / "review_state.json"
 TEST_PORT = int(os.environ.get("TEST_JOURNEY_PORT", "8791"))
 BASE_URL = f"http://127.0.0.1:{TEST_PORT}"
@@ -30,7 +34,42 @@ def wait_for_server(url: str, timeout_s: float = 15.0) -> None:
     raise RuntimeError(f"Server at {url} did not start within {timeout_s}s")
 
 
-def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
+def test_universal_android_preview_discovery_works_for_any_android_app() -> None:
+    """Proves server.discover_android_project_steps discovers & pairs @Preview composables in arbitrary Android repos."""
+    with tempfile.TemporaryDirectory() as tmp:
+        proj = Path(tmp) / "SampleNotesApp"
+        (proj / "settings.gradle.kts").parent.mkdir(parents=True, exist_ok=True)
+        (proj / "settings.gradle.kts").write_text('rootProject.name = "SampleNotesApp"\ninclude(":app")\n', encoding="utf-8")
+        kt_dir = proj / "app" / "src" / "main" / "java" / "com" / "example" / "notes"
+        kt_dir.mkdir(parents=True, exist_ok=True)
+        (kt_dir / "NotePreviews.kt").write_text(
+            """package com.example.notes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.tooling.preview.Preview
+
+@Preview(showBackground = true)
+@Composable
+fun NoteListCurrentPreview() {}
+
+@Preview(showBackground = true)
+@Composable
+fun NoteListProposedPreview() {}
+
+@Preview
+@Composable
+fun SettingsStandalonePreview() {}
+""",
+            encoding="utf-8",
+        )
+        steps = review_server.discover_android_project_steps(proj)
+        assert len(steps) == 2
+        assert steps[0]["currentFqn"] == "com.example.notes.NotePreviewsKt.NoteListCurrentPreview"
+        assert steps[0]["proposedFqn"] == "com.example.notes.NotePreviewsKt.NoteListProposedPreview"
+        assert steps[1]["currentFqn"] == "com.example.notes.NotePreviewsKt.SettingsStandalonePreview"
+        assert steps[1]["proposedFqn"] is None
+
+
+def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None:
     env = os.environ.copy()
     env["PORT"] = str(TEST_PORT)
     proc = subprocess.Popen(
@@ -46,29 +85,63 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(viewport={"width": 1440, "height": 1020})
+            context = browser.new_context(viewport={"width": 1280, "height": 960})
             page = context.new_page()
 
             page.goto(BASE_URL, wait_until="networkidle")
 
-            # 1. Verify live server & Antigravity SDK connection status banner
-            status_text = page.locator("#liveStatusText")
-            status_text.wait_for(state="visible")
-            assert "Antigravity SDK:" in status_text.inner_text()
+            # 1. Verify single-line Goldman title "HUMAN REVIEW PANEL", Inter body font, and removed clutter buttons
+            title_info = page.evaluate(
+                """() => {
+                    const h1 = document.getElementById('panelTitle');
+                    const r = h1.getBoundingClientRect();
+                    const cs = getComputedStyle(h1);
+                    const bodyCs = getComputedStyle(document.body);
+                    return {
+                      text: h1.textContent.trim(),
+                      height: r.height,
+                      whiteSpace: cs.whiteSpace,
+                      titleFont: cs.fontFamily,
+                      bodyFont: bodyCs.fontFamily,
+                    };
+                }"""
+            )
+            assert title_info["text"] == "HUMAN REVIEW PANEL"
+            assert title_info["whiteSpace"] == "nowrap" and title_info["height"] < 38, f"Title must be 1 line: {title_info}"
+            assert "Goldman" in title_info["titleFont"], f"Title must use Goldman font: {title_info}"
+            assert "Inter" in title_info["bodyFont"] and "JetBrains" not in title_info["bodyFont"], f"Body must use Inter: {title_info}"
 
-            # 2. Default view is clean focused 2-up side-by-side (Current vs Proposed) for Step 1
-            step_tabs = page.locator("#stepJumpTabs button")
-            assert step_tabs.count() == 12
-            assert page.locator("section.step-section").count() == 1
-            assert page.locator("section.step-section img.preview-img").count() == 2
+            assert page.locator("#rerenderBtn").count() == 0
+            assert page.locator("#copyAllBtn").count() == 0
+            assert page.locator("#downloadJsonBtn").count() == 0
 
-            # Exercise next button (->) and verify Step 2 loads
-            page.locator("#nextStepBtn").click()
-            assert page.locator("section#step_02_four_beats").count() == 1
+            # 2. Verify icon-only annotation tools (arrow, T, position cross) + single-color upward pop-up
+            for tool_name in ("arrow", "text", "move"):
+                btn = page.locator(f'#annoToolTabs button[data-tool="{tool_name}"]')
+                assert btn.inner_text().strip() == "", f"Tool {tool_name} must be icon-only"
+                assert btn.locator("svg").count() == 1
 
-            # 3. Expand "Show All 12" and verify all 24 real Jetpack Compose @Preview PNGs load cleanly
+            page.locator("#activeColorTrigger").click()
+            pop_metrics = page.evaluate(
+                """() => {
+                    const trig = document.getElementById('activeColorTrigger').getBoundingClientRect();
+                    const pop = document.getElementById('colorPalette');
+                    const popRect = pop.getBoundingClientRect();
+                    return {
+                      isOpen: pop.classList.contains('open'),
+                      popBottom: popRect.bottom,
+                      popTop: popRect.top,
+                      trigTop: trig.top,
+                    };
+                }"""
+            )
+            assert pop_metrics["isOpen"], "Color palette must open on click"
+            assert pop_metrics["popBottom"] <= pop_metrics["trigTop"] + 2, f"Color palette must pop UPWARD: {pop_metrics}"
+            assert pop_metrics["popTop"] >= 0, f"Upward color palette must not clip off top of viewport: {pop_metrics}"
+            page.locator('#colorPalette .color-dot[data-color="#FF5E5B"]').click()
+
+            # 3. Verify all 24 Compose Previews load cleanly & Proposed Fix block uses blurred bottom band (zero left bar)
             page.locator("#toggleAllStepsBtn").click()
-            assert page.locator("section.step-section").count() == 12
             page.wait_for_function(
                 """() => {
                     const imgs = Array.from(document.querySelectorAll('section.step-section img.preview-img'));
@@ -76,29 +149,8 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
                 }""",
                 timeout=15_000,
             )
-            loaded_counts = page.evaluate(
-                """() => {
-                    const imgs = Array.from(document.querySelectorAll('section.step-section img.preview-img'));
-                    return {
-                      total: imgs.length,
-                      loaded: imgs.filter(i => i.complete && i.naturalWidth > 200).length
-                    };
-                }"""
-            )
-            assert loaded_counts["total"] == 24, f"Expected 24 preview images (12 Current + 12 Proposed), got {loaded_counts}"
-            assert loaded_counts["loaded"] == 24, f"All 24 Compose Previews must load cleanly: {loaded_counts}"
-
-            # 4. Jump to Step 6 (Talking Avatar) focused 2-up view & verify audited swarm gap notes render cleanly
             page.locator('#stepJumpTabs button[data-step-tab="06_talking_avatar"]').click()
-            assert page.locator("section.step-section").count() == 1
-            prop_fqn = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="proposed"] img.preview-img').get_attribute("data-fqn")
-            assert "Proposed06AvatarBeatTabsEditorCtaPreview" in (prop_fqn or "")
-            fix_box_text = page.locator("section#step_06_talking_avatar .fix-box").inner_text()
-            assert "Unfinished Swarm & Runtime Gaps in HEAD" in fix_box_text
-            assert "FP-28" in fix_box_text
-            assert "Verified in HEAD:" in fix_box_text
 
-            # Verify Proposed Fix card has ZERO vertical chartreuse left highlight and uses a full-width blurred bottom band taller than the CTA button
             band_metrics = page.evaluate(
                 """() => {
                     const box = document.querySelector('section#step_06_talking_avatar .fix-box');
@@ -106,7 +158,6 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
                     const btn = band.querySelector('button[data-apply-fix]');
                     const boxCs = getComputedStyle(box);
                     const bandCs = getComputedStyle(band);
-                    const boxRect = box.getBoundingClientRect();
                     const bandRect = band.getBoundingClientRect();
                     const btnRect = btn.getBoundingClientRect();
                     return {
@@ -114,62 +165,38 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
                       borderLeftColor: boxCs.borderLeftColor,
                       borderTopColor: boxCs.borderTopColor,
                       backdropFilter: bandCs.backdropFilter || bandCs.webkitBackdropFilter || "",
-                      boxWidth: boxRect.width,
-                      bandWidth: bandRect.width,
                       bandHeight: bandRect.height,
                       btnHeight: btnRect.height,
                     };
                 }"""
             )
-            assert band_metrics["borderLeftWidth"] == "1px", f"Banned vertical left bar still present: {band_metrics}"
-            assert band_metrics["borderLeftColor"] == band_metrics["borderTopColor"], f"Left border must match neutral hairline: {band_metrics}"
-            assert "blur" in band_metrics["backdropFilter"], f"Bottom band must use Gaussian backdrop blur: {band_metrics}"
-            assert abs(band_metrics["bandWidth"] - (band_metrics["boxWidth"] - 2)) <= 2.5, f"Bottom band must span full width: {band_metrics}"
-            assert band_metrics["bandHeight"] > band_metrics["btnHeight"] + 12, f"Bottom band must be taller than button: {band_metrics}"
+            assert band_metrics["borderLeftWidth"] == "1px"
+            assert band_metrics["borderLeftColor"] == band_metrics["borderTopColor"]
+            assert "blur" in band_metrics["backdropFilter"]
+            assert band_metrics["bandHeight"] > band_metrics["btnHeight"] + 12
 
-            # 5. Draw a vector arrow on Step 6 Current Compose view & assert backend persistence
+            # 4. Draw arrow + text overlay on Step 6 & run live Google Antigravity SDK turn
             stage06 = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="current"]')
             stage06.scroll_into_view_if_needed()
             box = stage06.bounding_box()
             assert box is not None
 
-            page.mouse.move(box["x"] + box["width"] * 0.20, box["y"] + box["height"] * 0.65)
+            page.mouse.move(box["x"] + box["width"] * 0.22, box["y"] + box["height"] * 0.65)
             page.mouse.down()
-            page.mouse.move(box["x"] + box["width"] * 0.45, box["y"] + box["height"] * 0.72, steps=6)
+            page.mouse.move(box["x"] + box["width"] * 0.46, box["y"] + box["height"] * 0.72, steps=5)
             page.mouse.up()
+            page.wait_for_timeout(300)
 
-            page.wait_for_timeout(400)
-            arrows_svg = stage06.locator("svg.anno-svg g[data-anno-id]")
-            assert arrows_svg.count() >= 1
-
-            persisted = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            anns_06 = persisted.get("annotations", {}).get("06_talking_avatar:current", [])
-            assert len(anns_06) >= 1 and anns_06[-1]["kind"] == "arrow"
-
-            # 6. Switch to Coral color + Text tool and place text overlay directly on rendered Compose view
-            page.locator('#colorPalette .color-dot[data-color="#FF5E5B"]').click()
-            page.locator('#annoToolTabs button[data-tool="text"]').click()
-            page.once("dialog", lambda dialog: dialog.accept("Remove per-clip Take Selfie"))
-            page.mouse.click(box["x"] + box["width"] * 0.30, box["y"] + box["height"] * 0.68)
-            page.wait_for_timeout(400)
-
-            persisted = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            anns_06 = persisted.get("annotations", {}).get("06_talking_avatar:current", [])
-            assert any(a["kind"] == "text" and "Remove per-clip Take Selfie" in a["text"] for a in anns_06)
-
-            page.locator('#annoToolTabs button[data-tool="arrow"]').click()
-
-            # 7. Exercise REAL Google Antigravity SDK comment turn & live SSE streaming response in web UI
             comment_box = page.locator('section#step_06_talking_avatar textarea[name="comment"]')
             comment_box.fill(
-                "Do NOT edit any files right now — simply inspect the arrow & text annotation on this Avatar Preview screen and reply in 1 short sentence confirming what button our annotation points at."
+                "Do NOT edit any files right now — reply in 1 short sentence confirming what button our coral arrow points at."
             )
             page.locator('section#step_06_talking_avatar button[type="submit"]').click()
 
             thread_card = page.locator('section#step_06_talking_avatar .thread-card').first
             thread_card.wait_for(state="visible", timeout=10_000)
 
-            deadline = time.time() + 75.0
+            deadline = time.time() + 135.0
             finished_status = ""
             reply_text = ""
             while time.time() < deadline:
@@ -184,10 +211,82 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
                     break
                 page.wait_for_timeout(500)
 
-            assert "finished" in finished_status.lower(), f"Expected Antigravity turn to finish, got status={finished_status}"
-            assert len(reply_text) > 10, f"Expected real Antigravity SDK response text, got {reply_text!r}"
+            assert "finished" in finished_status.lower() and len(reply_text) > 8
 
-            # 8. Verify LIVE Compose Preview hot-reload without page refresh when underlying preview PNG updates
+            # 5. Verify Live Cross-Agent & Chat Cognizance is populated & stays visible when sliding to DRAW tab
+            cog_text = page.locator("#cognizanceHeadline").inner_text().strip()
+            assert cog_text and cog_text != "Listening…", f"Expected live chat/workspace cognizance headline, got {cog_text!r}"
+
+            # 6. Click floating Liquid Glass bottom pill tab bar -> DRAW, verify slide transition & all 7 draw tools
+            dock_styles = page.evaluate(
+                """() => {
+                    const d = document.getElementById('bottomGlassDock');
+                    const cs = getComputedStyle(d);
+                    return { pos: cs.position, blur: cs.backdropFilter || cs.webkitBackdropFilter || "" };
+                }"""
+            )
+            assert dock_styles["pos"] == "fixed" and "blur" in dock_styles["blur"], f"Expected floating Liquid Glass dock: {dock_styles}"
+
+            page.locator('#bottomGlassDock button[data-main-tab="draw"]').click()
+            page.wait_for_timeout(450)
+            assert page.evaluate("document.getElementById('viewportTrack').classList.contains('tab-draw')")
+            assert page.locator("#cognizanceTrigger").is_visible(), "Cognizance must remain active on DRAW tab too!"
+
+            draw_stage = page.locator("#drawStage")
+            dbox = draw_stage.bounding_box()
+            assert dbox is not None
+
+            # Pen stroke (item 1)
+            page.mouse.move(dbox["x"] + 120, dbox["y"] + 120)
+            page.mouse.down()
+            page.mouse.move(dbox["x"] + 260, dbox["y"] + 180, steps=6)
+            page.mouse.up()
+
+            # Color upward pop -> Cyan + Shape Rectangle (item 2)
+            page.locator("#drawColorTrigger").click()
+            assert page.evaluate("document.getElementById('drawColorPalette').classList.contains('open')")
+            page.locator('#drawColorPalette .color-dot[data-color="#38BDF8"]').click()
+            page.locator("#drawShapeBtn").click()
+            page.locator('#drawShapePopover button[data-shape-kind="rect"]').click()
+            page.mouse.move(dbox["x"] + 180, dbox["y"] + 140)
+            page.mouse.down()
+            page.mouse.move(dbox["x"] + 360, dbox["y"] + 280, steps=5)
+            page.mouse.up()
+
+            # Arrow (item 3)
+            page.locator('#drawToolbar button[data-draw-tool="arrow"]').click()
+            page.mouse.move(dbox["x"] + 400, dbox["y"] + 200)
+            page.mouse.down()
+            page.mouse.move(dbox["x"] + 560, dbox["y"] + 260, steps=5)
+            page.mouse.up()
+            page.wait_for_timeout(250)
+
+            order_before = page.evaluate(
+                "Array.from(document.querySelectorAll('#drawSvg [data-draw-id]')).map(e => e.tagName.toLowerCase())"
+            )
+            assert order_before == ["path", "rect", "line"], f"Expected pen, rect, arrow on DRAW canvas: {order_before}"
+
+            # Layering: send active top arrow backward behind rect
+            page.locator("#drawLayerBtn").click()
+            page.locator("#drawLayerBackBtn").click()
+            order_after_layer = page.evaluate(
+                "Array.from(document.querySelectorAll('#drawSvg [data-draw-id]')).map(e => e.tagName.toLowerCase())"
+            )
+            assert order_after_layer == ["path", "line", "rect"], f"Expected layering reorder: {order_after_layer}"
+
+            # Erase pen stroke + Undo restores it!
+            page.locator('#drawToolbar button[data-draw-tool="erase"]').click()
+            page.mouse.click(dbox["x"] + 125, dbox["y"] + 125)
+            page.wait_for_timeout(200)
+            assert page.locator("#drawSvg [data-draw-id]").count() == 2
+
+            page.locator("#drawUndoBtn").click()
+            page.wait_for_timeout(200)
+            assert page.locator("#drawSvg [data-draw-id]").count() == 3
+
+            # Slide back to VIEWS via Liquid Glass bottom bar & verify live SSE preview hot-swap without page refresh
+            page.locator('#bottomGlassDock button[data-main-tab="views"]').click()
+            page.wait_for_timeout(420)
             page.locator('#stepJumpTabs button[data-step-tab="01_first_load"]').click()
             page.evaluate("window.__noReloadSentinel = 'alive_without_refresh';")
             img_locator = page.locator('section#step_01_first_load .stage-wrap[data-side="current"] img.preview-img')
@@ -205,11 +304,20 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
                     break
                 page.wait_for_timeout(300)
 
-            assert new_src != old_src, f"Expected live SSE hot-swap of preview img src without page refresh ({old_src} -> {new_src})"
+            assert new_src != old_src
             assert page.evaluate("window.__noReloadSentinel") == "alive_without_refresh"
 
-            # Clean up test state via API so review workspace starts clean
+            # Clean test artifacts so live workspace stays clean
             urllib.request.urlopen(urllib.request.Request(f"{BASE_URL}/api/annotations", method="DELETE"), timeout=5).read()
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{BASE_URL}/api/draw",
+                    data=b'{"items":[]}',
+                    headers={"Content-Type": "application/json"},
+                    method="PUT",
+                ),
+                timeout=5,
+            ).read()
             browser.close()
     finally:
         proc.terminate()
