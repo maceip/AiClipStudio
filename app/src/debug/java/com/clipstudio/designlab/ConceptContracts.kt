@@ -61,7 +61,7 @@ data class ConceptAsset(
   val id: String,
   val title: String,
   val prompt: String,
-  /** null = still generating (indeterminate), 0f..1f = real progress of the demo driver */
+  /** null = finished rendering, 0f..1f = actively rendering (real progress of the demo driver) */
   val progress: Float?,
   val attachedToBeat: Int?,
 )
@@ -87,13 +87,13 @@ fun sampleClips(): List<ConceptClip> = listOf(
 fun sampleAssets(): List<ConceptAsset> = listOf(
   ConceptAsset("a0", "Depot canopy sweep", "Drone-style sweep across solar canopies at golden hour", null, null),
   ConceptAsset("a1", "Battery hall interior", "Slow dolly past rows of megapack cabinets", 0.62f, null),
-  ConceptAsset("a2", "Night platform wide", "Commuters boarding under platform lights", 1f, 2),
-  ConceptAsset("a3", "Control room wall", "Telemetry wall glowing green across the grid", 1f, null),
+  ConceptAsset("a2", "Night platform wide", "Commuters boarding under platform lights", null, 2),
+  ConceptAsset("a3", "Control room wall", "Telemetry wall glowing green across the grid", null, null),
 )
 
 fun sampleOutfits(): List<ConceptAsset> = listOf(
-  ConceptAsset("o0", "Studio blazer", "Charcoal blazer, open collar, broadcast lighting", 1f, 0),
-  ConceptAsset("o1", "Field jacket", "Olive field jacket for on-location reads", null, null),
+  ConceptAsset("o0", "Studio blazer", "Charcoal blazer, open collar, broadcast lighting", null, 0),
+  ConceptAsset("o1", "Field jacket", "Olive field jacket for on-location reads", 0.45f, null),
   ConceptAsset("o2", "Evening knit", "Dark knit, low-key rim light", 0.35f, null),
 )
 

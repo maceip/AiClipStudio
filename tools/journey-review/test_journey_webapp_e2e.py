@@ -1,4 +1,4 @@
-"""End-to-end Playwright UI & backend verification for the Compose Preview Journey & Antigravity Web App."""
+"""End-to-end Playwright UI & backend verification for the 2-Up Compose Preview Journey & Antigravity Web App."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def wait_for_server(url: str, timeout_s: float = 15.0) -> None:
     raise RuntimeError(f"Server at {url} did not start within {timeout_s}s")
 
 
-def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
+def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
     env = os.environ.copy()
     env["PORT"] = str(TEST_PORT)
     proc = subprocess.Popen(
@@ -46,7 +46,7 @@ def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(viewport={"width": 1540, "height": 1020})
+            context = browser.new_context(viewport={"width": 1440, "height": 1020})
             page = context.new_page()
 
             page.goto(BASE_URL, wait_until="networkidle")
@@ -56,12 +56,26 @@ def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
             status_text.wait_for(state="visible")
             assert "Antigravity SDK:" in status_text.inner_text()
 
-            # 2. Verify all 12 journey steps exist in horizontal strip & detail sections, and all Compose Preview PNGs loaded
-            strip_cards = page.locator(".journey-card")
-            assert strip_cards.count() == 12
-            detail_sections = page.locator("section.step-section")
-            assert detail_sections.count() == 12
+            # 2. Default view is clean focused 2-up side-by-side (Current vs Proposed) for Step 1
+            step_tabs = page.locator("#stepJumpTabs button")
+            assert step_tabs.count() == 12
+            assert page.locator("section.step-section").count() == 1
+            assert page.locator("section.step-section img.preview-img").count() == 2
 
+            # Exercise next button (->) and verify Step 2 loads
+            page.locator("#nextStepBtn").click()
+            assert page.locator("section#step_02_four_beats").count() == 1
+
+            # 3. Expand "Show All 12" and verify all 24 real Jetpack Compose @Preview PNGs load cleanly
+            page.locator("#toggleAllStepsBtn").click()
+            assert page.locator("section.step-section").count() == 12
+            page.wait_for_function(
+                """() => {
+                    const imgs = Array.from(document.querySelectorAll('section.step-section img.preview-img'));
+                    return imgs.length === 24 && imgs.every(i => i.complete && i.naturalWidth > 200);
+                }""",
+                timeout=15_000,
+            )
             loaded_counts = page.evaluate(
                 """() => {
                     const imgs = Array.from(document.querySelectorAll('section.step-section img.preview-img'));
@@ -71,22 +85,16 @@ def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
                     };
                 }"""
             )
-            # 12 current + 6 proposed fixes = 18 real Compose @Preview renders
-            assert loaded_counts["total"] == 18, f"Expected 18 detail preview images, got {loaded_counts}"
-            assert loaded_counts["loaded"] == 18, f"All 18 Compose Previews must load cleanly: {loaded_counts}"
+            assert loaded_counts["total"] == 24, f"Expected 24 preview images (12 Current + 12 Proposed), got {loaded_counts}"
+            assert loaded_counts["loaded"] == 24, f"All 24 Compose Previews must load cleanly: {loaded_counts}"
 
-            # 3. Exercise layout mode tabs + horizontal strip Current | Suggested Fix toggle
-            page.locator('#layoutModeTabs button[data-layout="strip"]').click()
-            assert not page.locator("#detailSectionsContainer").is_visible()
-            strip_toggle = page.locator('[data-strip-tabs="06_talking_avatar"] button[data-side="proposed"]')
-            strip_toggle.click()
-            strip_img_fqn = page.locator('[data-strip-card="06_talking_avatar"] img.preview-img').get_attribute("data-fqn")
-            assert "Proposed06AvatarBeatTabsEditorCtaPreview" in (strip_img_fqn or "")
+            # 4. Jump to Step 6 (Talking Avatar) focused 2-up view
+            page.locator('#stepJumpTabs button[data-step-tab="06_talking_avatar"]').click()
+            assert page.locator("section.step-section").count() == 1
+            prop_fqn = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="proposed"] img.preview-img').get_attribute("data-fqn")
+            assert "Proposed06AvatarBeatTabsEditorCtaPreview" in (prop_fqn or "")
 
-            page.locator('#layoutModeTabs button[data-layout="both"]').click()
-            assert page.locator("#detailSectionsContainer").is_visible()
-
-            # 4. Draw a vector arrow on Step 6 Current Compose view & assert backend state persistence + component-tree readout
+            # 5. Draw a vector arrow on Step 6 Current Compose view & assert backend persistence
             stage06 = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="current"]')
             stage06.scroll_into_view_if_needed()
             box = stage06.bounding_box()
@@ -105,7 +113,7 @@ def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
             anns_06 = persisted.get("annotations", {}).get("06_talking_avatar:current", [])
             assert len(anns_06) >= 1 and anns_06[-1]["kind"] == "arrow"
 
-            # 5. Switch to Coral color + Text tool and place text overlay directly on rendered Compose view
+            # 6. Switch to Coral color + Text tool and place text overlay directly on rendered Compose view
             page.locator('#colorPalette .color-dot[data-color="#FF5E5B"]').click()
             page.locator('#annoToolTabs button[data-tool="text"]').click()
             page.once("dialog", lambda dialog: dialog.accept("Remove per-clip Take Selfie"))
@@ -116,17 +124,15 @@ def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
             anns_06 = persisted.get("annotations", {}).get("06_talking_avatar:current", [])
             assert any(a["kind"] == "text" and "Remove per-clip Take Selfie" in a["text"] for a in anns_06)
 
-            # Switch back to arrow tool and test Undo removes the last annotation cleanly
             page.locator('#annoToolTabs button[data-tool="arrow"]').click()
 
-            # 6. Exercise REAL Google Antigravity SDK comment turn & live SSE streaming response in web UI
+            # 7. Exercise REAL Google Antigravity SDK comment turn & live SSE streaming response in web UI
             comment_box = page.locator('section#step_06_talking_avatar textarea[name="comment"]')
             comment_box.fill(
                 "Do NOT edit any files right now — simply inspect the arrow & text annotation on this Avatar Preview screen and reply in 1 short sentence confirming what button our annotation points at."
             )
             page.locator('section#step_06_talking_avatar button[type="submit"]').click()
 
-            # Wait for live Antigravity SDK turn to stream & finish in the UI
             thread_card = page.locator('section#step_06_talking_avatar .thread-card').first
             thread_card.wait_for(state="visible", timeout=10_000)
 
@@ -148,12 +154,12 @@ def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
             assert "finished" in finished_status.lower(), f"Expected Antigravity turn to finish, got status={finished_status}"
             assert len(reply_text) > 10, f"Expected real Antigravity SDK response text, got {reply_text!r}"
 
-            # 7. Verify LIVE Compose Preview hot-reload without page refresh when underlying preview PNG updates
+            # 8. Verify LIVE Compose Preview hot-reload without page refresh when underlying preview PNG updates
+            page.locator('#stepJumpTabs button[data-step-tab="01_first_load"]').click()
             page.evaluate("window.__noReloadSentinel = 'alive_without_refresh';")
             img_locator = page.locator('section#step_01_first_load .stage-wrap[data-side="current"] img.preview-img')
             old_src = img_locator.get_attribute("src") or ""
 
-            # Touch the real Compose Preview PNG mtime so background watcher pushes SSE `preview_updated`
             fqn_01 = "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey01FirstLoadHomePreview"
             png_01 = next((REPO_ROOT / "docs" / "design-review" / "compose-previews" / fqn_01).glob("*.png"))
             os.utime(png_01, None)
