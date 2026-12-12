@@ -584,8 +584,8 @@ class LiteRtAudioGenHarness @Inject constructor(
 
             ModelHarnessRegistry.BUNDLE_MING_TTS -> {
               val engine = mingEngine ?: error("MingEngine is not initialized for $bundleId")
-              val ipLabel = PromptContract.defaultVoiceForLanguage(request.languageTag)
               val clonedVoice = loadMingVoiceClone(request.speakerEmbeddingPath)
+              val ipLabel = if (clonedVoice != null) null else PromptContract.defaultVoiceForLanguage(request.languageTag)
               val samples = engine.synthesizeToPcm(
                 text = request.text,
                 languageId = request.languageTag,
