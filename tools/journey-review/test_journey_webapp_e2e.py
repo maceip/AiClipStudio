@@ -88,11 +88,15 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
             assert loaded_counts["total"] == 24, f"Expected 24 preview images (12 Current + 12 Proposed), got {loaded_counts}"
             assert loaded_counts["loaded"] == 24, f"All 24 Compose Previews must load cleanly: {loaded_counts}"
 
-            # 4. Jump to Step 6 (Talking Avatar) focused 2-up view
+            # 4. Jump to Step 6 (Talking Avatar) focused 2-up view & verify audited swarm gap notes render cleanly
             page.locator('#stepJumpTabs button[data-step-tab="06_talking_avatar"]').click()
             assert page.locator("section.step-section").count() == 1
             prop_fqn = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="proposed"] img.preview-img').get_attribute("data-fqn")
             assert "Proposed06AvatarBeatTabsEditorCtaPreview" in (prop_fqn or "")
+            fix_box_text = page.locator("section#step_06_talking_avatar .fix-box").inner_text()
+            assert "Unfinished Swarm & Runtime Gaps in HEAD" in fix_box_text
+            assert "FP-28" in fix_box_text
+            assert "Verified in HEAD:" in fix_box_text
 
             # 5. Draw a vector arrow on Step 6 Current Compose view & assert backend persistence
             stage06 = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="current"]')

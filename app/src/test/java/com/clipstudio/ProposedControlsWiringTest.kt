@@ -185,7 +185,7 @@ class ProposedControlsWiringTest {
       ClipStudioTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
         EditorScreenContent(
           clipId = clip.id,
-          uiState = EditorUiState(clip = clip, showExportSheet = true, burnInLowerThird = true),
+          uiState = EditorUiState(clip = clip, showExportSheet = true, burnInLowerThird = true, autoCaptionsEnabled = true, canUndo = true),
           onIntent = { dispatchedEditorIntents.add(it) },
           onNavigateBack = {},
           onOpenVoice = {},
@@ -197,6 +197,34 @@ class ProposedControlsWiringTest {
       }
     }
     composeRule.onNodeWithText("Burn-in lower-third captions").assertExists()
+    composeRule.onNodeWithText("Word-synced auto captions").assertExists()
     assertTrue(dispatchedEditorIntents.isEmpty())
+  }
+
+  @Test
+  fun proposedTimelineEditIcons_dispatchUndoSplitAndDeleteIntents() {
+    val (clip, _) = sampleVoicedClip()
+    val dispatchedEditorIntents = mutableListOf<EditorIntent>()
+
+    composeRule.setContent {
+      ClipStudioTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
+        EditorScreenContent(
+          clipId = clip.id,
+          uiState = EditorUiState(clip = clip, showExportSheet = false, canUndo = true, canRedo = true, selectedBeatId = "b1"),
+          onIntent = { dispatchedEditorIntents.add(it) },
+          onNavigateBack = {},
+          onOpenVoice = {},
+          onOpenAvatar = {},
+          onOpenBroll = {},
+          singleExportPlacement = true,
+        )
+      }
+    }
+    composeRule.onNodeWithTag("editor_timeline_undo").performClick()
+    composeRule.onNodeWithTag("editor_timeline_split").performClick()
+    composeRule.onNodeWithTag("editor_timeline_delete").performClick()
+    assertTrue(dispatchedEditorIntents.contains(EditorIntent.Undo))
+    assertTrue(dispatchedEditorIntents.contains(EditorIntent.SplitAtPlayhead))
+    assertTrue(dispatchedEditorIntents.any { it is EditorIntent.RippleDeleteBeat })
   }
 }

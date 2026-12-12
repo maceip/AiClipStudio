@@ -54,352 +54,437 @@ SIDECAR_CONVERSATION_ID = os.environ.get(
     "954f52d3-7b8d-4232-838b-5df082f8c1f9",
 )
 
-JOURNEY_STEPS: list[dict[str, Any]] = [
-    {
-        "id": "01_first_load",
-        "step": 1,
-        "shortTitle": "First Load",
-        "title": "First Load — Type Story Idea",
-        "narrative": "Creator opens Clip Studio on first load, types their story sentence into the top prompt card, and taps Generate.",
-        "sourceFile": "feature/library/src/main/kotlin/com/clipstudio/feature/library/LibraryScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey01FirstLoadHomePreview",
-        "roborazziCurrent": "01_first_load_home.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed01FirstLoadHomePreview",
-        "roborazziProposed": "01_first_load_home_proposed.png",
-        "changes": [
-            "Surfaces subtle inline readiness note under Generate confirming saved global Voice & Avatar Clones auto-apply to new stories.",
-            "Adds direct inline Watch and Share actions on completed clips so creators play finished MP4s right from Home without detouring into Render.",
-            "Preserves Unified Home layout (Spark prompt top + Search & Past Clips below) with top-right ⚙ gear and detached 3-tab Liquid Glass dock.",
-        ],
-        "suggestedFix": {
-            "id": "fix_home_persona_watch",
-            "title": "Show global Voice & Avatar auto-apply note + direct Watch/Share on completed clips",
-            "summary": "Confirms saved global Clones apply automatically to new Spark stories and exposes inline Watch/Share actions on rendered clips.",
-            "prompt": (
-                "In feature/library/src/main/kotlin/com/clipstudio/feature/library/LibraryScreen.kt, set "
-                "`showPersonaAndWatchActions: Boolean = true` by default on `LibraryScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey01FirstLoadHomePreview` "
-                "to pass `showPersonaAndWatchActions = true`."
-            ),
-        },
-    },
-    {
-        "id": "02_four_beats",
-        "step": 2,
-        "shortTitle": "4 Beats",
-        "title": "Spark Story — Expand Into 4 Editable Beats",
-        "narrative": "On-device Qwen3 expands the typed sentence into 4 structured beats with inline tone rewrites and zero clutter.",
-        "sourceFile": "feature/spark/src/main/kotlin/com/clipstudio/feature/spark/SparkScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey02SparkFourBeatsPreview",
-        "roborazziCurrent": "02_spark_four_beats.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed02SparkUnifiedContinuePreview",
-        "roborazziProposed": "02_spark_four_beats_proposed.png",
-        "changes": [
-            "Replaces split competing Voice / Avatar / Open Timeline footer buttons with a single primary Continue with My Voice & Avatar CTA.",
-            "Auto-applies saved global Voice & Avatar Clones across all 4 beats so creators move straight from 4-beat script to voiced timeline.",
-            "Keeps clean ordinal 1–4 beat cards with voiceover script + inline Punchier / Shorter / Add Fact rewrites and zero chips or lower-third fields.",
-        ],
-        "suggestedFix": {
-            "id": "fix_spark_unified_cta",
-            "title": "Auto-apply global Voice & Avatar Clones + single full-width Continue CTA",
-            "summary": "Applies global Voice & Avatar Clones automatically across all 4 beats with a single primary Continue CTA and quiet Edit Clones / Open Timeline text actions.",
-            "prompt": (
-                "In feature/spark/src/main/kotlin/com/clipstudio/feature/spark/SparkScreen.kt, change the default of "
-                "`unifiedContinueFooter: Boolean = false` on `SparkScreenContent` to `unifiedContinueFooter: Boolean = true`, "
-                "and in app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey02SparkFourBeatsPreview` "
-                "to pass `unifiedContinueFooter = true`."
-            ),
-        },
-    },
-    {
-        "id": "03_clone_voice",
-        "step": 3,
-        "shortTitle": "Clone Voice",
-        "title": "Clones — Record & Save Global Creator Voice",
-        "narrative": "Creator records a 7.8-second voice calibration take once in Clones and saves their reusable Ming-3.0 speaker embedding.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey03CloneVoicePreview",
-        "roborazziCurrent": "03_clone_voice.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed03CloneVoiceNextStepPreview",
-        "roborazziProposed": "03_clone_voice_proposed.png",
-        "changes": [
-            "Surfaces a direct Next: Create Avatar forward action immediately after saving the voice clone instead of stranding the user at the bottom.",
-            "Keeps inline editable voice clone title, large circular round Mic Record button, and compact Save Voice active only after capture.",
-            "Speech Engine selection stays cleanly relocated in Settings (⚙) rather than crowding Voice calibration.",
-        ],
-        "suggestedFix": {
-            "id": "fix_voice_next_avatar",
-            "title": "Surface direct Next: Create Avatar button after voice clone saves",
-            "summary": "Once hasVoiceClone is true, displays a direct forward action that switches straight to the Avatar tab without scrolling back up.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt, change the default of "
-                "`showNextStepActions: Boolean = false` on `CloneStudioScreenContent` to `true`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey03CloneVoicePreview` "
-                "to pass `showNextStepActions = true`."
-            ),
-        },
-    },
-    {
-        "id": "04_create_avatar",
-        "step": 4,
-        "shortTitle": "Create Avatar",
-        "title": "Clones — Capture & Enroll Global Talking Avatar",
-        "narrative": "Creator captures or picks a portrait photo once in Clones, locks a 256×256 face crop, and enrolls their global Ditto TalkingHead persona.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey04CreateAvatarPreview",
-        "roborazziCurrent": "04_create_avatar.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed04CloneAvatarSingleCtaPreview",
-        "roborazziProposed": "04_create_avatar_proposed.png",
-        "changes": [
-            "Eliminates competing dual bright-lime primary buttons by hiding Save Avatar Clone once enrolled and demoting Preview Talking to outlined secondary.",
-            "Adds a single unmistakable primary CTA: Use Voice & Avatar in Clip to apply the global persona directly to the active 4-beat story.",
-            "Zero GPU/NPU/CPU hardware toggles and zero status pills.",
-        ],
-        "suggestedFix": {
-            "id": "fix_avatar_single_cta",
-            "title": "Eliminate stacked duplicate primary buttons & add Use Voice & Avatar in Clip",
-            "summary": "Hides redundant Save Avatar Clone once enrolled, makes Preview Talking secondary, and provides a single primary Use Voice & Avatar in Clip button.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt, ensure "
-                "`showNextStepActions: Boolean = true` by default on `CloneStudioScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey04CreateAvatarPreview` "
-                "to pass `showNextStepActions = true`."
-            ),
-        },
-    },
-    {
-        "id": "05_speak_beats",
-        "step": 5,
-        "shortTitle": "Speak Beats",
-        "title": "Voice Booth — Speak All 4 Beats in Cloned Voice",
-        "narrative": "Creator synthesizes all 4 beats of their typed solar-train script in their cloned Ming-3.0 voice while preserving beat WAV paths.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/VoiceBoothContent.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey05VoiceBoothSpokenPreview",
-        "roborazziCurrent": "05_voice_booth_spoken.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed05VoiceBoothAvatarStepPreview",
-        "roborazziProposed": "05_voice_booth_spoken_proposed.png",
-        "changes": [
-            "Prevents FP-24/FP-25 audio-wipe dead end by providing a direct forward CTA out of Voice Booth with all 4 beat WAVs preserved.",
-            "Routes completed 4/4 voiced beats directly into Next: Animate Talking Avatar (with a clean Skip to timeline link underneath).",
-            "Maintains per-beat Play and Re-synthesize / Redo controls across all 4 beats.",
-        ],
-        "suggestedFix": {
-            "id": "fix_voice_to_avatar_step",
-            "title": "Route completed Voice Booth directly into Animate Talking Avatar",
-            "summary": "Updates the 4/4 voiced completion card primary CTA to Next: Animate Talking Avatar with a compact Skip to timeline link.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/VoiceBoothContent.kt, set "
-                "`showAvatarStepAction: Boolean = true` by default on `VoiceRecordScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey05VoiceBoothSpokenPreview` "
-                "to pass `showAvatarStepAction = true`."
-            ),
-        },
-    },
-    {
-        "id": "06_talking_avatar",
-        "step": 6,
-        "shortTitle": "Talking Avatar",
-        "title": "Avatar Preview — Global Persona Lip-Sync Across Beats 1–4",
-        "narrative": "Global enrolled avatar automatically speaks each beat at 25 fps with live word-highlighted teleprompter—zero per-clip selfie setup.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/AvatarPreviewScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey06AvatarTalkingPreview",
-        "roborazziCurrent": "06_avatar_talking.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed06AvatarBeatTabsEditorCtaPreview",
-        "roborazziProposed": "06_avatar_talking_proposed.png",
-        "changes": [
-            "Fixes the core Persona-vs-Clip flaw missed by Story 2: completely removes Take Selfie and Pick Photo from per-clip AvatarPreviewScreen.",
-            "Automatically uses the global Avatar Clone enrolled in Clones, adding Beat 1–4 underline tabs to audition any beat's lip-sync.",
-            "Replaces dead-end navigation with primary Open in Timeline Editor CTA, secondary Play Beat Lip-Sync, and subtle Edit global avatar in Clones link.",
-        ],
-        "suggestedFix": {
-            "id": "fix_avatar_beat_tabs",
-            "title": "Strip per-clip Take Selfie / Pick Photo; use Global Persona Clone + Beat 1–4 tabs",
-            "summary": "Removes per-clip selfie capture from AvatarPreviewScreen, applies the global Clones avatar across Beat 1–4 tabs, and adds Open in Timeline Editor.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/AvatarPreviewScreen.kt, set "
-                "`showBeatTabsAndEditorAction: Boolean = true` by default on `AvatarPreviewScreenContent` (removing per-clip "
-                "Take Selfie / Pick Photo), and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey06AvatarTalkingPreview` "
-                "to pass `showBeatTabsAndEditorAction = true` and `heightDp = 1040`."
-            ),
-        },
-    },
-    {
-        "id": "07_timeline_editor",
-        "step": 7,
-        "shortTitle": "Timeline",
-        "title": "Timeline Editor — Expanded Preview & Multi-Track Timeline",
-        "narrative": "Expanded avatar video preview sits directly above clean 2-row transport, real WAV waveform track, and trimmed single-Export action bar.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey07TimelineEditorPreview",
-        "roborazziCurrent": "07_timeline_editor.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed07EditorSingleExportHeaderPreview",
-        "roborazziProposed": "07_timeline_editor_proposed.png",
-        "changes": [
-            "Removes duplicate top-right Export button so the full clip title breathes cleanly while keeping a single primary Export CTA at bottom-right.",
-            "Preserves expanded talking-avatar stage, real sampled WAV waveform bars, 2-row transport, and zero stacked chip rows or floating bottom pill bar.",
-            "Eliminates all status pills (CLIMATE DESK, Ready, CONTEXT, 1.5x) and Export dropdown chevrons.",
-        ],
-        "suggestedFix": {
-            "id": "fix_editor_single_export",
-            "title": "Remove duplicate top-right Export button so full clip title fits cleanly",
-            "summary": "Keeps Export anchored once in the bottom action bar instead of duplicating Export in both the top app bar and bottom bar.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt, set "
-                "`singleExportPlacement: Boolean = true` by default on `EditorScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey07TimelineEditorPreview` "
-                "to pass `singleExportPlacement = true`."
-            ),
-        },
-    },
-    {
-        "id": "08_broll",
-        "step": 8,
-        "shortTitle": "B-Roll",
-        "title": "B-Roll & Overlays — Attach Cutaway Footage",
-        "narrative": "Creator optionally captures CameraX video or picks local B-Roll footage to cut over Beat 2 while their cloned voice continues.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/BrollLibraryScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey08BrollLibraryPreview",
-        "roborazziCurrent": "08_broll_library.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed08BrollLibraryPreview",
-        "roborazziProposed": "08_broll_library_proposed.png",
-        "changes": [
-            "Adds a clear primary Done · Return to Timeline CTA once cutaway footage is attached so users don't rely solely on the top back arrow.",
-            "Clearly shows attached cutaway duration and beat placement without fake green timeline blocks when zero B-Roll is selected.",
-        ],
-        "suggestedFix": {
-            "id": "fix_broll_return_cta",
-            "title": "Add primary Done · Return to Timeline CTA when B-Roll is attached",
-            "summary": "Surfaces a direct primary button returning straight to the multi-track Timeline Editor after attaching B-Roll.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/BrollLibraryScreen.kt, set "
-                "`showReturnToTimelineCta: Boolean = true` by default on `BrollLibraryScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey08BrollLibraryPreview` "
-                "to pass `showReturnToTimelineCta = true`."
-            ),
-        },
-    },
-    {
-        "id": "09_export_sheet",
-        "step": 9,
-        "shortTitle": "Export",
-        "title": "Export Video Sheet — Select 9:16, Frame Rate & Captions",
-        "narrative": "True Material 3 ModalBottomSheet confirms Animated Avatar + 4 voiced beat WAV tracks, 9:16 vertical aspect, 30 fps, and Start Render.",
-        "sourceFile": "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey09ExportSheetPreview",
-        "roborazziCurrent": "09_export_sheet.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed09ExportSheetPreview",
-        "roborazziProposed": "09_export_sheet_proposed.png",
-        "changes": [
-            "Adds an explicit Burn-In Word Captions toggle inside the Material 3 ModalBottomSheet wired to real persisted autoCaptionsEnabled.",
-            "Removes the duplicate background top-bar Export button behind the sheet scrim and respects navigationBarsPadding() with zero dock overlap.",
-        ],
-        "suggestedFix": {
-            "id": "fix_export_caption_switch",
-            "title": "Expose interactive Burn-In Word Captions switch inside Export ModalBottomSheet",
-            "summary": "Lets creators toggle burned-in word captions right before tapping Start Render in the Material 3 ModalBottomSheet.",
-            "prompt": (
-                "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt, set "
-                "`showSheetCaptionSwitch: Boolean = true` and `singleExportPlacement: Boolean = true` by default on `EditorScreenContent`, "
-                "and in app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey09ExportSheetPreview` "
-                "to pass `singleExportPlacement = true, showSheetCaptionSwitch = true`."
-            ),
-        },
-    },
-    {
-        "id": "10_render_queue",
-        "step": 10,
-        "shortTitle": "Render MP4",
-        "title": "Render Queue — Muxing & Completed Speaking Clip",
-        "narrative": "Media3 Transformer muxes 25 fps Ditto talking-head frames with cloned Ming-3.0 audio into a ready-to-watch 1080×1920 MP4.",
-        "sourceFile": "feature/render/src/main/kotlin/com/clipstudio/feature/render/RenderQueueScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey10RenderQueuePreview",
-        "roborazziCurrent": "10_render_queue.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed10RenderQueuePreview",
-        "roborazziProposed": "10_render_queue_proposed.png",
-        "changes": [
-            "Puts completed renders right at the top with a single clean action row: primary Watch MP4 plus outlined Save and Share buttons (fixing FP-33).",
-            "Strips verbose header subtitle clutter and keeps thin hairline progress + honest stage readout on active Media3 mux jobs.",
-        ],
-        "suggestedFix": {
-            "id": "fix_render_watch_save_share",
-            "title": "Streamline Render header & surface single-row Watch MP4 / Save / Share actions",
-            "summary": "Makes finished MP4s immediately playable, saveable to Gallery, and shareable in one clean horizontal row.",
-            "prompt": (
-                "In feature/render/src/main/kotlin/com/clipstudio/feature/render/RenderQueueScreen.kt, set "
-                "`compactHeaderAndActions: Boolean = true` by default on `RenderQueueScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey10RenderQueuePreview` "
-                "to pass `compactHeaderAndActions = true`."
-            ),
-        },
-    },
-    {
-        "id": "11_settings",
-        "step": 11,
-        "shortTitle": "Settings",
-        "title": "Settings — Updates, Speech Engine & Export Aspect",
-        "narrative": "Direct in-place App Updates, AI Models switcher link, persisted Speech Engine (Ming 3.0 / Qwen3 / System), and default aspect.",
-        "sourceFile": "feature/settings/src/main/kotlin/com/clipstudio/feature/settings/SettingsScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey11SettingsPreview",
-        "roborazziCurrent": "11_settings.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed11SettingsPreview",
-        "roborazziProposed": "11_settings_proposed.png",
-        "changes": [
-            "Adds an inline Audition Selected Speech Engine button right beneath the Ming 3.0 / Qwen3 / System selector so changes can be heard immediately.",
-            "Preserves one-tap DigitalOcean Spaces APK update check, AI Models switcher row, and default export aspect ratio.",
-        ],
-        "suggestedFix": {
-            "id": "fix_settings_audition_speech",
-            "title": "Add inline Audition Selected Voice Engine button under Speech Engine",
-            "summary": "Lets creators hear their selected Speech Engine (Ming 3.0 / Qwen3 / System) immediately inside Settings.",
-            "prompt": (
-                "In feature/settings/src/main/kotlin/com/clipstudio/feature/settings/SettingsScreen.kt, set "
-                "`showSpeechTestAction: Boolean = true` by default on `SettingsScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey11SettingsPreview` "
-                "to pass `showSpeechTestAction = true`."
-            ),
-        },
-    },
-    {
-        "id": "12_models",
-        "step": 12,
-        "shortTitle": "AI Models",
-        "title": "AI Models — On-Device Script, Voice & Avatar Switcher",
-        "narrative": "Clean radio switcher across auto-downloaded Script (Qwen3 0.6B), Voice (Ming-3.0 TTS), and Avatar (Ditto TalkingHead LiteRT) bundles.",
-        "sourceFile": "feature/settings/src/main/kotlin/com/clipstudio/feature/settings/ModelManagerScreen.kt",
-        "previewFile": "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt",
-        "currentFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey12ModelManagerPreview",
-        "roborazziCurrent": "12_model_manager.png",
-        "proposedFqn": "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed12ModelManagerPreview",
-        "roborazziProposed": "12_model_manager_proposed.png",
-        "changes": [
-            "Replaces raw technical bundle identifiers and file counts with clean human model titles + concise single-line GB storage summary.",
-            "Strictly zero GPU | NPU | CPU backend toggles, zero duplicate catalogs, and silent DigitalOcean Spaces auto-download.",
-        ],
-        "suggestedFix": {
-            "id": "fix_models_clean_titles",
-            "title": "Use clean human-readable model titles & compact GB storage footer",
-            "summary": "Formats Script, Voice, and Avatar model rows with crisp titles and a single quiet GB storage line.",
-            "prompt": (
-                "In feature/settings/src/main/kotlin/com/clipstudio/feature/settings/ModelManagerScreen.kt, set "
-                "`cleanFriendlyLabels: Boolean = true` by default on `ModelManagerScreenContent`, and in "
-                "app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update `Journey12ModelManagerPreview` "
-                "to pass `cleanFriendlyLabels = true`."
-            ),
-        },
-    },
-]
+JOURNEY_STEPS: list[dict[str, Any]] = [{'id': '01_first_load',
+  'step': 1,
+  'shortTitle': 'First Load',
+  'title': 'First Load — Unified Home & Story Prompt',
+  'narrative': 'Creator opens Clip Studio on first load, types their story sentence into the top prompt card, and '
+               'taps Generate.',
+  'sourceFile': 'feature/library/src/main/kotlin/com/clipstudio/feature/library/LibraryScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey01FirstLoadHomePreview',
+  'roborazziCurrent': '01_first_load_home.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed01FirstLoadHomePreview',
+  'roborazziProposed': '01_first_load_home_proposed.png',
+  'verifiedInHead': 'Legacy fake starter clips purged on boot (StudioRepositories.kt:53, FP-02); co-resident Qwen3 '
+                    '+ Ming preload at startup (ClipStudioApplication.kt:62); Kyant0 Liquid Glass 3-tab dock.',
+  'unfinishedGaps': ['Tapping Spark on the floating dock calls switchTopLevel -> backStack.clear() '
+                     '(ClipStudioAppShell.kt:249), wiping an active Spark draft (FP-23).',
+                     'showPersonaAndWatchActions defaults to false in LibraryScreen.kt:110, hiding global Voice & '
+                     'Avatar readiness and direct Watch / Share on rendered cards.',
+                     'ClipStudioAppShell.kt:384 does not yet provide LocalStudioBottomBarClearance '
+                     '(LiquidGlassTokens.kt:17) or Modifier.studioBackdropSource.'],
+  'changes': ['Surfaces inline readiness note under Generate confirming saved global Voice & Avatar Clones '
+              'auto-apply to new stories.',
+              'Adds direct inline Watch and Share actions on completed clips so creators play or share finished '
+              'MP4s right from Home.',
+              'Preserves Unified Home layout (Spark prompt top + Search & Past Clips below) with top-right ⚙ gear '
+              'and detached 3-tab Liquid Glass dock.'],
+  'suggestedFix': {'id': 'fix_home_persona_watch',
+                   'title': 'Promote global persona auto-apply note, direct Watch/Share, & non-destructive Spark '
+                            'dock switching',
+                   'summary': 'Enables persona readiness + Watch/Share on Home cards and prevents the Spark dock '
+                              'tab from clearing an active Spark draft (FP-23).',
+                   'prompt': '1) In '
+                             'feature/library/src/main/kotlin/com/clipstudio/feature/library/LibraryScreen.kt, set '
+                             '`showPersonaAndWatchActions: Boolean = true` by default on `LibraryScreenContent` '
+                             'and add `.imePadding()`. 2) In '
+                             'app/src/main/java/com/clipstudio/navigation/ClipStudioAppShell.kt, preserve an '
+                             'active `StudioNavKey.Spark` entry when tapping the Spark dock tab (FP-23). 3) In '
+                             'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt, update '
+                             '`Journey01FirstLoadHomePreview` to pass `showPersonaAndWatchActions = true`.'}},
+ {'id': '02_four_beats',
+  'step': 2,
+  'shortTitle': '4 Beats',
+  'title': 'Spark Story — Expand Into 4 Auto-Persona Beats',
+  'narrative': 'On-device Qwen3 expands the typed sentence into 4 structured beats with inline tone rewrites and '
+               'automatic global Voice & Avatar assignment.',
+  'sourceFile': 'feature/spark/src/main/kotlin/com/clipstudio/feature/spark/SparkScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey02SparkFourBeatsPreview',
+  'roborazziCurrent': '02_spark_four_beats.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed02SparkUnifiedContinuePreview',
+  'roborazziProposed': '02_spark_four_beats_proposed.png',
+  'verifiedInHead': 'Fake STRUCTURED_FALLBACK script generator deleted (LiteRtLlmEngine.kt:315, FP-20/21); Room '
+                    '@Upsert + updateClipScriptPreservingMedia preserves beat WAVs across script edits '
+                    '(StudioRepositories.kt:86, P0-1/FP-24).',
+  'unfinishedGaps': ['Core Persona Gap (00_PREAMBLE.md §2): Generating 4 beats in SparkScreen.kt:371 leaves all 4 '
+                     'beats unvoiced (voiceoverPath = null) instead of auto-synthesizing when global '
+                     'CreatorCloneProfile.hasVoiceClone is already saved.',
+                     'unifiedContinueFooter defaults to false in SparkScreen.kt:145, showing split competing '
+                     'footer buttons instead of one primary Continue with My Voice & Avatar flow.'],
+  'changes': ['Replaces split competing Voice / Avatar / Open Timeline footer buttons with a single primary '
+              'Continue with My Voice & Avatar CTA.',
+              'Auto-applies saved global Voice & Avatar Clones across all 4 beats so returning creators flow '
+              'straight from 4-beat script to voiced timeline.',
+              'Keeps clean ordinal 1–4 beat cards with voiceover script + inline Punchier / Shorter / Add Fact '
+              'rewrites and zero chips or lower-third inputs.'],
+  'suggestedFix': {'id': 'fix_spark_unified_cta',
+                   'title': 'Auto-apply global Voice & Avatar Clones on Spark save + promote unified Continue CTA',
+                   'summary': 'Enables unifiedContinueFooter by default and auto-triggers 4-beat synthesis when '
+                              'global Voice Clone is already enrolled.',
+                   'prompt': '1) In feature/spark/src/main/kotlin/com/clipstudio/feature/spark/SparkScreen.kt, set '
+                             '`unifiedContinueFooter: Boolean = true` by default on `SparkScreenContent` and add '
+                             '`.imePadding()`. 2) When `CreatorCloneProfile.hasVoiceClone` is true, route primary '
+                             'Continue into automatic 4-beat voice synthesis + global avatar attachment so the '
+                             'creator lands in a voiced timeline without manual setup detours. 3) Update '
+                             '`Journey02SparkFourBeatsPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`unifiedContinueFooter = true`.'}},
+ {'id': '03_clone_voice',
+  'step': 3,
+  'shortTitle': 'Clone Voice',
+  'title': 'Clones (One-Time Persona) — Record & Save Creator Voice',
+  'narrative': 'Configured once in top-level Clones: creator records a 7.8-second calibration take and saves their '
+               'reusable Ming-3.0 speaker embedding.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey03CloneVoicePreview',
+  'roborazziCurrent': '03_clone_voice.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed03CloneVoiceNextStepPreview',
+  'roborazziProposed': '03_clone_voice_proposed.png',
+  'verifiedInHead': 'Real Ming voice encoders (enc_ref_wfp16.tflite + spk_wav44k_fp32.tflite) write atomic '
+                    'ming_voice.bin + ming_voice.txt (LiteRtAudioGenHarness.kt:290, P0-5); 3s stopRecordingAsync '
+                    'finalization barrier (VoiceAndTtsEngines.kt:311, P0-6).',
+  'unfinishedGaps': ['Pushing StudioNavKey.CloneStudio mid-flow from Voice Booth or Editor leaves the 3-tab dock '
+                     'visible without a Back arrow (ClipStudioAppShell.kt:335, CloneStudioScreen has no onBack).',
+                     'showNextStepActions defaults to false in CloneStudioScreen.kt:1052, hiding Next: Create '
+                     'Avatar after saving voice calibration.',
+                     'Missing BackHandler when voiceRecorder.isRecording is active (P1-10).'],
+  'changes': ['Surfaces a direct Next: Create Avatar forward action immediately after saving the voice clone '
+              'instead of stranding the user at the bottom.',
+              'Keeps inline editable voice clone title, large circular round Mic Record button, and compact Save '
+              'Voice active only after capture.',
+              'Speech Engine selection stays relocated in Settings (⚙).'],
+  'suggestedFix': {'id': 'fix_voice_next_avatar',
+                   'title': 'Promote Next: Create Avatar action + mid-flow Back navigation & recording BackHandler',
+                   'summary': 'Enables showNextStepActions by default, adds optional mid-flow onBack arrow when '
+                              'pushed onto a clip stack, and guards active mic recording.',
+                   'prompt': '1) In '
+                             'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt, '
+                             'set `showNextStepActions: Boolean = true` by default on `CloneStudioScreenContent`, '
+                             'add optional `onBack: (() -> Unit)? = null` for mid-flow pushes, and add '
+                             '`BackHandler(enabled = uiState.recorderState.isRecording)`. 2) In '
+                             'ClipStudioAppShell.kt, hide the 3-tab dock and pass `onBack = { '
+                             'navController.popBack() }` when `CloneStudio` is pushed above a clip route. 3) '
+                             'Update `Journey03CloneVoicePreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`showNextStepActions = true`.'}},
+ {'id': '04_create_avatar',
+  'step': 4,
+  'shortTitle': 'Create Avatar',
+  'title': 'Clones (One-Time Persona) — Capture & Enroll Talking Avatar',
+  'narrative': 'Configured once in top-level Clones: creator captures or picks a portrait photo, locks a 256×256 '
+               'face crop, and enrolls their global Ditto TalkingHead persona.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey04CreateAvatarPreview',
+  'roborazziCurrent': '04_create_avatar.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed04CloneAvatarSingleCtaPreview',
+  'roborazziProposed': '04_create_avatar_proposed.png',
+  'verifiedInHead': 'All 6 Ditto TalkingHead LiteRT subgraphs hosted on DigitalOcean Spaces '
+                    '(ModelHarnessRegistry.kt:506); progressive 25 fps preview caching via render.meta '
+                    '(CloneStudioScreen.kt:754); single-vendor NPU dispatch isolation '
+                    '(NpuDispatchDirectoryResolver.kt).',
+  'unfinishedGaps': ['showNextStepActions defaults to false in CloneStudioScreen.kt:1052, stacking two competing '
+                     'primary buttons instead of a single Use Voice & Avatar in Clip CTA.',
+                     'Missing BackHandler(enabled = uiState.isCameraActive) to unbind CameraX cleanly on system '
+                     'Back (P1-10).'],
+  'changes': ['Eliminates competing dual bright-lime primary buttons by hiding Save Avatar Clone once enrolled and '
+              'demoting Preview Talking to outlined secondary.',
+              'Adds a single unmistakable primary CTA: Use Voice & Avatar in Clip.',
+              'Zero GPU/NPU/CPU hardware toggles and zero status pills.'],
+  'suggestedFix': {'id': 'fix_avatar_single_cta',
+                   'title': 'Promote single Use Voice & Avatar in Clip CTA + CameraX BackHandler',
+                   'summary': 'Hides redundant Save Avatar Clone once enrolled, demotes Preview Talking to '
+                              'secondary, and adds CameraX BackHandler cleanup.',
+                   'prompt': '1) In '
+                             'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt, '
+                             'set `showNextStepActions: Boolean = true` by default on `CloneStudioScreenContent` '
+                             'and add `BackHandler(enabled = uiState.isCameraActive)` to close CameraX cleanly. 2) '
+                             'Update `Journey04CreateAvatarPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`showNextStepActions = true`.'}},
+ {'id': '05_speak_beats',
+  'step': 5,
+  'shortTitle': 'Speak Beats',
+  'title': 'Voice Booth — Per-Beat Speech Engine & Mic Retakes',
+  'narrative': "Synthesizes all 4 beats using the creator's selected Speech Engine & voice clone (or live mic "
+               'retake) while preserving every beat WAV path.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/VoiceBoothContent.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey05VoiceBoothSpokenPreview',
+  'roborazziCurrent': '05_voice_booth_spoken.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed05VoiceBoothAvatarStepPreview',
+  'roborazziProposed': '05_voice_booth_spoken_proposed.png',
+  'verifiedInHead': 'Editing a single beat clears stale voiceoverPath ONLY on that modified beat '
+                    '(VoiceBoothContent.kt:233, StudioRepositories.kt:189, BeatEditingUiFlowTest.kt); '
+                    'OnDeviceTtsEngine 5s/30s timeouts (P0-6).',
+  'unfinishedGaps': ['Dead-Control Bug (Law 2): VoiceRecordViewModel.synthesizeTargetBeats() '
+                     '(VoiceRecordScreen.kt:409-505) completely ignores Settings.speechEngine, hardcodes '
+                     'BUNDLE_MING_TTS, and aborts unless ming_voice.bin exists — making System TTS & Qwen3 TTS '
+                     'dead controls!',
+                     'Production VoiceBoothContent (showAvatarStepAction = false) hides per-beat manual Mic '
+                     'recording (VoiceRecordScreen.kt:290), stranding cold-start users while 3 GB Ming downloads.'],
+  'changes': ['Displays active Speech Engine & clone subtitle in header and restores per-beat Mic Record icon '
+              'button alongside Play and Redo.',
+              'Prevents FP-24/FP-25 audio-wipe dead end with direct forward Next: Animate Talking Avatar and Skip '
+              'to timeline actions.'],
+  'suggestedFix': {'id': 'fix_voice_to_avatar_step',
+                   'title': 'Wire StudioSettings.speechEngine (Ming 3.0 / Qwen3 / System TTS) + promote per-beat '
+                            'Mic & forward CTA',
+                   'summary': 'Fixes the dead-control bug by branching synthesizeTargetBeats() on '
+                              'StudioSettings.speechEngine and enabling per-beat Mic + forward navigation.',
+                   'prompt': '1) In '
+                             'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/VoiceRecordScreen.kt, '
+                             'update `synthesizeTargetBeats()` (lines 409-505) to read '
+                             '`settingsRepository.settings` and branch on `speechEngine`: `MING_3_0` -> Ming '
+                             'cloned/default voice, `QWEN3_TTS` -> `BUNDLE_QWEN3_TTS_0_6B`, `SYSTEM_TTS` -> '
+                             '`ttsEngine.synthesizeToWav(...)` without requiring `ming_voice.bin`. 2) In '
+                             '`VoiceBoothContent.kt`, set `showAvatarStepAction: Boolean = true` by default so '
+                             'active engine readout, per-beat Mic record, and forward navigation are active in '
+                             'production. 3) Update `Journey05VoiceBoothSpokenPreview` in '
+                             '`StudioJourneyPreviews.kt` to pass `showAvatarStepAction = true`.'}},
+ {'id': '06_talking_avatar',
+  'step': 6,
+  'shortTitle': 'Talking Avatar',
+  'title': 'Avatar Preview — Global Persona Lip-Sync Across Beats 1–4',
+  'narrative': 'Optional per-beat audition stage: global enrolled avatar speaks Beats 1–4 at 25 fps with '
+               'word-highlighted teleprompter—zero per-clip selfie setup.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/AvatarPreviewScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey06AvatarTalkingPreview',
+  'roborazziCurrent': '06_avatar_talking.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed06AvatarBeatTabsEditorCtaPreview',
+  'roborazziProposed': '06_avatar_talking_proposed.png',
+  'verifiedInHead': 'Real 25 fps progressive TalkingHeadRenderer streaming + MediaPlayer audio sync + '
+                    'activeWordIndex teleprompter highlighting (AvatarPreviewScreen.kt:546-676, FP-27).',
+  'unfinishedGaps': ['Core Architecture Bug Missed by Swarm Story 2: showBeatTabsAndEditorAction defaults to false '
+                     '(AvatarPreviewScreen.kt:906), rendering per-clip Take Selfie / Pick Photo on every clip.',
+                     'FP-28 Persona Overwrite Bug: AvatarPreviewScreen.kt:452-459 writes '
+                     'enrollments/avatar/$clipId and overwrites global CreatorCloneStore (DEFAULT_PROFILE_ID)!'],
+  'changes': ['Completely removes Take Selfie and Pick Photo from per-clip AvatarPreviewScreen — Avatar Clone is '
+              'configured once in Clones.',
+              'Reads global CreatorCloneProfile.DEFAULT_PROFILE_ID across Beat 1–4 underline tabs without '
+              'overwriting global persona storage.',
+              'Replaces dead-end navigation with primary Open in Timeline Editor CTA, secondary Play Beat '
+              'Lip-Sync, and subtle Edit global avatar in Clones link.'],
+  'suggestedFix': {'id': 'fix_avatar_beat_tabs',
+                   'title': 'Eliminate per-clip Take Selfie / Pick Photo & stop overwriting global '
+                            'CreatorCloneStore (FP-28)',
+                   'summary': 'Enables Beat 1–4 global persona audition + Open in Timeline Editor by default and '
+                              'binds strictly to CreatorCloneProfile.DEFAULT_PROFILE_ID.',
+                   'prompt': '1) In '
+                             'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/AvatarPreviewScreen.kt, '
+                             'set `showBeatTabsAndEditorAction: Boolean = true` by default on '
+                             '`AvatarPreviewScreenContent` and bind `AvatarPreviewViewModel` strictly to global '
+                             '`CreatorCloneProfile.DEFAULT_PROFILE_ID` without overwriting global '
+                             '`CreatorCloneStore` from per-clip paths (lines 452-459, FP-28). 2) Update '
+                             '`Journey06AvatarTalkingPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`showBeatTabsAndEditorAction = true` and `heightDp = 1040`.'}},
+ {'id': '07_timeline_editor',
+  'step': 7,
+  'shortTitle': 'Timeline',
+  'title': 'Timeline Editor — Expanded Preview & Multi-Track Timeline',
+  'narrative': 'Expanded avatar video preview sits directly above clean 2-row transport, real WAV waveform track, '
+               'Undo/Redo/Split/Delete tools, and single Export CTA.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey07TimelineEditorPreview',
+  'roborazziCurrent': '07_timeline_editor.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed07EditorSingleExportHeaderPreview',
+  'roborazziProposed': '07_timeline_editor_proposed.png',
+  'verifiedInHead': 'Sequenced beat WAV playback with PlaybackParams speed (ClipPlayerController.kt:258, FP-29); '
+                    'real PCM16 RMS waveformPeaks (EditorViewModel.kt:856, FP-30); CommitTrimAndExit save-race '
+                    'fixed (EditorScreen.kt:623); zero floating bottom pill toolbar (FP-31).',
+  'unfinishedGaps': ['EditorScreen.kt:391-394 runs synchronous BitmapFactory.decodeFile(...) inside composition on '
+                     'every 25 fps playback tick instead of Dispatchers.IO + LRU cache.',
+                     'singleExportPlacement defaults to false in EditorScreen.kt:145, duplicating Export in '
+                     'top-right and hiding the Timeline Undo / Redo / Split / Delete icon actions.'],
+  'changes': ['Removes duplicate top-right Export button so the full clip title fits cleanly while keeping a '
+              'single primary Export CTA at bottom-right.',
+              'Exposes clean icon-only Undo, Redo, Split, and Delete actions in the Timeline header wired to real '
+              'EditorViewModel intents.',
+              'Colors error status messages with error red rather than StudioSuccess green.'],
+  'suggestedFix': {'id': 'fix_editor_single_export',
+                   'title': 'Promote single-Export header, Timeline Undo/Redo/Split/Delete icons, & IO-thread '
+                            'frame decode',
+                   'summary': 'Enables singleExportPlacement (with Timeline edit icons) by default and moves 25 '
+                              'fps preview JPEG decoding off the main thread.',
+                   'prompt': '1) In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt, '
+                             'set `singleExportPlacement: Boolean = true` by default on `EditorScreenContent`, and '
+                             'replace synchronous `BitmapFactory.decodeFile` in composition (lines 391-394) with '
+                             '`produceState` on `Dispatchers.IO` + a small LRU bitmap cache. 2) Update '
+                             '`Journey07TimelineEditorPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`singleExportPlacement = true`.'}},
+ {'id': '08_broll',
+  'step': 8,
+  'shortTitle': 'B-Roll',
+  'title': 'B-Roll & Overlays — Attach Cutaway Footage',
+  'narrative': 'Creator optionally captures CameraX video or picks local B-Roll footage to cut over Beat 2 while '
+               'their cloned voice and PiP avatar continue.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/BrollLibraryScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey08BrollLibraryPreview',
+  'roborazziCurrent': '08_broll_library.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed08BrollLibraryPreview',
+  'roborazziProposed': '08_broll_library_proposed.png',
+  'verifiedInHead': 'Photo B-Roll MIME inference + setImageDurationMs + AnimatedAvatarFrameBitmapOverlay PiP over '
+                    'B-Roll landed (ClipTransformerEngine.kt:201, 281, FP-06/30); unbacked decorative switches '
+                    'hidden (BrollLibraryScreen.kt:575).',
+  'unfinishedGaps': ['showReturnToTimelineCta defaults to false in BrollLibraryScreen.kt:429, forcing users to '
+                     'reach for the top-left back arrow after attaching footage.',
+                     'Missing BackHandler(enabled = uiState.cameraActive || uiState.isCapturingVideo) to stop '
+                     'video capture & unbind CameraX cleanly on system Back (P1-10).'],
+  'changes': ['Adds a clear primary Done · Return to Timeline CTA once cutaway footage is attached.',
+              'Shows real attached cutaway duration without fake green timeline blocks when zero B-Roll is '
+              'selected.'],
+  'suggestedFix': {'id': 'fix_broll_return_cta',
+                   'title': 'Promote Done · Return to Timeline CTA + CameraX video capture BackHandler',
+                   'summary': 'Enables showReturnToTimelineCta by default and adds BackHandler cleanup when '
+                              'CameraX capture is active.',
+                   'prompt': '1) In '
+                             'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/BrollLibraryScreen.kt, '
+                             'set `showReturnToTimelineCta: Boolean = true` by default on '
+                             '`BrollLibraryScreenContent` and add `BackHandler(enabled = uiState.cameraActive || '
+                             'uiState.isCapturingVideo)` to stop capture cleanly. 2) Update '
+                             '`Journey08BrollLibraryPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`showReturnToTimelineCta = true`.'}},
+ {'id': '09_export_sheet',
+  'step': 9,
+  'shortTitle': 'Export',
+  'title': 'Export Video Sheet — Select 9:16, Frame Rate & Captions',
+  'narrative': 'True Material 3 ModalBottomSheet confirms Animated Avatar + 4 voiced beat WAV tracks, 9:16 '
+               'vertical aspect, 30 fps, caption switches, and Start Render.',
+  'sourceFile': 'feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey09ExportSheetPreview',
+  'roborazziCurrent': '09_export_sheet.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed09ExportSheetPreview',
+  'roborazziProposed': '09_export_sheet_proposed.png',
+  'verifiedInHead': 'True Material 3 ModalBottomSheet with skipPartiallyExpanded = true & navigationBarsPadding(); '
+                    'SpeedParameters persisted into Media3 export (ClipTransformerEngine.kt:395, FP-29); '
+                    'LowerThirdBitmapOverlay honors autoCaptionsEnabled (FP-06).',
+  'unfinishedGaps': ['showSheetCaptionSwitch defaults to false in EditorScreen.kt:146, hiding interactive Burn-in '
+                     'lower-third and Word-synced auto captions toggles before Start Render.',
+                     'Sheet column (EditorScreen.kt:757) needs verticalScroll(rememberScrollState()) for landscape '
+                     '/ compact heights.'],
+  'changes': ['Exposes both Burn-in lower-third captions and Word-synced auto captions switches inside the '
+              'Material 3 ModalBottomSheet wired to real persisted settings.',
+              'Displays honest Animated Avatar vs Avatar Portrait summary (FP-32) and removes duplicate background '
+              'top-bar Export button.'],
+  'suggestedFix': {'id': 'fix_export_caption_switch',
+                   'title': 'Promote interactive Lower-Third & Word-Synced Auto Captions switches in Export '
+                            'ModalBottomSheet',
+                   'summary': 'Enables showSheetCaptionSwitch and singleExportPlacement by default with scrollable '
+                              'sheet content.',
+                   'prompt': '1) In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt, '
+                             'set `showSheetCaptionSwitch: Boolean = true` and `singleExportPlacement: Boolean = '
+                             'true` by default on `EditorScreenContent`, and add '
+                             "`.verticalScroll(rememberScrollState())` to `EditorExportModalSheet`'s Column. 2) "
+                             'Update `Journey09ExportSheetPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`singleExportPlacement = true, showSheetCaptionSwitch = true`.'}},
+ {'id': '10_render_queue',
+  'step': 10,
+  'shortTitle': 'Render MP4',
+  'title': 'Render Queue — Muxing & Completed Speaking Clip',
+  'narrative': 'Media3 Transformer muxes 25 fps Ditto talking-head frames with cloned Ming-3.0 audio into a '
+               'ready-to-watch 1080×1920 MP4.',
+  'sourceFile': 'feature/render/src/main/kotlin/com/clipstudio/feature/render/RenderQueueScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey10RenderQueuePreview',
+  'roborazziCurrent': '10_render_queue.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed10RenderQueuePreview',
+  'roborazziProposed': '10_render_queue_proposed.png',
+  'verifiedInHead': 'Real 25 fps TalkingHeadFrameTrackRenderer + RenderClipWorker MP4 muxing (FP-32); FileProvider '
+                    'Watch/Share + MediaStore Movies/AiClipStudio Save to Gallery (ExportMediaActions.kt:17, '
+                    'FP-33); foregroundServiceType=dataSync (P0-3).',
+  'unfinishedGaps': ['compactHeaderAndActions defaults to false in RenderQueueScreen.kt:329, leaving a redundant '
+                     'top Render Clip button and verbose header copy above completed MP4 jobs.'],
+  'changes': ['Puts completed renders right at the top with a single clean horizontal action row: primary Watch '
+              'MP4 plus outlined Save and Share buttons (FP-33).',
+              'Strips duplicate header Render Clip CTA and keeps thin hairline progress + honest stage readout on '
+              'active Media3 mux jobs.'],
+  'suggestedFix': {'id': 'fix_render_watch_save_share',
+                   'title': 'Promote streamlined Render header & single-row Watch MP4 / Save / Share actions',
+                   'summary': 'Enables compactHeaderAndActions by default on RenderQueueScreenContent.',
+                   'prompt': 'In '
+                             'feature/render/src/main/kotlin/com/clipstudio/feature/render/RenderQueueScreen.kt, '
+                             'set `compactHeaderAndActions: Boolean = true` by default on '
+                             '`RenderQueueScreenContent`, and in '
+                             'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update '
+                             '`Journey10RenderQueuePreview` to pass `compactHeaderAndActions = true`.'}},
+ {'id': '11_settings',
+  'step': 11,
+  'shortTitle': 'Settings',
+  'title': 'Settings — Updates, Speech Engine, Captions & Aspect',
+  'narrative': 'Direct in-place DigitalOcean Spaces App Updates, AI Models switcher link, persisted Speech Engine '
+               'audition, auto-captions toggle, and default aspect.',
+  'sourceFile': 'feature/settings/src/main/kotlin/com/clipstudio/feature/settings/SettingsScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey11SettingsPreview',
+  'roborazziCurrent': '11_settings.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed11SettingsPreview',
+  'roborazziProposed': '11_settings_proposed.png',
+  'verifiedInHead': 'Monotonic AppUpdateManager with HTTP Range .part resume & APK signing-cert SHA-256 check '
+                    '(AppUpdateManager.kt:191, 399, FP-04/05); rememberSaveable installer guard + '
+                    'cancelUpdateDownload wired in SettingsScreen.kt.',
+  'unfinishedGaps': ['showSpeechTestAction defaults to false in SettingsScreen.kt:225, hiding the live Test Voice '
+                     'audition button and Word-synced auto captions switch (FP-06) in production.',
+                     'Settings.speechEngine selection must also be honored by '
+                     'VoiceRecordViewModel.synthesizeTargetBeats() (see Step 5).'],
+  'changes': ['Adds live Test Voice audition button beneath Speech Engine (System TTS / Ming 3.0 / Qwen3 TTS) '
+              'wired to real audio playback.',
+              'Restores persisted Word-synced auto captions switch (FP-06) alongside Default Export Aspect and '
+              'DigitalOcean Spaces APK updates.'],
+  'suggestedFix': {'id': 'fix_settings_audition_speech',
+                   'title': 'Promote live Test Voice audition & Word-synced auto captions controls in Settings',
+                   'summary': 'Enables showSpeechTestAction by default on SettingsScreenContent so Test Voice and '
+                              'Word-synced auto captions are live.',
+                   'prompt': 'In '
+                             'feature/settings/src/main/kotlin/com/clipstudio/feature/settings/SettingsScreen.kt, '
+                             'set `showSpeechTestAction: Boolean = true` by default on `SettingsScreenContent`, '
+                             'and in app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt update '
+                             '`Journey11SettingsPreview` to pass `showSpeechTestAction = true`.'}},
+ {'id': '12_models',
+  'step': 12,
+  'shortTitle': 'AI Models',
+  'title': 'AI Models — On-Device Script, Voice & Avatar Switcher',
+  'narrative': 'Clean radio switcher across auto-downloaded Script (Qwen3 0.6B), Voice (System TTS / Ming-3.0 / '
+               'Qwen3 TTS), and Avatar (Ditto TalkingHead LiteRT) bundles.',
+  'sourceFile': 'feature/settings/src/main/kotlin/com/clipstudio/feature/settings/ModelManagerScreen.kt',
+  'previewFile': 'app/src/main/java/com/clipstudio/previews/StudioJourneyPreviews.kt',
+  'currentFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Journey12ModelManagerPreview',
+  'roborazziCurrent': '12_model_manager.png',
+  'proposedFqn': 'com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed12ModelManagerPreview',
+  'roborazziProposed': '12_model_manager_proposed.png',
+  'verifiedInHead': 'Silent launch auto-download + aggregate storage preflight + .litertlm magic-header check '
+                    '(ModelDownloadManager.kt:135, 546, P0-5/FP-09/FP-12); zero GPU/NPU/CPU toggle; single-vendor '
+                    'NPU dispatch dir isolation (NpuDispatchDirectoryResolver.kt).',
+  'unfinishedGaps': ['AGENTS.md Lock #8: Qwen3-0.6B.litertlm, gemma-4-E2B-it*.litertlm, '
+                     "qwen3_tts_int4_v2.litertlm, and Ming's 4 base .tflite files in "
+                     'ModelHarnessRegistry.kt:443-505 still use huggingface.co URLs instead of DigitalOcean '
+                     'Spaces.',
+                     'Completed .litertlm downloads wait for a manual second tap instead of auto-loading into '
+                     'LlmEngine (ModelManagerScreen.kt:383, FP-11), and active modality bundle downloads lack a '
+                     'Cancel action (FP-08).',
+                     'cleanFriendlyLabels defaults to false in ModelManagerScreen.kt:553, hiding System TTS from '
+                     'the Voice switcher and showing raw file counts.'],
+  'changes': ['Adds System TTS (zero-download instant fallback) to the Voice Model radio switcher alongside '
+              'Ming-3.0 and Qwen3-TTS.',
+              'Replaces raw bundle IDs and file counts with clean human model titles + concise single-line GB '
+              'storage summary.',
+              'Strictly zero GPU | NPU | CPU backend toggles, zero duplicate catalogs, and error-red coloring for '
+              'download failures.'],
+  'suggestedFix': {'id': 'fix_models_clean_titles',
+                   'title': 'Promote System TTS option, clean model titles, auto-load on download complete '
+                            '(FP-11), & bundle Cancel (FP-08)',
+                   'summary': 'Enables cleanFriendlyLabels by default, auto-loads newly verified .litertlm weights '
+                              'into LlmEngine, and wires bundle download cancellation.',
+                   'prompt': '1) In '
+                             'feature/settings/src/main/kotlin/com/clipstudio/feature/settings/ModelManagerScreen.kt, '
+                             'set `cleanFriendlyLabels: Boolean = true` by default on `ModelManagerScreenContent`, '
+                             'auto-call `loadModel(spec)` upon `ModelDownloadState.Completed` (FP-11), and add a '
+                             'trailing `Cancel` action for active modality bundle downloads (FP-08). 2) Update '
+                             '`Journey12ModelManagerPreview` in `StudioJourneyPreviews.kt` to pass '
+                             '`cleanFriendlyLabels = true`.'}}]
 
 ALL_FQNS: list[str] = []
 for _step in JOURNEY_STEPS:
@@ -916,8 +1001,14 @@ class AntigravityReviewEngine:
                 f"Screen: Step {step['step']} — {step['title']} (`{step_id}`)",
                 f"Target view variant: {comment_record.get('side', 'current')}",
                 f"Primary screen Kotlin file: `{step['sourceFile']}`",
-                f"Compose @Preview Kotlin file: `{step['previewFile']}` (FQN `{step['currentFqn']}`)",
+                f"Compose @Preview Kotlin file: `{step['previewFile']}` (Current FQN `{step['currentFqn']}`, Proposed FQN `{step.get('proposedFqn')}`)",
             ]
+            if step.get("verifiedInHead"):
+                prompt_lines.append(f"Verified already landed in HEAD: {step['verifiedInHead']}")
+            if step.get("unfinishedGaps"):
+                prompt_lines.append("Audited unfinished swarm/runtime gaps on this screen:")
+                for gap in step["unfinishedGaps"]:
+                    prompt_lines.append(f"  - {gap}")
             annotations = comment_record.get("annotations") or []
             if annotations:
                 prompt_lines.append("\nUser on-screen annotations (arrows & text overlays drawn on this rendered Compose view):")
