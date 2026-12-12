@@ -69,6 +69,134 @@ fun SettingsStandalonePreview() {}
         assert steps[1]["proposedFqn"] is None
 
 
+def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout() -> None:
+    """Verifies automatic detection of Antigravity embedded browser vs external browser and compact narrow-pane layout."""
+    port = TEST_PORT + 1
+    url = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env["PORT"] = str(port)
+    proc = subprocess.Popen(
+        [sys.executable, str(REPO_ROOT / "tools" / "journey-review" / "server.py")],
+        cwd=str(REPO_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        wait_for_server(url)
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+
+            # A) User's own external browser (e.g. Safari/Chrome at 1280x960)
+            ext_ctx = browser.new_context(
+                viewport={"width": 1280, "height": 960},
+                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+            )
+            ext_page = ext_ctx.new_page()
+            ext_page.goto(url, wait_until="networkidle")
+            ext_metrics = ext_page.evaluate(
+                """() => {
+                    const root = document.documentElement;
+                    const paneInner = document.querySelector('#viewsPane .pane-inner');
+                    const belowGrid = document.querySelector('.below-pair-grid');
+                    return {
+                      host: root.dataset.browserHost,
+                      paneMode: root.dataset.paneMode,
+                      padLeft: getComputedStyle(paneInner).paddingLeft,
+                      belowCols: getComputedStyle(belowGrid).gridTemplateColumns.split(' ').length,
+                      overflow: root.scrollWidth - window.innerWidth,
+                    };
+                }"""
+            )
+            assert ext_metrics["host"] == "external", f"Expected external browser detection: {ext_metrics}"
+            assert ext_metrics["paneMode"] == "pair"
+            assert ext_metrics["padLeft"] == "20px"
+            assert ext_metrics["belowCols"] == 2
+            assert ext_metrics["overflow"] <= 0
+            ext_ctx.close()
+
+            # B) Antigravity embedded side-pane browser (narrow 490x860 horizontal space, Electron/Antigravity UA)
+            emb_ctx = browser.new_context(
+                viewport={"width": 490, "height": 860},
+                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Antigravity/2.0.0 Chrome/134.0.6998.89 Electron/35.0.2 Safari/537.36",
+            )
+            emb_page = emb_ctx.new_page()
+            emb_page.goto(url, wait_until="networkidle")
+            emb_metrics = emb_page.evaluate(
+                """() => {
+                    const root = document.documentElement;
+                    const h1 = document.getElementById('panelTitle');
+                    const paneInner = document.querySelector('#viewsPane .pane-inner');
+                    const curRect = document.querySelector('.render-pane.current-pane').getBoundingClientRect();
+                    const propRect = document.querySelector('.render-pane.proposed-pane').getBoundingClientRect();
+                    const belowGrid = document.querySelector('.below-pair-grid');
+                    return {
+                      host: root.dataset.browserHost,
+                      paneMode: root.dataset.paneMode,
+                      padLeft: getComputedStyle(paneInner).paddingLeft,
+                      titleHeight: h1.getBoundingClientRect().height,
+                      sideBySide: Math.abs(curRect.top - propRect.top) < 6 && propRect.left > curRect.left,
+                      paneWidthEach: curRect.width,
+                      belowCols: getComputedStyle(belowGrid).gridTemplateColumns.split(' ').length,
+                      overflow: root.scrollWidth - window.innerWidth,
+                    };
+                }"""
+            )
+            assert emb_metrics["host"] == "antigravity", f"Expected antigravity embedded detection: {emb_metrics}"
+            assert emb_metrics["padLeft"] == "8px", f"Expected reclaimed 8px gutters in embedded mode: {emb_metrics}"
+            assert emb_metrics["titleHeight"] < 30, f"Title must remain 1 line in narrow embedded pane: {emb_metrics}"
+            assert emb_metrics["sideBySide"] and emb_metrics["paneWidthEach"] >= 225, f"Expected maximized 2-up panes: {emb_metrics}"
+            assert emb_metrics["belowCols"] == 1, f"Below-pair cards must stack 1fr in narrow embedded browser: {emb_metrics}"
+            assert emb_metrics["overflow"] <= 0, f"Zero horizontal overflow allowed in embedded browser: {emb_metrics}"
+
+            # Toggle 1-Up zoom button in embedded mode & flip Current -> Proposed
+            emb_page.locator("#paneModeBtn").click()
+            assert emb_page.evaluate("document.documentElement.dataset.paneMode") == "single"
+            assert emb_page.locator(".render-pane.current-pane").is_visible()
+            assert not emb_page.locator(".render-pane.proposed-pane").is_visible()
+            emb_page.locator('#singleSideTabs button[data-view-side="proposed"]').click()
+            assert emb_page.locator(".render-pane.proposed-pane").is_visible()
+            assert not emb_page.locator(".render-pane.current-pane").is_visible()
+
+            # Check DRAW tab in narrow embedded browser has zero horizontal overflow & unclipped upward color pop-up
+            emb_page.locator('#bottomGlassDock button[data-main-tab="draw"]').click()
+            emb_page.wait_for_timeout(420)
+            emb_page.locator("#drawColorTrigger").click()
+            draw_overflow = emb_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+            assert draw_overflow <= 0
+
+            # C) Ultra-narrow embedded split (< 410px, e.g. 375x800) auto-switches to 1-Up & dot-only cognizance without overflow
+            micro_page = emb_ctx.new_page()
+            micro_page.set_viewport_size({"width": 375, "height": 800})
+            micro_page.goto(url, wait_until="networkidle")
+            micro_metrics = micro_page.evaluate(
+                """() => ({
+                    host: document.documentElement.dataset.browserHost,
+                    tier: document.documentElement.dataset.paneTier,
+                    paneMode: document.documentElement.dataset.paneMode,
+                    cogLabelDisplay: getComputedStyle(document.getElementById('cognizanceHeadline')).display,
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                })"""
+            )
+            assert micro_metrics == {
+                "host": "antigravity",
+                "tier": "micro",
+                "paneMode": "single",
+                "cogLabelDisplay": "none",
+                "overflow": 0,
+            }, f"Unexpected micro embedded layout metrics: {micro_metrics}"
+
+            emb_ctx.close()
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None:
     env = os.environ.copy()
     env["PORT"] = str(TEST_PORT)

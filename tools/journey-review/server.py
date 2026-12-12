@@ -1913,13 +1913,34 @@ async def serve_preview_bounds(fqn: str) -> JSONResponse:
     return JSONResponse(data)
 
 
+def detect_embedded_browser_from_request(request: Request) -> str:
+    ua = request.headers.get("user-agent", "")
+    sec_dest = request.headers.get("sec-fetch-dest", "").lower()
+    sec_ch_ua = request.headers.get("sec-ch-ua", "")
+    if sec_dest in ("iframe", "embed", "webview") or re.search(
+        r"\b(Antigravity|Electron|VSCode)\b", ua, flags=re.IGNORECASE
+    ):
+        return "antigravity"
+    if (
+        "HeadlessChrome" not in ua
+        and "Chromium" in sec_ch_ua
+        and not any(
+            brand in sec_ch_ua
+            for brand in ("Google Chrome", "Microsoft Edge", "Brave", "Opera", "Vivaldi")
+        )
+    ):
+        return "antigravity_chromium"
+    return "external"
+
+
 @app.get("/api/journey")
-async def get_journey_state() -> JSONResponse:
+async def get_journey_state(request: Request) -> JSONResponse:
     sidecar_url = await asyncio.to_thread(discover_compose_preview_sidecar_url)
     versions = await asyncio.to_thread(collect_preview_versions)
     return JSONResponse(
         {
             "liveServer": True,
+            "detectedHostHint": detect_embedded_browser_from_request(request),
             "projectDir": str(ACTIVE_PROJECT_DIR),
             "projectName": ACTIVE_PROJECT_DIR.name,
             "gradleReference": ACTIVE_GRADLE_REFERENCE,

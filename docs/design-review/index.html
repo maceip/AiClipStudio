@@ -202,12 +202,38 @@
       z-index: 65;
       display: flex;
       align-items: center;
-      justify-content: flex-start;
+      justify-content: space-between;
       gap: 14px;
       padding-top: 6px;
       padding-bottom: 10px;
       margin-bottom: 16px;
       border-bottom: 1px solid var(--border);
+    }
+    .anno-tools-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .single-side-tabs {
+      display: none;
+      gap: 10px;
+    }
+    .single-side-tabs button {
+      padding: 4px 2px;
+      font-size: 12px;
+    }
+    html[data-pane-mode="single"] .single-side-tabs {
+      display: inline-flex;
+    }
+    html[data-pane-mode="single"] .renders-pair {
+      grid-template-columns: minmax(0, 460px);
+    }
+    html[data-pane-mode="single"][data-active-side="current"] .render-pane.proposed-pane {
+      display: none;
+    }
+    html[data-pane-mode="single"][data-active-side="proposed"] .render-pane.current-pane {
+      display: none;
     }
     .anno-tools-left {
       display: inline-flex;
@@ -569,6 +595,7 @@
     }
     .anno-row input {
       flex: 1;
+      min-width: 0;
       background: transparent;
       border: none;
       color: var(--text);
@@ -984,6 +1011,156 @@
     .liquid-glass-dock button.active {
       color: #ffffff;
     }
+
+    /* =====================================================================
+       Antigravity Embedded Side-Pane Browser vs Standalone External Browser
+       ===================================================================== */
+    html[data-browser-host="antigravity"] .header-inner {
+      max-width: 100%;
+      padding: 8px 8px 0;
+    }
+    html[data-browser-host="antigravity"] .top-row {
+      gap: 8px;
+      padding-bottom: 5px;
+    }
+    html[data-browser-host="antigravity"] .brand h1 {
+      font-size: clamp(13.5px, 3.25vw, 17px);
+      letter-spacing: 0.03em;
+    }
+    html[data-browser-host="antigravity"] .global-actions {
+      gap: 4px;
+    }
+    html[data-browser-host="antigravity"] .cognizance-trigger {
+      max-width: clamp(72px, 24vw, 155px);
+      font-size: 11px;
+      padding: 3px 5px;
+      gap: 5px;
+    }
+    html[data-browser-host="antigravity"][data-pane-tier="micro"] .cognizance-label {
+      display: none;
+    }
+    html[data-browser-host="antigravity"] .icon-action-btn {
+      width: 28px;
+      height: 28px;
+    }
+    html[data-browser-host="antigravity"] .nav-row {
+      gap: 6px;
+      padding-top: 2px;
+    }
+    html[data-browser-host="antigravity"] .step-nav-wrap {
+      gap: 4px;
+    }
+    html[data-browser-host="antigravity"] #prevStepBtn,
+    html[data-browser-host="antigravity"] #nextStepBtn {
+      padding: 3px 5px;
+      font-size: 12px;
+    }
+    html[data-browser-host="antigravity"] .underline-tabs {
+      gap: 10px;
+    }
+    html[data-browser-host="antigravity"] .underline-tabs button {
+      padding: 6px 2px;
+      font-size: 12px;
+    }
+    html[data-browser-host="antigravity"] .pane-inner {
+      max-width: 100%;
+      padding: 8px 8px 78px;
+    }
+    html[data-browser-host="antigravity"] #viewsPane .anno-toolbar {
+      margin-top: 26px;
+      padding-top: 2px;
+      padding-bottom: 6px;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+    html[data-browser-host="antigravity"] .icon-tool-tabs {
+      gap: 3px;
+    }
+    html[data-browser-host="antigravity"] .icon-tool-tabs button {
+      width: 30px;
+      height: 30px;
+    }
+    html[data-browser-host="antigravity"] .step-header {
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+    html[data-browser-host="antigravity"] .step-header h2 {
+      font-size: 15.5px;
+      line-height: 1.28;
+    }
+    html[data-browser-host="antigravity"]:not([data-pane-mode="single"]) .renders-pair {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    html[data-browser-host="antigravity"][data-pane-mode="single"] .renders-pair {
+      grid-template-columns: minmax(0, 1fr);
+      margin-bottom: 14px;
+    }
+    html[data-browser-host="antigravity"] .render-pane {
+      padding: 6px;
+      border-radius: 12px;
+    }
+    html[data-browser-host="antigravity"] .pane-bar {
+      font-size: 11.5px;
+      margin-bottom: 5px;
+      gap: 4px;
+    }
+    html[data-browser-host="antigravity"] .pane-actions button.btn-text {
+      padding: 2px 5px;
+      font-size: 11px;
+    }
+    html[data-browser-host="antigravity"] .stage-wrap {
+      border-radius: 9px;
+    }
+    html[data-browser-host="antigravity"] .composable-readout {
+      margin-top: 4px;
+      min-height: 14px;
+      font-size: 10px;
+    }
+    html[data-browser-host="antigravity"] .below-pair-grid {
+      grid-template-columns: 1fr;
+      max-width: 100%;
+      gap: 10px;
+    }
+    html[data-browser-host="antigravity"] .fix-box-body,
+    html[data-browser-host="antigravity"] .agy-box {
+      padding: 12px;
+    }
+    html[data-browser-host="antigravity"] .fix-box-bottom-band {
+      padding: 11px 12px;
+    }
+    html[data-browser-host="antigravity"] section.step-section {
+      padding: 4px 0 24px;
+      margin-bottom: 18px;
+    }
+    html[data-browser-host="antigravity"] .draw-stage {
+      height: clamp(300px, 54vh, 520px);
+      border-radius: 12px;
+    }
+    html[data-browser-host="antigravity"] #drawToolbar {
+      margin-top: 8px;
+      margin-bottom: 8px;
+    }
+    html[data-browser-host="antigravity"] .liquid-glass-dock {
+      height: 32px;
+      min-width: 164px;
+      bottom: 10px;
+    }
+    html[data-browser-host="antigravity"] .liquid-glass-dock button {
+      font-size: 11px;
+      padding: 0 14px;
+    }
+
+    /* Fallback narrow external window protection */
+    @media (max-width: 640px) {
+      .header-inner { padding: 8px 10px 0; }
+      .brand h1 { font-size: clamp(14px, 3.6vw, 18px); }
+      .cognizance-trigger { max-width: 120px; }
+      .pane-inner { padding: 10px 10px 82px; }
+      .renders-pair { gap: 8px; }
+      .render-pane { padding: 7px; }
+    }
   </style>
 </head>
 <body>
@@ -1065,6 +1242,21 @@
                   <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
                   <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
                 </div>
+              </div>
+            </div>
+
+            <div class="anno-tools-right">
+              <div class="underline-tabs single-side-tabs" id="singleSideTabs">
+                <button type="button" data-view-side="current" class="active">Current</button>
+                <button type="button" data-view-side="proposed">Proposed</button>
+              </div>
+              <div class="icon-tool-tabs">
+                <button type="button" id="paneModeBtn" aria-label="Toggle 2-up or single screen" title="Toggle 2-up / single screen">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2.2" y="3" width="5.8" height="12" rx="1.4" />
+                    <rect x="10" y="3" width="5.8" height="12" rx="1.4" />
+                  </svg>
+                </button>
               </div>
             </div>
           </div>
@@ -1542,6 +1734,10 @@
     const LOCAL_STORAGE_KEY = "aiclipstudio_journey_review_v2";
     const appState = {
       liveServer: false,
+      browserHost: "external",
+      serverHostHint: "auto",
+      userPaneMode: null,
+      activeViewSide: "current",
       projectName: "",
       projectDir: "",
       antigravityAuth: "Static Mode",
@@ -1985,6 +2181,10 @@
         btn.addEventListener("click", () => selectStep(idx));
         nav.appendChild(btn);
       });
+      const activeTabBtn = nav.querySelector("button.active");
+      if (activeTabBtn && typeof activeTabBtn.scrollIntoView === "function") {
+        activeTabBtn.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
+      }
 
       document.getElementById("prevStepBtn").disabled = appState.showAllSteps || appState.selectedIndex <= 0;
       document.getElementById("nextStepBtn").disabled = appState.showAllSteps || appState.selectedIndex >= appState.steps.length - 1;
@@ -2973,6 +3173,94 @@
       showToast("Stopping active Antigravity turn…");
     });
 
+    // ========================================================================
+    // Host Environment Detection: Antigravity Embedded Browser vs User Browser
+    // ========================================================================
+
+    function computeBrowserHost() {
+      const params = new URLSearchParams(window.location.search);
+      const hostParam = (params.get("host") || params.get("embed") || params.get("embedded") || "").toLowerCase();
+      if (hostParam === "antigravity" || hostParam === "embedded" || hostParam === "1" || hostParam === "true") {
+        return "antigravity";
+      }
+      if (hostParam === "external" || hostParam === "browser" || hostParam === "0" || hostParam === "false") {
+        return "external";
+      }
+
+      const ua = navigator.userAgent || "";
+      if (/\b(Antigravity|Electron|VSCode)\b/i.test(ua)) return "antigravity";
+      if (window.acquireVsCodeApi || window.__ANTIGRAVITY__) return "antigravity";
+      if (document.referrer && document.referrer.startsWith("vscode-webview://")) return "antigravity";
+      try {
+        if (window.self !== window.top) return "antigravity";
+      } catch (_) {
+        return "antigravity";
+      }
+      if (appState.serverHostHint === "antigravity") return "antigravity";
+
+      const isAutomatedHeadless = Boolean(navigator.webdriver) || /HeadlessChrome/i.test(ua);
+      if (!isAutomatedHeadless) {
+        const brands = (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands))
+          ? navigator.userAgentData.brands.map(b => b.brand || "")
+          : [];
+        const hasChromiumBrand = brands.some(b => /Chromium/i.test(b));
+        const hasStandaloneBrand = brands.some(b => /(Google Chrome|Microsoft Edge|Brave|Opera|Vivaldi)/i.test(b));
+        const unbrandedChromium = (hasChromiumBrand && !hasStandaloneBrand) || appState.serverHostHint === "antigravity_chromium";
+
+        const screenW = (window.screen && window.screen.availWidth) || window.innerWidth;
+        const screenH = (window.screen && window.screen.availHeight) || window.innerHeight;
+        const chromeDeltaH = Math.abs((window.outerHeight || window.innerHeight) - window.innerHeight);
+        const chromeDeltaW = (window.outerWidth || window.innerWidth) - window.innerWidth;
+        const notFullscreen = window.innerHeight < (screenH - 36) && !document.fullscreenElement;
+        const zeroNativeChrome = screenW >= 1024 && window.innerHeight > 280 && chromeDeltaH <= 10 && notFullscreen;
+        const sidePaneGeometry = (screenW >= 1024 && window.innerWidth <= 900) || chromeDeltaW >= 220;
+
+        if (unbrandedChromium && (zeroNativeChrome || sidePaneGeometry)) {
+          return "antigravity";
+        }
+        if (zeroNativeChrome && window.innerWidth < screenW * 0.68) {
+          return "antigravity";
+        }
+      }
+      return "external";
+    }
+
+    function syncHostLayoutEnvironment() {
+      const root = document.documentElement;
+      const w = window.innerWidth || root.clientWidth || 1024;
+      appState.browserHost = computeBrowserHost();
+      root.dataset.browserHost = appState.browserHost;
+      root.dataset.paneTier = w < 420 ? "micro" : (w <= 880 ? "compact" : "wide");
+
+      const effectivePaneMode = appState.userPaneMode
+        ? appState.userPaneMode
+        : (w < 410 ? "single" : "pair");
+      root.dataset.paneMode = effectivePaneMode;
+      root.dataset.activeSide = appState.activeViewSide || "current";
+
+      const paneBtn = document.getElementById("paneModeBtn");
+      if (paneBtn) {
+        paneBtn.classList.toggle("active", effectivePaneMode === "single");
+      }
+    }
+
+    document.getElementById("paneModeBtn").addEventListener("click", () => {
+      const currentEffective = document.documentElement.dataset.paneMode || "pair";
+      appState.userPaneMode = currentEffective === "single" ? "pair" : "single";
+      syncHostLayoutEnvironment();
+    });
+
+    document.getElementById("singleSideTabs").querySelectorAll("button[data-view-side]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        appState.activeViewSide = btn.dataset.viewSide;
+        document.querySelectorAll("#singleSideTabs button").forEach(b => b.classList.toggle("active", b === btn));
+        syncHostLayoutEnvironment();
+      });
+    });
+
+    window.addEventListener("resize", syncHostLayoutEnvironment);
+    syncHostLayoutEnvironment();
+
     async function bootstrap() {
       loadLocalFallback();
       try {
@@ -2980,6 +3268,7 @@
         if (res.ok) {
           const data = await res.json();
           appState.liveServer = Boolean(data.liveServer);
+          if (data.detectedHostHint) appState.serverHostHint = data.detectedHostHint;
           appState.projectName = data.projectName || "";
           appState.projectDir = data.projectDir || "";
           appState.sidecarConnected = Boolean(data.sidecarConnected);
@@ -2997,6 +3286,7 @@
         appState.liveServer = false;
       }
 
+      syncHostLayoutEnvironment();
       updateStatusHeader();
       renderCognizanceUI();
       renderNavigationTabs();
