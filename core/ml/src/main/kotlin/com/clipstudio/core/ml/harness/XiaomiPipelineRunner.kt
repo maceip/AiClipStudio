@@ -79,6 +79,7 @@ object XiaomiPipelineRunner {
       "diag_ryan_voice" -> runDiagRyanVoice(rawLibDir, modelsRoot, clonesRoot, outRoot)
       "bench_ditto" -> runBenchDitto(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_gpu_safe" -> runBenchGpuSafe(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "bench_lmdm_gpu_safe" -> runBenchLmdmGpuSafe(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_speed" -> runBenchSpeed(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_pipe" -> runBenchPipe(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_fast_warp" -> runBenchFastWarp(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
@@ -787,6 +788,27 @@ object XiaomiPipelineRunner {
         println("LMDM x_start GPU vs CPU maxDiff=${maxAbsDiff(lmdmCpu.first, lmdmGpu.first)} cos=${"%.6f".format(Locale.US, cosine(lmdmCpu.first, lmdmGpu.first))}")
         println("LMDM pred_noise GPU vs CPU maxDiff=${maxAbsDiff(lmdmCpu.second, lmdmGpu.second)} cos=${"%.6f".format(Locale.US, cosine(lmdmCpu.second, lmdmGpu.second))}")
       }
+    } finally {
+      runCatching { env.close() }
+    }
+  }
+
+  private fun runBenchLmdmGpuSafe(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+    apkPath: String,
+  ) {
+    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      val lmdmFile = File(dittoDir, "lmdm_step.tflite")
+      val cpu = benchLmdm("CPU-6t", env, lmdmFile, Accelerator.CPU, 6)
+      val gpu = benchLmdm("GPU-FP32", env, lmdmFile, Accelerator.GPU, 6)
+      println("LMDM x_start GPU vs CPU maxDiff=${maxAbsDiff(cpu.first, gpu.first)} cos=${"%.6f".format(Locale.US, cosine(cpu.first, gpu.first))}")
+      println("LMDM pred_noise GPU vs CPU maxDiff=${maxAbsDiff(cpu.second, gpu.second)} cos=${"%.6f".format(Locale.US, cosine(cpu.second, gpu.second))}")
     } finally {
       runCatching { env.close() }
     }
