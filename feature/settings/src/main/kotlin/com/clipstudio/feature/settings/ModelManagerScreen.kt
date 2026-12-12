@@ -132,8 +132,14 @@ class ModelManagerViewModel @Inject constructor(
     val visibleModels = models.filter { spec ->
       val isTensorG6Only = spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
         spec.fileName.contains("Tensor_G6", ignoreCase = true)
-      !isTensorG6Only ||
-        deviceSocFamily == DeviceSocFamily.TENSOR_G6 ||
+      val isMt6991Only = spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_MT6991 ||
+        spec.fileName.contains("MediaTek_MT6991", ignoreCase = true)
+      val socMatches = when {
+        isTensorG6Only -> deviceSocFamily == DeviceSocFamily.TENSOR_G6
+        isMt6991Only -> deviceSocFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991
+        else -> true
+      }
+      socMatches ||
         spec.status == LlmModelStatus.INSTALLED ||
         spec.status == LlmModelStatus.LOADED
     }
@@ -251,6 +257,13 @@ class ModelManagerViewModel @Inject constructor(
   fun refreshBundleStatuses() {
     bundlesFlow.value = harnessRegistry.bundles()
       .filter { it.modality != ModelModality.TEXT_LLM }
+      .filter { spec ->
+        val isMt6991Bundle = spec.id == ModelHarnessRegistry.BUNDLE_DITTO_LITERT_MT6991 ||
+          spec.id == ModelHarnessRegistry.BUNDLE_MING_TTS_MT6991
+        !isMt6991Bundle ||
+          deviceSocFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 ||
+          harnessRegistry.inspectBundleOnDisk(spec.id).presentFiles > 0
+      }
       .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
       .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
   }

@@ -69,7 +69,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
   }
   private val dispatcher = executor.asCoroutineDispatcher()
   private val mutex = Mutex()
-  private val sharedEnv: Environment by lazy { Environment.create() }
+  private val sharedEnv: Environment by lazy {
+    com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.createEnvironment(
+      context = context,
+      socFamily = harnessRegistry.detectDeviceSocFamily(),
+    )
+  }
 
   private var enrollmentAppearance: SubgraphSession? = null
   private var enrollmentMotion: SubgraphSession? = null
@@ -144,12 +149,9 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           closeEnrollmentLocked()
           _state.update { it.copy(isLoading = true, lastError = null) }
           try {
-            val appFile = requireSubgraph(DittoSubgraphSlot.APPEARANCE_EXTRACTOR)
-            val motFile = requireSubgraph(DittoSubgraphSlot.MOTION_EXTRACTOR)
-
             val targetAccel = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
-            enrollmentAppearance = compileSubgraph(appFile, targetAccel, warmUp = true)
-            enrollmentMotion = compileSubgraph(motFile, targetAccel, warmUp = true)
+            enrollmentAppearance = compileSlotSubgraph(DittoSubgraphSlot.APPEARANCE_EXTRACTOR, targetAccel, warmUp = true)
+            enrollmentMotion = compileSlotSubgraph(DittoSubgraphSlot.MOTION_EXTRACTOR, targetAccel, warmUp = true)
             _state.update { it.copy(isEnrollmentLoaded = true) }
             updateSubgraphsLocked()
 
@@ -236,20 +238,18 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           _state.update { it.copy(isLoading = true, lastError = null) }
           try {
             val hubertFile = requireSubgraph(DittoSubgraphSlot.HUBERT_STREAMING)
-            val lmdmFile = requireSubgraph(DittoSubgraphSlot.LMDM_STEP)
             val warpFile = requireSubgraph(DittoSubgraphSlot.WARP_NETWORK)
-            val decoderFile = requireSubgraph(DittoSubgraphSlot.DECODER_STITCH)
 
             val gpuOrCpu = if (accelerator == AvatarAccelerator.NPU) AvatarAccelerator.GPU else accelerator
 
             // HuBERT MUST run on CPU (XNNPACK) to avoid GPU contention with LMDM/Warp/Decoder
             runtimeHubert = compileSubgraph(hubertFile, AvatarAccelerator.CPU, warmUp = true)
-            runtimeLmdm = compileSubgraph(lmdmFile, gpuOrCpu, warmUp = true)
+            runtimeLmdm = compileSlotSubgraph(DittoSubgraphSlot.LMDM_STEP, gpuOrCpu, warmUp = true)
             // Warp runs on CPU (XNNPACK): on Pixel 11 Pro XL / Tensor G6 the LiteRT OpenCL delegate accepts
             // all 959 warp nodes and then SIGSEGVs natively during delegate init (FP16 and FP32 alike), which cannot be caught
             // by the GPU -> CPU cascade. Uses the slot default so it follows DittoSubgraphSlot.
             runtimeWarp = compileSubgraph(warpFile, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator, warmUp = true)
-            runtimeDecoder = compileSubgraph(decoderFile, gpuOrCpu, warmUp = true)
+            runtimeDecoder = compileSlotSubgraph(DittoSubgraphSlot.DECODER_STITCH, gpuOrCpu, warmUp = true)
 
             _state.update {
               it.copy(
@@ -642,14 +642,39 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     return file
   }
 
+  private fun isAotNpuTflite(file: File): Boolean =
+    file.name.contains("_MediaTek_MT6991", ignoreCase = true) ||
+      file.name.contains("_Google_Tensor_G6", ignoreCase = true)
+
+  private fun compileSlotSubgraph(
+    slot: DittoSubgraphSlot,
+    fallbackAccel: AvatarAccelerator,
+    warmUp: Boolean,
+  ): SubgraphSession {
+    val primary = requireSubgraph(slot)
+    if (isAotNpuTflite(primary)) {
+      val aotAttempt = runCatching { compileSubgraph(primary, AvatarAccelerator.NPU, warmUp = warmUp) }
+      if (aotAttempt.isSuccess) return aotAttempt.getOrThrow()
+      val uncompiled = harnessRegistry.resolveDittoSubgraphFile(slot, allowSocAot = false)
+      if (uncompiled != null && uncompiled.absolutePath != primary.absolutePath) {
+        return compileSubgraph(uncompiled, fallbackAccel, warmUp = warmUp)
+      }
+    }
+    val targetAccel = if (fallbackAccel == AvatarAccelerator.NPU) AvatarAccelerator.GPU else fallbackAccel
+    return compileSubgraph(primary, targetAccel, warmUp = warmUp)
+  }
+
   private fun compileSubgraph(
     file: File,
     preferred: AvatarAccelerator,
     warmUp: Boolean,
   ): SubgraphSession {
-    val cascade = when (preferred) {
-      AvatarAccelerator.NPU, AvatarAccelerator.GPU -> listOf(AvatarAccelerator.GPU, AvatarAccelerator.CPU)
-      AvatarAccelerator.CPU -> listOf(AvatarAccelerator.CPU)
+    val cascade = when {
+      preferred == AvatarAccelerator.NPU && isAotNpuTflite(file) ->
+        listOf(AvatarAccelerator.NPU, AvatarAccelerator.CPU)
+      preferred == AvatarAccelerator.NPU || preferred == AvatarAccelerator.GPU ->
+        listOf(AvatarAccelerator.GPU, AvatarAccelerator.CPU)
+      else -> listOf(AvatarAccelerator.CPU)
     }
     val xnnCacheDir = File(context.codeCacheDir, "litert_ditto_xnnpack").apply { mkdirs() }
     val xnnCache = File(xnnCacheDir, "${file.name}-v1.xnnpack_cache")
@@ -660,14 +685,18 @@ class LiteRtDittoAvatarHarness @Inject constructor(
       var inputs: List<TensorBuffer> = emptyList()
       var outputs: List<TensorBuffer> = emptyList()
       try {
-        val accel = if (candidate == AvatarAccelerator.GPU) Accelerator.GPU else Accelerator.CPU
+        val accel = when (candidate) {
+          AvatarAccelerator.NPU -> Accelerator.NPU
+          AvatarAccelerator.GPU -> Accelerator.GPU
+          AvatarAccelerator.CPU -> Accelerator.CPU
+        }
         val options = CompiledModel.Options(accel).apply {
           if (accel == Accelerator.GPU) {
             // Full FP32 on GPU: the default FP16 path overflows in Ditto's normalisation layers on
             // Tensor G6 (decoder collapses to flat gray, motion extractor returns NaN).
             gpuOptions = CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
           }
-          if (accel == Accelerator.CPU) {
+          if (accel == Accelerator.CPU || accel == Accelerator.NPU) {
             cpuOptions = CompiledModel.CpuOptions(
               numThreads = 4,
               xnnPackFlags = 0x23,

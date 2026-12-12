@@ -36,6 +36,14 @@
           "downloadByDefault": false
         },
         {
+          "id": "gemma-4-e2b-it-mediatek-mt6991-litertlm",
+          "localRelPath": "gemma-4-E2B-it_MediaTek_MT6991.litertlm",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/text-llm/gemma-4-E2B-it_MediaTek_MT6991.litertlm",
+          "sizeBytes": 3365391477,
+          "sha256": "3724bbf549413e67c53bc4bdf2a6789ab17b25b19799c711f6d1410eab95a7da",
+          "downloadByDefault": false
+        },
+        {
           "id": "qwen3-0.6b-wi4b32-litertlm",
           "localRelPath": "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
           "url": "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
@@ -455,6 +463,104 @@
           "sizeBytes": 221686096,
           "sha256": "0d6408f2ebdf7f1dcba3a0211e5c8cb945a29f45eae88ce29bca788e4f06a64d",
           "downloadByDefault": true
+        }
+      ]
+    },
+    {
+      "id": "audio-tts-ming-mt6991",
+      "modality": "AUDIO_TTS",
+      "displayName": "Ming-3.0-tts-0.5B (MediaTek Dimensity MT6991 NeuroPilot AOT)",
+      "repoId": "tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming",
+      "license": "MIT",
+      "files": [
+        {
+          "id": "ming-mt6991-lm2",
+          "localRelPath": "lm2_wfp16_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/lm2_wfp16_MediaTek_MT6991.tflite",
+          "sizeBytes": 1434751524,
+          "sha256": "5b6f395ba4225bd54c7177036ced9269bcfcdab4b2c395db4aeaa635017285cd",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ming-mt6991-agg",
+          "localRelPath": "agg_r4b_wfp16_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/agg_r4b_wfp16_MediaTek_MT6991.tflite",
+          "sizeBytes": 204006512,
+          "sha256": "18ee93cd6fb197ea5bed1895174a48bd29246961395fa9f65b3d4920c85722f2",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ming-mt6991-flow",
+          "localRelPath": "flow_r4b_s10_wfp16_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/flow_r4b_s10_wfp16_MediaTek_MT6991.tflite",
+          "sizeBytes": 209255744,
+          "sha256": "fc8aba386905f87b83bf7729b829e3d55c9afb246ac222fff4571befff7d5e87",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ming-mt6991-dec",
+          "localRelPath": "dec_c16_wfp16_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/dec_c16_wfp16_MediaTek_MT6991.tflite",
+          "sizeBytes": 723890588,
+          "sha256": "ed3d074aa34740bec02b734614427d1a41bb8d685aa97266ce9e2026e302b72a",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ming-mt6991-enc-ref",
+          "localRelPath": "enc_ref_wfp16_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/enc_ref_wfp16_MediaTek_MT6991.tflite",
+          "sizeBytes": 863311012,
+          "sha256": "d1a747e6178cf5b8807bbe3ccb5d839e75970816c991e8f2d0ec981319c5ab33",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ming-mt6991-spk-wav44k",
+          "localRelPath": "spk_wav44k_fp32_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/spk_wav44k_fp32_MediaTek_MT6991.tflite",
+          "sizeBytes": 17094992,
+          "sha256": "5805f5a65bf95dfa41e34c748b14edf1e8425515b27a3a346bbe347329c44ce7",
+          "downloadByDefault": false
+        }
+      ]
+    },
+    {
+      "id": "ditto-talkinghead-litert-mt6991",
+      "modality": "VIDEO_AVATAR",
+      "displayName": "Ditto TalkingHead LiteRT (MediaTek Dimensity MT6991 NeuroPilot AOT)",
+      "repoId": "tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert",
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "id": "ditto-mt6991-appearance",
+          "localRelPath": "appearance_extractor_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/appearance_extractor_MediaTek_MT6991.tflite",
+          "sizeBytes": 2173788,
+          "sha256": "54dd0efa3f84d69edecfc69b409d08f0d8c671ad2a1f089eea372697a78d1d6f",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ditto-mt6991-motion",
+          "localRelPath": "motion_extractor_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/motion_extractor_MediaTek_MT6991.tflite",
+          "sizeBytes": 57986080,
+          "sha256": "9dd4d041528a17403f0c3a72e2604d3ac56b6f0f1a99c3c8e2209d739d4b67a1",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ditto-mt6991-lmdm",
+          "localRelPath": "lmdm_step_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/lmdm_step_MediaTek_MT6991.tflite",
+          "sizeBytes": 178468408,
+          "sha256": "d70b94ba070dfab2874467b9387d27d04a11988806d80f9e1f9f0fc25326e1cf",
+          "downloadByDefault": false
+        },
+        {
+          "id": "ditto-mt6991-decoder",
+          "localRelPath": "decoder_stitch_MediaTek_MT6991.tflite",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch_MediaTek_MT6991.tflite",
+          "sizeBytes": 111701108,
+          "sha256": "3213b7623a6e43410c75ad22eff5ea24f5c59869cd3ac6f5d2a9e808c63eaa2a",
+          "downloadByDefault": false
         }
       ]
     }

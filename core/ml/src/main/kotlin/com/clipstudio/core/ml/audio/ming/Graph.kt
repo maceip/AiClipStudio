@@ -88,7 +88,7 @@ class Accelerators private constructor(
       "libQnnHtpPrepare.so",
     )
 
-    private fun qualcommSoc(): Boolean {
+    internal fun qualcommSoc(): Boolean {
       val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else ""
       return soc.contains("qti", ignoreCase = true) || soc.contains("qualcomm", ignoreCase = true)
     }
@@ -97,10 +97,15 @@ class Accelerators private constructor(
     fun fromSharedEnvironment(
       env: Environment,
       xnnPackCacheDir: File? = null,
+      npuAvailable: Boolean = runCatching { Accelerator.NPU in env.getAvailableAccelerators() }.getOrDefault(false),
     ): Accelerators = Accelerators(
       env = env,
-      npu = false,
-      npuNote = "Using shared LiteRT Environment (GPU/CPU XNNPACK; JIT NPU disabled)",
+      npu = npuAvailable,
+      npuNote = if (npuAvailable) {
+        "Using shared LiteRT Environment (AOT NPU dispatch + GPU/CPU XNNPACK)"
+      } else {
+        "Using shared LiteRT Environment (GPU/CPU XNNPACK; JIT NPU disabled)"
+      },
       xnnPackCacheDir = xnnPackCacheDir?.apply { mkdirs() },
       ownsEnv = false,
     )
@@ -305,7 +310,16 @@ class Graph(
             xnnPackWeightCachePath = cachePath,
           )
         }
-        Backend.NPU -> CompiledModel.Options(Accelerator.NPU)
+        Backend.NPU -> CompiledModel.Options(Accelerator.NPU).also {
+          val cachePath = acc.xnnPackCacheDir?.let { dir ->
+            File(dir, "${file.name}-v1.xnnpack_cache").absolutePath
+          }
+          it.cpuOptions = CompiledModel.CpuOptions(
+            numThreads = 4,
+            xnnPackFlags = 0x23,
+            xnnPackWeightCachePath = cachePath,
+          )
+        }
         else -> CompiledModel.Options(Accelerator.GPU).also {
           val precision = when (backend) {
             Backend.GPU32 -> CompiledModel.GpuOptions.Precision.FP32
@@ -320,7 +334,7 @@ class Graph(
           }
         }
       }
-      if (backend == Backend.NPU && acc.npu) {
+      if (backend == Backend.NPU && acc.npu && Accelerators.qualcommSoc()) {
         opts.qualcommOptions = CompiledModel.QualcommOptions(
           htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
         )

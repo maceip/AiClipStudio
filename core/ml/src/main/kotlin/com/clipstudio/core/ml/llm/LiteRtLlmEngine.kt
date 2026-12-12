@@ -97,14 +97,23 @@ class LiteRtLlmEngine @Inject constructor(
         fileName.contains("-tensor-g6", ignoreCase = true) ||
         fileName.contains("_G6", ignoreCase = true)
 
+    fun isMediaTekAotModel(fileName: String): Boolean =
+      fileName.contains("MediaTek_MT6991", ignoreCase = true) ||
+        fileName.contains("-mediatek-mt6991", ignoreCase = true) ||
+        fileName.contains("_MT6991", ignoreCase = true) ||
+        fileName.contains(".mediatek.", ignoreCase = true)
+
+    fun isNpuAotModel(fileName: String): Boolean =
+      isTensorG6AotModel(fileName) || isMediaTekAotModel(fileName)
+
     fun sanitizeBackendForFile(fileName: String, requested: LlmBackend): LlmBackend = when {
-      isTensorG6AotModel(fileName) -> LlmBackend.NPU
+      isNpuAotModel(fileName) -> LlmBackend.NPU
       requested == LlmBackend.NPU -> LlmBackend.GPU
       else -> requested
     }
   }
 
-  private fun isTensorG6AotModel(file: File): Boolean = isTensorG6AotModel(file.name)
+  private fun isNpuAotModel(file: File): Boolean = isNpuAotModel(file.name)
 
   private fun resolvePersistentCacheDir(): File {
     val baseDir = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
@@ -132,14 +141,20 @@ class LiteRtLlmEngine @Inject constructor(
       if (_state.value.isReady && engine != null) {
         return@withLock Result.success(Unit)
       }
-      val orderedCandidates = listOf(
+      val socFamily = harnessRegistry.detectDeviceSocFamily()
+      val orderedCandidates = buildList {
         // Gemma first: Qwen3 0.6B is too small to follow the 4-beat format and produced one-word
         // fields and echoed the format template when it was the default.
-        "gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"),
-        "gemma-4-E2B-it_Google_Tensor_G6.litertlm" to ("gemma-4-e2b-it-tensor-g6-litertlm" to "Gemma 4 E2B IT (Tensor G6 AOT)"),
-        "Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"),
-        "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" to ("qwen3-0.6b-wi4b32-litertlm" to "Qwen3 0.6B (Compact)"),
-      )
+        if (socFamily == com.clipstudio.core.ml.harness.DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991) {
+          add("gemma-4-E2B-it_MediaTek_MT6991.litertlm" to ("gemma-4-e2b-it-mediatek-mt6991-litertlm" to "Gemma 4 E2B IT (Dimensity MT6991 AOT)"))
+        }
+        if (socFamily == com.clipstudio.core.ml.harness.DeviceSocFamily.TENSOR_G6) {
+          add("gemma-4-E2B-it_Google_Tensor_G6.litertlm" to ("gemma-4-e2b-it-tensor-g6-litertlm" to "Gemma 4 E2B IT (Tensor G6 AOT)"))
+        }
+        add("gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"))
+        add("Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"))
+        add("Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" to ("qwen3-0.6b-wi4b32-litertlm" to "Qwen3 0.6B (Compact)"))
+      }
       var lastFailure: Result<Unit>? = null
       for ((fileName, meta) in orderedCandidates) {
         val file = harnessRegistry.resolveSingleFileModel(fileName)
@@ -165,7 +180,9 @@ class LiteRtLlmEngine @Inject constructor(
                 file.extension.equals("litertlm", ignoreCase = true) &&
                 !file.name.contains("tts", ignoreCase = true) &&
                 file.parentFile?.name?.startsWith("audio-", ignoreCase = true) != true &&
-                file.parentFile?.name?.startsWith("video-", ignoreCase = true) != true
+                file.parentFile?.name?.startsWith("video-", ignoreCase = true) != true &&
+                (!isTensorG6AotModel(file.name) || socFamily == com.clipstudio.core.ml.harness.DeviceSocFamily.TENSOR_G6) &&
+                (!isMediaTekAotModel(file.name) || socFamily == com.clipstudio.core.ml.harness.DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991)
             }
             .toList()
         }
@@ -215,10 +232,10 @@ class LiteRtLlmEngine @Inject constructor(
             )
           }
 
-          // Tensor G6 AOT containers hold compiled NPU graphs and do not expose GPU/CPU `decode`
-          // signatures; run them strictly on NPU so failures report the true NPU dispatch reason.
+          // SoC AOT containers (Google Tensor G6 / MediaTek Dimensity MT6991) hold compiled NPU
+          // graphs and do not expose GPU/CPU `decode` signatures; run them strictly on NPU.
           val candidateBackends = when {
-            isTensorG6AotModel(file.name) -> listOf(LlmBackend.NPU)
+            isNpuAotModel(file.name) -> listOf(LlmBackend.NPU)
             effectiveBackend == LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
             effectiveBackend == LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
             else -> listOf(LlmBackend.CPU)
@@ -283,7 +300,13 @@ class LiteRtLlmEngine @Inject constructor(
   private fun mapBackend(backend: LlmBackend): Backend = when (backend) {
     LlmBackend.CPU -> Backend.CPU()
     LlmBackend.GPU -> Backend.GPU()
-    LlmBackend.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
+    LlmBackend.NPU -> {
+      val isolatedDispatchDir = com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.resolve(
+        context = context,
+        socFamily = harnessRegistry.detectDeviceSocFamily(),
+      ) ?: context.applicationInfo.nativeLibraryDir
+      Backend.NPU(nativeLibraryDir = isolatedDispatchDir)
+    }
   }
 
   override fun streamCompletion(

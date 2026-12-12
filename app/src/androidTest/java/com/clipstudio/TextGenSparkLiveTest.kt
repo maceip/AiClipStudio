@@ -46,8 +46,10 @@ class TextGenSparkLiveTest {
   fun sparkToFourBeatsStreamsOnDeviceWithZeroThinkLeaks() = runBlocking {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val registry = ModelHarnessRegistry(context)
-    val file = registry.resolveSingleFileModel("Qwen3-0.6B.litertlm")
+    val file = registry.resolveSingleFileModel("gemma-4-E2B-it_MediaTek_MT6991.litertlm")
+      ?: registry.resolveSingleFileModel("gemma-4-E2B-it_Google_Tensor_G6.litertlm")
       ?: registry.resolveSingleFileModel("gemma-4-E2B-it.litertlm")
+      ?: registry.resolveSingleFileModel("Qwen3-0.6B.litertlm")
     Assume.assumeTrue(
       "Push text-llm weights via ./scripts/download-models.sh --only text-llm --push-adb",
       file != null,
@@ -70,8 +72,10 @@ class TextGenSparkLiveTest {
       assertTrue(loadedState.isReady)
       assertEquals(LlmEngineMode.LITERT_ON_DEVICE, loadedState.mode)
       assertTrue(
-        "Expected GPU or CPU cascade for ${file.name}, got ${loadedState.backend}",
-        loadedState.backend == LlmBackend.GPU || loadedState.backend == LlmBackend.CPU,
+        "Expected NPU, GPU, or CPU cascade for ${file.name}, got ${loadedState.backend}",
+        loadedState.backend == LlmBackend.NPU ||
+          loadedState.backend == LlmBackend.GPU ||
+          loadedState.backend == LlmBackend.CPU,
       )
 
       val streamedDeltas = StringBuilder()
@@ -133,8 +137,10 @@ class TextGenSparkLiveTest {
   fun rapidFourBeatAsyncRewritesAndSingleBeatCancelRollbackOnRealWeights() = runBlocking {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val registry = ModelHarnessRegistry(context)
-    val file = registry.resolveSingleFileModel("Qwen3-0.6B.litertlm")
+    val file = registry.resolveSingleFileModel("gemma-4-E2B-it_MediaTek_MT6991.litertlm")
+      ?: registry.resolveSingleFileModel("gemma-4-E2B-it_Google_Tensor_G6.litertlm")
       ?: registry.resolveSingleFileModel("gemma-4-E2B-it.litertlm")
+      ?: registry.resolveSingleFileModel("Qwen3-0.6B.litertlm")
     Assume.assumeTrue(
       "Push text-llm weights via ./scripts/download-models.sh --only text-llm --push-adb",
       file != null,

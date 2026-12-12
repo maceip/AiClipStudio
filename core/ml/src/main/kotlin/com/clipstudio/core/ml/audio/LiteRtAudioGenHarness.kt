@@ -69,7 +69,12 @@ class LiteRtAudioGenHarness @Inject constructor(
   }
   private val dispatcher = executor.asCoroutineDispatcher()
   private val mutex = Mutex()
-  private val sharedEnv: Environment by lazy { Environment.create() }
+  private val sharedEnv: Environment by lazy {
+    com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.createEnvironment(
+      context = context,
+      socFamily = harnessRegistry.detectDeviceSocFamily(),
+    )
+  }
 
   internal class ActiveSynthesis(
     val cancelFlag: AtomicBoolean = AtomicBoolean(false),
@@ -206,7 +211,42 @@ class LiteRtAudioGenHarness @Inject constructor(
                   acc = acc,
                   decoderThread = true,
                   decoderGate = false,
+                  graphFactory = { role, baseFile, roleBackend ->
+                    val aotFile = if (acc.npu && accelerator != LlmBackend.CPU) {
+                      harnessRegistry.resolveMingSubgraphAotFile(baseFile.name, bundleDir)
+                    } else {
+                      null
+                    }
+                    if (aotFile != null) {
+                      runCatching {
+                        com.clipstudio.core.ml.audio.ming.Graph(
+                          acc = acc,
+                          file = aotFile,
+                          backend = Backend.NPU,
+                          signatures = com.clipstudio.core.ml.audio.ming.Graph.signaturesOf(role),
+                          shareConstants = true,
+                        )
+                      }.getOrElse {
+                        com.clipstudio.core.ml.audio.ming.Graph(
+                          acc = acc,
+                          file = baseFile,
+                          backend = roleBackend,
+                          signatures = com.clipstudio.core.ml.audio.ming.Graph.signaturesOf(role),
+                          shareConstants = true,
+                        )
+                      }
+                    } else {
+                      com.clipstudio.core.ml.audio.ming.Graph(
+                        acc = acc,
+                        file = baseFile,
+                        backend = roleBackend,
+                        signatures = com.clipstudio.core.ml.audio.ming.Graph.signaturesOf(role),
+                        shareConstants = true,
+                      )
+                    }
+                  },
                 )
+                val anyNpu = engine.graphs.values.any { it.resolvedBackend == Backend.NPU }
                 val anyGpu = engine.graphs.values.any {
                   it.resolvedBackend == Backend.GPU ||
                     it.resolvedBackend == Backend.GPU32 ||
@@ -215,7 +255,11 @@ class LiteRtAudioGenHarness @Inject constructor(
                 mingEngine = engine
                 activeBundleDir = bundleDir
                 activeSampleRateHz = HostMath.SAMPLE_RATE
-                activeBackendResolved = if (anyGpu) LlmBackend.GPU else LlmBackend.CPU
+                activeBackendResolved = when {
+                  anyNpu -> LlmBackend.NPU
+                  anyGpu -> LlmBackend.GPU
+                  else -> LlmBackend.CPU
+                }
               }
               loadAttempt.onSuccess {
                 _state.update {
