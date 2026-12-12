@@ -1,0 +1,12 @@
+{
+  "E01": "Commit once and confirm the persisted revision, actor, affected IDs and outcome. A canceled preview creates no edit.",
+  "E02": "Offer an accessible inverse for reversible changes. Retry Undo without repeating it. Resolve dependent changes before restoring.",
+  "E03": "Preserve original media, trim boundaries and usable versions after editing, canceling and reopening.",
+  "E04": "Distinguish proposals from accepted changes. Start unselected. Rejecting or leaving a proposal leaves the project unchanged.",
+  "E05": "Map transcript selection to actual aligned speech and timeline frames. Disable word-level edits when timing is unavailable.",
+  "E06": "Preview affected and preserved content, timing delta and anchors. Recompute from real media, never model-supplied timestamps.",
+  "E07": "Keep the last working performance available during regeneration and after failure. Compare alternatives before activation.",
+  "E08": "Protect changed numbers, names and negations. Similar wording alone cannot authorize removal.",
+  "E09": "Match job, project, revision and selection before applying results. Ignore stale completions and deduplicate repeated submissions.",
+  "E10": "Validate the exact output before Watch, Save or Share. Check tracks, duration, critical cut frames and final speech. Separate measured checks from human judgments."
+}

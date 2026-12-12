@@ -78,6 +78,7 @@ object XiaomiPipelineRunner {
       "diag_pixel" -> runDiagPixel(rawLibDir, modelsRoot, clonesRoot, outRoot)
       "diag_ryan_voice" -> runDiagRyanVoice(rawLibDir, modelsRoot, clonesRoot, outRoot)
       "bench_ditto" -> runBenchDitto(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "bench_gpu_safe" -> runBenchGpuSafe(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_speed" -> runBenchSpeed(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_pipe" -> runBenchPipe(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       "bench_fast_warp" -> runBenchFastWarp(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
@@ -742,6 +743,108 @@ object XiaomiPipelineRunner {
       decCpuOut?.let { saveRgbPng(it, File(outRoot, "ditto_dec_cpu.png")) }
     } finally {
       runCatching { env.close() }
+    }
+  }
+
+  private fun runBenchGpuSafe(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+    apkPath: String,
+  ) {
+    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert")
+    val avatarDir = File(clonesRoot, "avatar")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val fS = readFloatFile(File(avatarDir, "f_ref.bin"), 512 * 64 * 64)
+    val condFrame = readFloatFile(File(avatarDir, "m_ref.bin"), DittoHostMath.MOTION_DIM)
+    val cRef = readFloatFile(File(avatarDir, "c_ref.bin"), 2 * DittoHostMath.KP_FLOATS)
+    val kpCanonical = cRef.copyOfRange(DittoHostMath.KP_FLOATS, 2 * DittoHostMath.KP_FLOATS)
+    val src = DittoHostMath.makeSource(condFrame, kpCanonical)
+    val xD = src.xS.copyOf().also { it[1] += 0.02f }
+    val featFloats = 256 * 64 * 64
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      val warpFile = File(dittoDir, "warp_network_2d_sliced.tflite")
+      val warpCpu = benchWarp("CPU-6t", env, warpFile, Accelerator.CPU, 6, fS, xD, src.xS, featFloats)
+      val warpGpu = runCatching {
+        benchWarp("GPU-FP32", env, warpFile, Accelerator.GPU, 6, fS, xD, src.xS, featFloats)
+      }.onFailure {
+        println("[WARP GPU-FP32 FAILED] ${it.javaClass.simpleName}: ${it.message}")
+      }.getOrNull()
+      if (warpGpu != null) {
+        println("Warp GPU vs CPU maxDiff=${maxAbsDiff(warpCpu, warpGpu)} cos=${"%.6f".format(Locale.US, cosine(warpCpu, warpGpu))}")
+      }
+
+      val lmdmFile = File(dittoDir, "lmdm_step.tflite")
+      val lmdmCpu = benchLmdm("CPU-6t", env, lmdmFile, Accelerator.CPU, 6)
+      val lmdmGpu = runCatching {
+        benchLmdm("GPU-FP32", env, lmdmFile, Accelerator.GPU, 6)
+      }.onFailure {
+        println("[LMDM GPU-FP32 FAILED] ${it.javaClass.simpleName}: ${it.message}")
+      }.getOrNull()
+      if (lmdmGpu != null) {
+        println("LMDM x_start GPU vs CPU maxDiff=${maxAbsDiff(lmdmCpu.first, lmdmGpu.first)} cos=${"%.6f".format(Locale.US, cosine(lmdmCpu.first, lmdmGpu.first))}")
+        println("LMDM pred_noise GPU vs CPU maxDiff=${maxAbsDiff(lmdmCpu.second, lmdmGpu.second)} cos=${"%.6f".format(Locale.US, cosine(lmdmCpu.second, lmdmGpu.second))}")
+      }
+    } finally {
+      runCatching { env.close() }
+    }
+  }
+
+  private fun benchLmdm(
+    label: String,
+    env: Environment,
+    file: File,
+    accel: Accelerator,
+    threads: Int,
+  ): Pair<FloatArray, FloatArray> {
+    val opts = CompiledModel.Options(accel).apply {
+      if (accel == Accelerator.GPU) {
+        gpuOptions = CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
+      } else {
+        cpuOptions = CompiledModel.CpuOptions(numThreads = threads, xnnPackFlags = 0x23)
+      }
+    }
+    val x = FloatArray(DittoHostMath.SEQ_FRAMES * DittoHostMath.MOTION_DIM) { (it % 97) * 0.001f - 0.048f }
+    val condFrame = FloatArray(DittoHostMath.MOTION_DIM) { (it % 31) * 0.002f - 0.03f }
+    val cond = FloatArray(DittoHostMath.SEQ_FRAMES * DittoHostMath.COND_DIM) { (it % 53) * 0.0005f - 0.013f }
+    val timeCond = floatArrayOf(999.0f)
+    val tLoad0 = System.currentTimeMillis()
+    CompiledModel.create(file.absolutePath, opts, env).use { model ->
+      val loadMs = System.currentTimeMillis() - tLoad0
+      val ins = (0..3).map { model.createInputBuffer("args_$it", "serving_default") }
+      val outs = (0..1).map { model.createOutputBuffer("output_$it", "serving_default") }
+      try {
+        val inMap = ins.indices.associate { "args_$it" to ins[it] }
+        val outMap = outs.indices.associate { "output_$it" to outs[it] }
+        fun writeInputs() {
+          ins[0].writeFloat(x)
+          ins[1].writeFloat(condFrame)
+          ins[2].writeFloat(cond)
+          ins[3].writeFloat(timeCond)
+        }
+        writeInputs()
+        model.run(inMap, outMap, "serving_default")
+        val times = LongArray(3)
+        var lastXStart = FloatArray(0)
+        var lastNoise = FloatArray(0)
+        for (i in 0 until 3) {
+          val t0 = System.currentTimeMillis()
+          writeInputs()
+          model.run(inMap, outMap, "serving_default")
+          lastXStart = outs[0].readFloat()
+          lastNoise = outs[1].readFloat()
+          times[i] = System.currentTimeMillis() - t0
+        }
+        val finite = lastXStart.all { it.isFinite() } && lastNoise.all { it.isFinite() }
+        println("[LMDM $label] load=${loadMs}ms runs=${times.joinToString()}ms finite=$finite xStartRms=${"%.4f".format(Locale.US, rms(lastXStart))} noiseRms=${"%.4f".format(Locale.US, rms(lastNoise))}")
+        check(finite) { "Invalid LMDM output" }
+        return lastXStart to lastNoise
+      } finally {
+        ins.forEach { runCatching { it.close() } }
+        outs.forEach { runCatching { it.close() } }
+      }
     }
   }
 

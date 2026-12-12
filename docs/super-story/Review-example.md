@@ -17,3 +17,9 @@ The green attachment confirmation sits inside an additional colored box above th
 A screenshot cannot show whether the voice continues, whether the presenter returns on time, or whether Back preserves the selection. Attach a recording starting at 0:05 and continuing through 0:13. Repeat after dismissing the system picker. Verify playback of the encoded MP4 at both cut points.
 
 Remaining checks are unverified. A single failed requirement is sufficient to reject this candidate.
+
+## Standard 02 · Editing evidence
+
+**E06 fails visual review.** An attachment switch cannot communicate which source frames appear or what will be preserved. The reviewer cannot verify a timeline range from the filename.
+
+**E01, E03, E05 and E10 remain unverified.** Attach the persisted placement receipt, reopen the source, check selected words against project time, then decode the result at 5.9, 6.1, 11.9 and 12.1 seconds. A gallery preview alone cannot demonstrate these behaviors.
