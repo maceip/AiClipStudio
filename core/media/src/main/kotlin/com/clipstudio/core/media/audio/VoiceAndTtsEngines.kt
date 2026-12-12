@@ -209,6 +209,10 @@ class VoiceRecorderEngine @Inject constructor(
             }
 
             val read = recorder.read(shortBuffer, 0, shortBuffer.size)
+            if (read < 0) {
+              _state.update { it.copy(error = "Microphone capture interrupted (code $read)") }
+              break
+            }
             val deltaMs = (now - lastTickMs).coerceIn(0L, 250L)
             lastTickMs = now
             accumulatedActiveMs += deltaMs
@@ -250,26 +254,45 @@ class VoiceRecorderEngine @Inject constructor(
           val outFile = File(outDir, "voice_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
           val raw = pcmBytes.toByteArray()
           if (raw.isNotEmpty()) {
-            writeWavFileAtomic(outFile, raw, sampleRate, channels = 1, bitsPerSample = 16)
-            val take = RecordedTake(
-              clipId = clipId,
-              beatId = beatId,
-              filePath = outFile.absolutePath,
-              durationMs = accumulatedActiveMs.coerceAtLeast(200L),
-            )
-            _state.update {
-              it.copy(
-                isRecording = false,
-                isPaused = false,
-                activeClipId = null,
-                activeBeatId = null,
-                isFinalizingTake = false,
-                currentAmplitude = 0f,
-                peakHoldAmplitude = 0f,
-                currentDb = -60f,
-                lastRecordedPath = outFile.absolutePath,
-                lastRecordedTake = take,
+            val writeOutcome = runCatching {
+              writeWavFileAtomic(outFile, raw, sampleRate, channels = 1, bitsPerSample = 16)
+            }
+            if (writeOutcome.isSuccess) {
+              val pcmDurationMs = (raw.size.toLong() * 1_000L) / (sampleRate.toLong() * 2L)
+              val take = RecordedTake(
+                clipId = clipId,
+                beatId = beatId,
+                filePath = outFile.absolutePath,
+                durationMs = maxOf(pcmDurationMs, accumulatedActiveMs).coerceAtLeast(200L),
               )
+              _state.update {
+                it.copy(
+                  isRecording = false,
+                  isPaused = false,
+                  activeClipId = null,
+                  activeBeatId = null,
+                  isFinalizingTake = false,
+                  currentAmplitude = 0f,
+                  peakHoldAmplitude = 0f,
+                  currentDb = -60f,
+                  lastRecordedPath = outFile.absolutePath,
+                  lastRecordedTake = take,
+                )
+              }
+            } else {
+              _state.update {
+                it.copy(
+                  isRecording = false,
+                  isPaused = false,
+                  activeClipId = null,
+                  activeBeatId = null,
+                  isFinalizingTake = false,
+                  currentAmplitude = 0f,
+                  peakHoldAmplitude = 0f,
+                  currentDb = -60f,
+                  error = writeOutcome.exceptionOrNull()?.message ?: "Failed saving recorded audio",
+                )
+              }
             }
           } else {
             _state.update {
@@ -386,14 +409,21 @@ class VoiceRecorderEngine @Inject constructor(
       var createdPlayer: MediaPlayer? = null
       try {
         createdPlayer = MediaPlayer().apply {
+          val self = this
           setDataSource(file.absolutePath)
           setOnCompletionListener {
-            stopPreview()
+            synchronized(playbackLock) {
+              if (mediaPlayer === self) {
+                stopPreviewLocked()
+              }
+            }
           }
           setOnErrorListener { _, what, extra ->
             synchronized(playbackLock) {
-              stopPreviewLocked()
-              _state.update { it.copy(error = "Audio preview error ($what/$extra)") }
+              if (mediaPlayer === self) {
+                stopPreviewLocked()
+                _state.update { it.copy(error = "Audio preview error ($what/$extra)") }
+              }
             }
             true
           }
@@ -454,14 +484,19 @@ class VoiceRecorderEngine @Inject constructor(
     }
     val parent = outFile.parentFile?.apply { mkdirs() }
     val tempFile = File(parent, ".tmp_${outFile.name}")
-    FileOutputStream(tempFile).use { out ->
-      out.write(header.array())
-      out.write(pcmData)
-      out.fd.sync()
-    }
-    if (!tempFile.renameTo(outFile)) {
-      tempFile.copyTo(outFile, overwrite = true)
-      tempFile.delete()
+    try {
+      FileOutputStream(tempFile).use { out ->
+        out.write(header.array())
+        out.write(pcmData)
+        out.fd.sync()
+      }
+      if (!tempFile.renameTo(outFile)) {
+        tempFile.copyTo(outFile, overwrite = true)
+        tempFile.delete()
+      }
+    } catch (t: Throwable) {
+      runCatching { tempFile.delete() }
+      throw t
     }
   }
 
@@ -484,6 +519,7 @@ class OnDeviceTtsEngine internal constructor(
   )
 
   private val initMutex = Mutex()
+  private val operationMutex = Mutex()
   @Volatile
   private var tts: TextToSpeech? = null
   private val _isReady = MutableStateFlow(false)
@@ -506,11 +542,12 @@ class OnDeviceTtsEngine internal constructor(
                 engine.language = Locale.US
                 engine.setSpeechRate(1.04f)
               }
-              tts = engine
-              _isReady.value = true
               if (cont.isActive) {
+                tts = engine
+                _isReady.value = true
                 cont.resume(engine)
               } else {
+                _isReady.value = false
                 runCatching { engine.shutdown() }
               }
             } else {
@@ -558,29 +595,31 @@ class OnDeviceTtsEngine internal constructor(
 
   suspend fun speakPreview(script: String) {
     if (script.isBlank()) return
-    val engine = ensureInitialized() ?: return
-    val utteranceId = UUID.randomUUID().toString()
-    engine.setOnUtteranceProgressListener(
-      object : UtteranceProgressListener() {
-        override fun onStart(id: String?) {
-          _isSpeaking.value = true
-        }
+    operationMutex.withLock {
+      val engine = ensureInitialized() ?: return
+      val utteranceId = UUID.randomUUID().toString()
+      engine.setOnUtteranceProgressListener(
+        object : UtteranceProgressListener() {
+          override fun onStart(id: String?) {
+            _isSpeaking.value = true
+          }
 
-        override fun onDone(id: String?) {
-          _isSpeaking.value = false
-        }
+          override fun onDone(id: String?) {
+            _isSpeaking.value = false
+          }
 
-        @Deprecated("Deprecated in Java")
-        override fun onError(id: String?) {
-          _isSpeaking.value = false
-        }
+          @Deprecated("Deprecated in Java")
+          override fun onError(id: String?) {
+            _isSpeaking.value = false
+          }
 
-        override fun onError(utteranceId: String?, errorCode: Int) {
-          _isSpeaking.value = false
-        }
-      },
-    )
-    engine.speak(script, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+          override fun onError(utteranceId: String?, errorCode: Int) {
+            _isSpeaking.value = false
+          }
+        },
+      )
+      engine.speak(script, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+    }
   }
 
   fun stopSpeaking() {
@@ -593,8 +632,9 @@ class OnDeviceTtsEngine internal constructor(
       if (script.isBlank()) {
         return@withContext Result.failure(IllegalArgumentException("TTS script is blank"))
       }
+      operationMutex.withLock {
       val engine = ensureInitialized()
-        ?: return@withContext Result.failure(IllegalStateException("On-device TTS engine unavailable"))
+        ?: return@withLock Result.failure(IllegalStateException("On-device TTS engine unavailable"))
       val dir = File(context.filesDir, "tts").apply { mkdirs() }
       val beatSuffix = beatId?.let { "_${it.takeLast(8)}" } ?: ""
       val outFile = File(dir, "tts_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
@@ -638,22 +678,23 @@ class OnDeviceTtsEngine internal constructor(
       if (synthResult == null) {
         runCatching { engine.stop() }
         runCatching { outFile.delete() }
-        return@withContext Result.failure(
+        return@withLock Result.failure(
           IllegalStateException("TTS synthesis timed out after ${synthTimeoutMs}ms"),
         )
       }
 
       if (synthResult.isFailure) {
         runCatching { outFile.delete() }
-        return@withContext synthResult
+        return@withLock synthResult
       }
 
       if (!outFile.isFile || outFile.length() <= WAV_HEADER_BYTES) {
         runCatching { outFile.delete() }
-        return@withContext Result.failure(IllegalStateException("TTS produced empty WAV output"))
+        return@withLock Result.failure(IllegalStateException("TTS produced empty WAV output"))
       }
 
       Result.success(outFile)
+      }
     }
 
   fun shutdown() {

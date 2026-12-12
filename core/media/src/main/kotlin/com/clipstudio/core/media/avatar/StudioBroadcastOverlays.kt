@@ -493,11 +493,12 @@ class BeatCaptionBitmapOverlay(
 
 @OptIn(UnstableApi::class)
 class AnimatedAvatarFrameBitmapOverlay(
-  frames: List<TimedAvatarFrameFile>,
+  frames: List<TimedAvatarFrameFile> = emptyList(),
   private val fallbackPortrait: Bitmap? = null,
   private val trimStartMs: Long = 0L,
   playbackSpeed: Float = 1.0f,
   private val isPipMode: Boolean = false,
+  private val frameTrack: AvatarFrameTrack? = null,
 ) : BitmapOverlay() {
 
   private val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
@@ -505,12 +506,37 @@ class AnimatedAvatarFrameBitmapOverlay(
     frames.forEach { put(it.timelineMs, it.frameFile) }
   }
 
-  private var currentKey: Long? = null
+  private var currentKey: Any? = null
   private var currentBitmap: Bitmap? = null
   private var styledFallbackBitmap: Bitmap? = null
   private val transparentFallback: Bitmap by lazy { createBitmap(4, 4) }
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
+    if (frameTrack != null) {
+      // AvatarFrameTrack timestamps are 0-based output timeline ms (already trimmed by composition plan).
+      val trackMs = ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).toLong()
+      val file = frameTrack.frameFileAt(trackMs)
+      if (file != null) {
+        val cached = currentBitmap
+        if (currentKey == file && cached != null && !cached.isRecycled) {
+          return cached
+        }
+        val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        if (decoded != null) {
+          val styled = try {
+            renderFramedPortrait(decoded)
+          } finally {
+            if (!decoded.isRecycled) decoded.recycle()
+          }
+          currentBitmap?.let { if (!it.isRecycled) it.recycle() }
+          currentKey = file
+          currentBitmap = styled
+          return styled
+        }
+      }
+      return fallbackOrTransparent()
+    }
+
     val timelineMs = computeOutputTimelineMs(presentationTimeUs, trimStartMs, safeSpeed)
     val entry = frameMap.floorEntry(timelineMs) ?: frameMap.firstEntry()
     if (entry != null) {
@@ -532,6 +558,10 @@ class AnimatedAvatarFrameBitmapOverlay(
       }
     }
 
+    return fallbackOrTransparent()
+  }
+
+  private fun fallbackOrTransparent(): Bitmap {
     val fallbackSrc = fallbackPortrait
     if (fallbackSrc != null && !fallbackSrc.isRecycled) {
       val cachedFallback = styledFallbackBitmap

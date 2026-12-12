@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -65,8 +67,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +84,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -99,6 +104,7 @@ import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.WaveformVisualizer
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
+import com.clipstudio.core.designsystem.theme.LocalStudioBottomBarClearance
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
@@ -129,8 +135,10 @@ import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.VideoAvatarHarnessState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -227,6 +235,8 @@ class CloneStudioViewModel @Inject constructor(
   private var lastHandledRecordedPath: String? = null
   private var lastLoadedPortraitPath: String? = null
   private var previewLoopJob: Job? = null
+  private var isStoppingRecording: Boolean = false
+  private var pendingVoiceDisplayName: String? = null
 
   init {
     refreshHardwareReadiness()
@@ -274,7 +284,7 @@ class CloneStudioViewModel @Inject constructor(
         }
 
         if (rec.isRecording && rec.elapsedMs >= CloneStudioUiState.MAX_SAMPLE_MS) {
-          voiceRecorder.stopRecording()
+          stopRecordingSafely()
         }
 
         _uiState.update { current ->
@@ -350,6 +360,7 @@ class CloneStudioViewModel @Inject constructor(
 
   fun updateVoiceDisplayName(displayName: String) {
     val clean = displayName.trim().ifBlank { "My Voice Clone" }
+    pendingVoiceDisplayName = clean
     viewModelScope.launch {
       creatorCloneStore.updateVoiceDisplayName(clean)
     }
@@ -367,10 +378,22 @@ class CloneStudioViewModel @Inject constructor(
     _uiState.update { it.copy(selectedVoiceEngine = option) }
   }
 
+  internal fun stopRecordingSafely() {
+    if (isStoppingRecording || !_uiState.value.recorderState.isRecording) return
+    isStoppingRecording = true
+    viewModelScope.launch {
+      try {
+        voiceRecorder.stopRecordingAsync()
+      } finally {
+        isStoppingRecording = false
+      }
+    }
+  }
+
   fun startOrStopVoiceSampleRecording() {
     val rec = _uiState.value.recorderState
     if (rec.isRecording) {
-      voiceRecorder.stopRecording()
+      stopRecordingSafely()
     } else {
       voiceRecorder.stopPreview()
       voiceRecorder.startRecording(clipId = VOICE_CLONE_CLIP_ID, beatId = "calibration")
@@ -399,14 +422,19 @@ class CloneStudioViewModel @Inject constructor(
             mkdirs()
           }
           val dest = File(dir, "imported_sample_${System.currentTimeMillis()}.wav")
-          appContext.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(dest).use { out -> input.copyTo(out) }
-          } ?: error("Unable to open selected audio URI")
-          val decoded = PcmAudioResampler.parsePcm16MonoWav(dest)
-          require(decoded.durationMs >= 400L) {
-            "Audio clip is too short (${decoded.durationMs} ms). Please pick at least 2 seconds of clear speech."
+          try {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+              FileOutputStream(dest).use { out -> input.copyTo(out) }
+            } ?: error("Unable to open selected audio URI")
+            val decoded = PcmAudioResampler.parsePcm16MonoWav(dest)
+            require(decoded.durationMs >= CloneStudioUiState.MIN_SAMPLE_MS) {
+              "Audio clip is too short (${formatSeconds(decoded.durationMs)}). Pick at least ${CloneStudioUiState.MIN_SAMPLE_MS / 1000} seconds of clear speech."
+            }
+            dest to decoded.durationMs
+          } catch (t: Throwable) {
+            runCatching { dest.delete() }
+            throw t
           }
-          dest to decoded.durationMs
         }
       }
       outcome.onSuccess { (dest, durationMs) ->
@@ -435,7 +463,9 @@ class CloneStudioViewModel @Inject constructor(
     val wavPath = _uiState.value.activeVoiceSamplePath
     if (wavPath.isNullOrBlank() || !File(wavPath).isFile) return
     val transcript = _uiState.value.calibrationTranscript.trim()
-    val resolvedName = (displayName ?: _uiState.value.cloneProfile.voiceDisplayName).trim().ifBlank { "My Voice Clone" }
+    val resolvedName = (displayName ?: pendingVoiceDisplayName ?: _uiState.value.cloneProfile.voiceDisplayName)
+      .trim()
+      .ifBlank { "My Voice Clone" }
     viewModelScope.launch {
       val sampleMs = withContext(Dispatchers.IO) {
         runCatching { PcmAudioResampler.parsePcm16MonoWav(File(wavPath)).durationMs }.getOrDefault(0L)
@@ -807,8 +837,11 @@ class CloneStudioViewModel @Inject constructor(
               },
             )
           } finally {
-            memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+            withContext(NonCancellable) {
+              memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+            }
           }.getOrElse { err ->
+            if (err is CancellationException) throw err
             _uiState.update {
               it.copy(
                 isPreviewingTalkingAvatar = false,
@@ -828,6 +861,7 @@ class CloneStudioViewModel @Inject constructor(
           return@launch
         }
 
+        voiceRecorder.stopPreview()
         voiceRecorder.togglePreviewPlayback(wavFile.absolutePath)
         val playStartNs = System.nanoTime()
         var lastShown = -1
@@ -857,6 +891,14 @@ class CloneStudioViewModel @Inject constructor(
             avatarStatusMessage = null,
           )
         }
+      } catch (c: CancellationException) {
+        _uiState.update {
+          it.copy(
+            isPreviewingTalkingAvatar = false,
+            avatarStatusMessage = null,
+          )
+        }
+        throw c
       } catch (t: Throwable) {
         _uiState.update {
           it.copy(
@@ -864,11 +906,13 @@ class CloneStudioViewModel @Inject constructor(
             avatarStatusMessage = t.message ?: "Talking clone preview failed",
           )
         }
+      } finally {
+        voiceRecorder.stopPreview()
       }
     }
   }
 
-  private fun stopTalkingPreview() {
+  internal fun stopTalkingPreview() {
     previewLoopJob?.cancel()
     previewLoopJob = null
     voiceRecorder.stopPreview()
@@ -900,13 +944,21 @@ fun CloneStudioScreen(
   val lifecycleOwner = LocalLifecycleOwner.current
   val cameraSession = remember(context) { CameraCaptureSession(context) }
 
+  var lastAppliedInitialTab by rememberSaveable { mutableIntStateOf(-1) }
   LaunchedEffect(initialTab) {
-    viewModel.selectTabByIndex(initialTab)
+    if (lastAppliedInitialTab != initialTab) {
+      lastAppliedInitialTab = initialTab
+      viewModel.selectTabByIndex(initialTab)
+    }
     viewModel.refreshHardwareReadiness()
   }
 
-  DisposableEffect(cameraSession) {
-    onDispose { cameraSession.unbind() }
+  DisposableEffect(cameraSession, viewModel) {
+    onDispose {
+      cameraSession.unbind()
+      viewModel.stopTalkingPreview()
+      viewModel.stopRecordingSafely()
+    }
   }
 
   var hasMicPermission by remember {
@@ -1006,16 +1058,23 @@ fun CloneStudioScreen(
     onClearVideoClone = viewModel::clearVideoClone,
     onToggleTalkingPreview = viewModel::toggleTalkingClonePreview,
     cameraViewContent = {
+      var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+      DisposableEffect(uiState.isCameraActive, previewViewRef, lifecycleOwner) {
+        val pv = previewViewRef
+        if (uiState.isCameraActive && pv != null) {
+          cameraSession.bindPhotoCaptureToLifecycle(
+            lifecycleOwner = lifecycleOwner,
+            previewView = pv,
+            onError = viewModel::reportCameraError,
+          )
+        }
+        onDispose {
+          cameraSession.unbind()
+        }
+      }
       AndroidView(
-        factory = { ctx ->
-          PreviewView(ctx).also { preview ->
-            cameraSession.bindPhotoCaptureToLifecycle(
-              lifecycleOwner = lifecycleOwner,
-              previewView = preview,
-              onError = viewModel::reportCameraError,
-            )
-          }
-        },
+        factory = { ctx -> PreviewView(ctx).also { previewViewRef = it } },
+        update = { pv -> if (previewViewRef !== pv) previewViewRef = pv },
         modifier = Modifier.fillMaxSize(),
       )
     },
@@ -1053,6 +1112,7 @@ fun CloneStudioScreenContent(
   cameraViewContent: (@Composable () -> Unit)? = null,
 ) {
   val clone = uiState.cloneProfile
+  val bottomBarClearance = LocalStudioBottomBarClearance.current
   var voiceName by remember(clone.voiceDisplayName) {
     mutableStateOf(clone.voiceDisplayName.ifBlank { "My Voice Clone" })
   }
@@ -1067,7 +1127,7 @@ fun CloneStudioScreenContent(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 112.dp,
+        bottom = maxOf(bottomBarClearance + StudioSpacing.sm, 112.dp),
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       modifier = Modifier
@@ -1138,6 +1198,13 @@ fun CloneStudioScreenContent(
                   value = voiceName,
                   onValueChange = { voiceName = it },
                   singleLine = true,
+                  keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                  keyboardActions = KeyboardActions(
+                    onDone = {
+                      isEditingName = false
+                      onRenameVoice(voiceName)
+                    },
+                  ),
                   trailingIcon = {
                     IconButton(
                       onClick = {
@@ -1176,8 +1243,14 @@ fun CloneStudioScreenContent(
                   )
                 }
               }
+              val displayedDurationMs = when {
+                rec.isRecording -> rec.elapsedMs
+                stagedPath == null -> 0L
+                rec.elapsedMs > 0L -> rec.elapsedMs
+                else -> clone.voiceRefDurationMs
+              }
               Text(
-                text = formatTimecode(if (rec.elapsedMs > 0L) rec.elapsedMs else clone.voiceRefDurationMs),
+                text = formatTimecode(displayedDurationMs),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -1199,7 +1272,7 @@ fun CloneStudioScreenContent(
                 )
 
                 WaveformVisualizer(
-                  amplitudes = rec.waveformHistory,
+                  amplitudes = if (rec.isRecording || stagedPath != null) rec.waveformHistory else emptyList(),
                   activeColor = when {
                     rec.isRecording && rec.isPaused -> StudioWarning
                     rec.isRecording -> StudioDanger
@@ -1271,7 +1344,13 @@ fun CloneStudioScreenContent(
               contentAlignment = Alignment.Center,
             ) {
               Button(
-                onClick = onSaveVoiceClone,
+                onClick = {
+                  if (isEditingName) {
+                    isEditingName = false
+                  }
+                  onRenameVoice(voiceName)
+                  onSaveVoiceClone()
+                },
                 enabled = canSave,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(

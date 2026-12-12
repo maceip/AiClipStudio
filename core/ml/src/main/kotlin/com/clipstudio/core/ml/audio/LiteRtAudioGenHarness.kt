@@ -44,6 +44,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -87,14 +88,29 @@ class LiteRtAudioGenHarness @Inject constructor(
   private var activeBundleDir: File? = null
   private var activeSampleRateHz: Int = HostMath.SAMPLE_RATE
   private var activeBackendResolved: LlmBackend = LlmBackend.GPU
+  private var loadedRequestedBackend: LlmBackend? = null
 
   private val _state = MutableStateFlow(AudioGenEngineState())
   override val state: StateFlow<AudioGenEngineState> = _state.asStateFlow()
 
+  private val voiceEnrollmentBarrier = object : MemoryManagedEngine {
+    override val engineKey: String = MemoryBudgetOrchestrator.KEY_VOICE_ENROLLMENT
+    override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
+      if (targetPhase != ActivePipelinePhase.VOICE_ENROLLMENT && targetPhase != ActivePipelinePhase.IDLE) {
+        // Wait until any in-flight voice enrollment releases the audio mutex before competing phases allocate RAM.
+        withContext(dispatcher) { mutex.withLock { } }
+      }
+    }
+  }
+
   init {
     memoryOrchestrator.register(this)
+    memoryOrchestrator.register(voiceEnrollmentBarrier)
     val existingCreatorSpeaker = File(context.filesDir, "enrollments/voice/creator_default/$MING_VOICE_BIN")
-    val existingPath = existingCreatorSpeaker.takeIf { it.isFile && it.length() > 0L }?.absolutePath
+    val existingCreatorTxt = File(context.filesDir, "enrollments/voice/creator_default/$MING_VOICE_TXT")
+    val existingPath = existingCreatorSpeaker
+      .takeIf { it.isFile && it.length() > 0L && existingCreatorTxt.isFile }
+      ?.absolutePath
     _state.update {
       it.copy(
         enrolledSpeakerPath = existingPath,
@@ -102,6 +118,9 @@ class LiteRtAudioGenHarness @Inject constructor(
       )
     }
   }
+
+  private fun persistentCacheRoot(): File =
+    runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
 
   /** True when the files that turn a recording into a voice clone are on this phone. */
   override fun hasNeuralSpeakerEncoder(): Boolean =
@@ -123,11 +142,14 @@ class LiteRtAudioGenHarness @Inject constructor(
         builtInSpeakerLabel = "Built-in Qwen3 Studio Speaker",
         speakerEncoderPresent = encoderPresent,
       )
-      ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT -> NeuralVoiceCapability(
-        supportsZeroShotCloning = encoderPresent,
-        builtInSpeakerLabel = if (encoderPresent) null else "Built-in Qwen3 Studio Speaker",
-        speakerEncoderPresent = encoderPresent,
-      )
+      ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT -> {
+        val qwenEncoderPresent = resolveSpeakerEncoderFile() != null
+        NeuralVoiceCapability(
+          supportsZeroShotCloning = qwenEncoderPresent,
+          builtInSpeakerLabel = if (qwenEncoderPresent) null else "Built-in Qwen3 Studio Speaker",
+          speakerEncoderPresent = qwenEncoderPresent,
+        )
+      }
       else -> NeuralVoiceCapability(
         supportsZeroShotCloning = false,
         builtInSpeakerLabel = null,
@@ -172,11 +194,20 @@ class LiteRtAudioGenHarness @Inject constructor(
     val result = try {
       withContext(dispatcher) {
         mutex.withLock {
+          if (
+            _state.value.isReady &&
+            _state.value.activeBundleId == bundleId &&
+            activeBundleDir != null &&
+            (loadedRequestedBackend == accelerator || activeBackendResolved == accelerator) &&
+            (bundleId != ModelHarnessRegistry.BUNDLE_MING_TTS || mingEngine != null)
+          ) {
+            return@withLock Result.success(Unit)
+          }
+
           val status = harnessRegistry.inspectBundleOnDisk(bundleId)
           if (!status.ready) {
-            releaseLocked()
             val err = "Audio TTS bundle '$bundleId' missing ${status.missingFiles.size} file(s): ${status.missingFiles.take(4).joinToString()}"
-            _state.update { it.copy(isReady = false, isLoading = false, lastError = err) }
+            _state.update { it.copy(isLoading = false, lastError = err) }
             return@withLock Result.failure(IllegalStateException(err))
           }
 
@@ -202,8 +233,9 @@ class LiteRtAudioGenHarness @Inject constructor(
                     "Invalid LiteRT flatbuffer header for $tfliteName"
                   }
                 }
-                val xnnCacheDir = File(context.codeCacheDir, "litert_xnnpack").apply { mkdirs() }
-                val acc = Accelerators.fromSharedEnvironment(sharedEnv, xnnCacheDir)
+                val xnnCacheDir = File(persistentCacheRoot(), "litert_xnnpack").apply { mkdirs() }
+                val gpuCacheDir = File(persistentCacheRoot(), "litert_gpu_cache").apply { mkdirs() }
+                val acc = Accelerators.fromSharedEnvironment(sharedEnv, xnnCacheDir, gpuCacheDir)
                 val engine = MingEngine(
                   dir = bundleDir,
                   placement = placement,
@@ -255,6 +287,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                 mingEngine = engine
                 activeBundleDir = bundleDir
                 activeSampleRateHz = HostMath.SAMPLE_RATE
+                loadedRequestedBackend = accelerator
                 activeBackendResolved = when {
                   anyNpu -> LlmBackend.NPU
                   anyGpu -> LlmBackend.GPU
@@ -292,6 +325,7 @@ class LiteRtAudioGenHarness @Inject constructor(
               }
               activeBundleDir = bundleDir
               activeSampleRateHz = 24_000
+              loadedRequestedBackend = accelerator
               // Tensor G6 caveat: prefer GPU/CPU unless AOT compiled
               activeBackendResolved = if (accelerator == LlmBackend.NPU) LlmBackend.GPU else accelerator
               _state.update {
@@ -346,14 +380,20 @@ class LiteRtAudioGenHarness @Inject constructor(
               "Reference voice clip missing or empty: $referenceWavPath"
             }
             val decoded = PcmAudioResampler.parsePcm16MonoWav(wavFile)
-            require(decoded.sampleRateHz == MingVoiceEncoder.SAMPLE_RATE) {
-              "The recording must be 44.1 kHz, got ${decoded.sampleRateHz} Hz."
+            val samples44k = if (decoded.sampleRateHz == MingVoiceEncoder.SAMPLE_RATE) {
+              decoded.samples
+            } else {
+              com.clipstudio.core.ml.avatar.talkinghead.DittoHostMath.resampleSinc(
+                decoded.samples,
+                decoded.sampleRateHz,
+                MingVoiceEncoder.SAMPLE_RATE,
+              )
             }
             // The encoder takes at most 10 s; a longer take keeps its first 10 s.
-            val wave = if (decoded.samples.size > MingVoiceEncoder.MAX_SAMPLES) {
-              decoded.samples.copyOf(MingVoiceEncoder.MAX_SAMPLES)
+            val wave = if (samples44k.size > MingVoiceEncoder.MAX_SAMPLES) {
+              samples44k.copyOf(MingVoiceEncoder.MAX_SAMPLES)
             } else {
-              decoded.samples
+              samples44k
             }
 
             val enrollDir = File(context.filesDir, "enrollments/voice/$profileId").apply { mkdirs() }
@@ -371,6 +411,7 @@ class LiteRtAudioGenHarness @Inject constructor(
             val tmpBin = File(enrollDir, "$MING_VOICE_BIN.tmp")
             val tmpTxt = File(enrollDir, "$MING_VOICE_TXT.tmp")
             _state.update { it.copy(voiceEnrollProgress = 0f) }
+            val xnnCacheDir = File(persistentCacheRoot(), "litert_xnnpack").apply { mkdirs() }
             try {
               MingVoiceEncoder.encode(
                 env = sharedEnv,
@@ -379,6 +420,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                 transcript = referenceTranscript.trim().replace(Regex("\\s+"), " "),
                 outBin = tmpBin,
                 outTxt = tmpTxt,
+                xnnPackCacheDir = xnnCacheDir,
                 onProgress = { p -> _state.update { it.copy(voiceEnrollProgress = p) } },
               )
               check(tmpBin.renameTo(outBin) && tmpTxt.renameTo(outTxt)) { "Could not save your voice clone." }
@@ -422,8 +464,14 @@ class LiteRtAudioGenHarness @Inject constructor(
     if (request.text.isBlank()) {
       return Result.failure(IllegalArgumentException("Synthesis text must not be blank."))
     }
+    if (!_state.value.isReady || _state.value.activeBundleId == null || activeBundleDir == null) {
+      return Result.failure(
+        IllegalStateException("No Audio TTS bundle loaded. Call loadBundle() with Ming-3.0 or Qwen3-TTS weights first."),
+      )
+    }
     memoryOrchestrator.enterPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
-    val result = withContext(dispatcher) {
+    val result = try {
+      withContext(dispatcher) {
       mutex.withLock {
         val bundleId = _state.value.activeBundleId
         val bundleDir = activeBundleDir
@@ -541,6 +589,14 @@ class LiteRtAudioGenHarness @Inject constructor(
         }
       }
     }
+    } catch (c: CancellationException) {
+      withContext(NonCancellable) {
+        if (!_state.value.isReady) {
+          memoryOrchestrator.finishPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
+        }
+      }
+      throw c
+    }
     if (result.isFailure && !_state.value.isReady) {
       memoryOrchestrator.finishPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
     }
@@ -574,7 +630,7 @@ class LiteRtAudioGenHarness @Inject constructor(
   ): Pair<LlmBackend, String?> {
     val runnerArg = resolveOmniRunnerArg()
       ?: error("libomni_runner.so is not packaged in APK jniLibs/arm64-v8a or nativeLibraryDir")
-    val cacheDir = File(context.cacheDir, "omni_tts_cache").apply { mkdirs() }
+    val cacheDir = File(persistentCacheRoot(), "omni_tts_cache").apply { mkdirs() }
     val litertlmFile = File(bundleDir, "qwen3_tts_int4_v2.litertlm").takeIf { it.isFile }
     if (litertlmFile != null && !speakerEmbeddingPath.isNullOrBlank()) {
       error("Qwen3-TTS 0.6B uses a built-in female preset voice and does not support cloned voices. Use Ming-3.0 for your cloned voice.")
@@ -582,9 +638,12 @@ class LiteRtAudioGenHarness @Inject constructor(
     val modelArg = litertlmFile?.absolutePath ?: bundleDir.absolutePath
     val lang = languageTag.trim().ifBlank { "en" }
 
-    // Only pass --voice when a directory bundle carries a matching voice pack under voices/<id>.bin
+    // Only pass --voice when a directory bundle carries a matching Qwen3 voice pack under voices/<id>.bin
     val voiceId = if (litertlmFile == null && !speakerEmbeddingPath.isNullOrBlank()) {
       val candidate = File(speakerEmbeddingPath)
+      if (candidate.name == MING_VOICE_BIN) {
+        error("Your voice clone is encoded for Ming-3.0, not Qwen3-TTS. Switch Speech Engine to Ming 3.0 to use your cloned voice.")
+      }
       val voicesDir = File(bundleDir, "voices")
       val stem = candidate.nameWithoutExtension
       when {
@@ -595,7 +654,7 @@ class LiteRtAudioGenHarness @Inject constructor(
           candidate.copyTo(copied, overwrite = true)
           "enrolled_voice"
         }
-        else -> null
+        else -> error("Selected voice file '${candidate.name}' is not compatible with Qwen3-TTS.")
       }
     } else {
       null
@@ -693,6 +752,10 @@ class LiteRtAudioGenHarness @Inject constructor(
   }
 
   private fun resolveOmniRunnerArg(): String? {
+    val extracted = File(context.applicationInfo.nativeLibraryDir, "libomni_runner.so")
+    if (extracted.isFile && extracted.length() > 0L) {
+      return extracted.absolutePath
+    }
     val apkPaths = buildList {
       context.applicationInfo.sourceDir?.let { add(it) }
       context.applicationInfo.splitSourceDirs?.let { addAll(it) }
@@ -700,17 +763,17 @@ class LiteRtAudioGenHarness @Inject constructor(
     for (apkPath in apkPaths) {
       val apkFile = File(apkPath)
       if (!apkFile.isFile) continue
-      val hasEntry = runCatching {
+      val hasStoredEntry = runCatching {
         ZipFile(apkFile).use { zip ->
-          zip.getEntry("lib/arm64-v8a/libomni_runner.so") != null
+          val entry = zip.getEntry("lib/arm64-v8a/libomni_runner.so")
+          entry != null && entry.method == ZipEntry.STORED
         }
       }.getOrDefault(false)
-      if (hasEntry) {
+      if (hasStoredEntry) {
         return "$apkPath!/lib/arm64-v8a/libomni_runner.so"
       }
     }
-    val extracted = File(context.applicationInfo.nativeLibraryDir, "libomni_runner.so")
-    return if (extracted.isFile && extracted.length() > 0L) extracted.absolutePath else null
+    return null
   }
 
   private fun isOmniRunnerPackaged(): Boolean = resolveOmniRunnerArg() != null
@@ -724,7 +787,7 @@ class LiteRtAudioGenHarness @Inject constructor(
       LlmBackend.NPU, LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
       LlmBackend.CPU -> listOf(LlmBackend.CPU)
     }
-    val xnnCacheDir = File(context.codeCacheDir, "litert_xnnpack").apply { mkdirs() }
+    val xnnCacheDir = File(persistentCacheRoot(), "litert_xnnpack").apply { mkdirs() }
     val xnnCache = File(xnnCacheDir, "${modelFile.name}-v1.xnnpack_cache")
     var lastError: Throwable? = null
     for (candidate in cascade) {
@@ -780,6 +843,7 @@ class LiteRtAudioGenHarness @Inject constructor(
     runCatching { mingEngine?.close() }
     mingEngine = null
     activeBundleDir = null
+    loadedRequestedBackend = null
     _state.update {
       it.copy(
         isReady = false,

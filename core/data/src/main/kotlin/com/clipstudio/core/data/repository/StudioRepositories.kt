@@ -31,6 +31,8 @@ import com.clipstudio.core.model.TrimRange
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -89,6 +91,7 @@ class ClipRepository @Inject constructor(
     ideaPrompt: String,
     deskTag: String,
     beats: List<StoryBeat>,
+    clearVoiceoverBeatIds: Set<String> = emptySet(),
   ): ClipProject = sparkSyncMutex.withLock {
     val now = System.currentTimeMillis()
     val indexedIncoming = beats.mapIndexed { idx, beat ->
@@ -117,8 +120,12 @@ class ClipRepository @Inject constructor(
 
     val existingBeatsById = existing.beats.associateBy { it.id }
     val mergedBeats = indexedIncoming.map { incoming ->
-      val preservedVoice = incoming.voiceoverPath?.takeIf { it.isNotBlank() }
-        ?: existingBeatsById[incoming.id]?.voiceoverPath
+      val preservedVoice = if (incoming.id in clearVoiceoverBeatIds) {
+        null
+      } else {
+        incoming.voiceoverPath?.takeIf { it.isNotBlank() }
+          ?: existingBeatsById[incoming.id]?.voiceoverPath
+      }
       incoming.copy(voiceoverPath = preservedVoice)
     }
 
@@ -170,18 +177,16 @@ class ClipRepository @Inject constructor(
   }
 
   suspend fun updateTrimRange(clipId: String, range: TrimRange) {
-    val existing = clipDao.getClipById(clipId) ?: return
-    clipDao.upsertClip(
-      existing.clip.copy(
-        trimStartMs = range.startMs,
-        trimEndMs = range.endMs,
-        updatedAtEpochMs = System.currentTimeMillis(),
-      ),
+    clipDao.updateClipTrimRange(
+      clipId = clipId,
+      startMs = range.startMs,
+      endMs = range.endMs,
+      updatedAt = System.currentTimeMillis(),
     )
   }
 
-  suspend fun attachVoiceover(clipId: String, filePath: String) {
-    val existing = clipDao.getClipById(clipId) ?: return
+  suspend fun attachVoiceover(clipId: String, filePath: String) = sparkSyncMutex.withLock {
+    val existing = clipDao.getClipById(clipId) ?: return@withLock
     clipDao.upsertClip(
       existing.clip.copy(
         voiceoverPath = filePath,
@@ -192,37 +197,93 @@ class ClipRepository @Inject constructor(
   }
 
   suspend fun attachBeatVoiceover(clipId: String, beatId: String, filePath: String?) {
-    clipDao.updateBeatVoiceover(beatId, filePath)
-    // A spoken beat lasts as long as its recording (plus a short breath), so speech is never cut off.
-    filePath?.let { wavDurationMs(java.io.File(it)) }?.let { audioMs ->
-      clipDao.updateBeatDuration(beatId, audioMs + BEAT_TAIL_MS)
+    val audioMs = filePath?.let { path ->
+      withContext(Dispatchers.IO) { wavDurationMs(File(path)) }
     }
-    val existing = clipDao.getClipById(clipId) ?: return
-    val voiced = existing.beats.count { !it.voiceoverPath.isNullOrBlank() }
-    val allVoiced = existing.beats.isNotEmpty() && voiced == existing.beats.size
-    clipDao.upsertClip(
-      existing.clip.copy(
-        voiceoverPath = existing.beats.sortedBy { it.orderIndex }.firstNotNullOfOrNull { it.voiceoverPath },
-        status = when {
-          allVoiced && existing.clip.status == ClipStatus.SCRIPTED.name -> ClipStatus.VOICED.name
-          !allVoiced && existing.clip.status == ClipStatus.VOICED.name -> ClipStatus.SCRIPTED.name
-          else -> existing.clip.status
-        },
-        trimStartMs = 0L,
-        trimEndMs = existing.beats.sumOf { it.durationMs },
-        updatedAtEpochMs = System.currentTimeMillis(),
-      ),
-    )
+    sparkSyncMutex.withLock {
+      val before = clipDao.getClipById(clipId)
+      val beforeSum = before?.beats?.sumOf { it.durationMs } ?: 0L
+      val wasDefaultFullTrim = before == null || (
+        before.clip.trimStartMs == 0L && (
+          before.clip.trimEndMs == beforeSum ||
+            before.clip.trimEndMs == beforeSum.coerceAtLeast(12_000L) ||
+            before.clip.trimEndMs == beforeSum.coerceAtLeast(10_000L)
+          )
+        )
+      clipDao.updateBeatVoiceover(beatId, filePath)
+      // A spoken beat lasts as long as its recording (plus a short breath), so speech is never cut off.
+      if (audioMs != null) {
+        clipDao.updateBeatDuration(beatId, audioMs + BEAT_TAIL_MS)
+      }
+      val existing = clipDao.getClipById(clipId) ?: return@withLock
+      val voiced = existing.beats.count { !it.voiceoverPath.isNullOrBlank() }
+      val allVoiced = existing.beats.isNotEmpty() && voiced == existing.beats.size
+      val newTotalMs = existing.beats.sumOf { it.durationMs }.coerceAtLeast(500L)
+      val (resolvedTrimStart, resolvedTrimEnd) = if (wasDefaultFullTrim) {
+        0L to newTotalMs
+      } else {
+        val clampedStart = existing.clip.trimStartMs.coerceIn(0L, (newTotalMs - 500L).coerceAtLeast(0L))
+        val clampedEnd = existing.clip.trimEndMs.coerceIn((clampedStart + 500L).coerceAtMost(newTotalMs), newTotalMs)
+        clampedStart to clampedEnd
+      }
+      clipDao.upsertClip(
+        existing.clip.copy(
+          voiceoverPath = existing.beats.sortedBy { it.orderIndex }.firstNotNullOfOrNull { it.voiceoverPath },
+          status = when {
+            allVoiced && (existing.clip.status == ClipStatus.SCRIPTED.name || existing.clip.status == ClipStatus.DRAFT.name) ->
+              ClipStatus.VOICED.name
+            !allVoiced && existing.clip.status == ClipStatus.VOICED.name -> ClipStatus.SCRIPTED.name
+            else -> existing.clip.status
+          },
+          trimStartMs = resolvedTrimStart,
+          trimEndMs = resolvedTrimEnd,
+          updatedAtEpochMs = System.currentTimeMillis(),
+        ),
+      )
+    }
   }
 
-  /** Length of a PCM WAV from its header (bytes of audio / bytes per second); null if unreadable. */
-  private fun wavDurationMs(file: java.io.File): Long? = runCatching {
-    if (!file.isFile || file.length() <= 44L) return null
-    val header = ByteArray(44)
-    file.inputStream().use { check(it.read(header) == 44) }
-    val bb = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-    val byteRate = bb.getInt(28)
-    if (byteRate <= 0) null else (file.length() - 44L) * 1000L / byteRate
+  /** Length of a PCM WAV by scanning RIFF `fmt ` and `data` chunks; null if invalid/unreadable. */
+  private fun wavDurationMs(file: File): Long? = runCatching {
+    val fileLen = file.length()
+    if (!file.isFile || fileLen <= 44L) return null
+    java.io.RandomAccessFile(file, "r").use { raf ->
+      val riff = ByteArray(12)
+      raf.readFully(riff)
+      if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+        String(riff, 8, 4, Charsets.US_ASCII) != "WAVE"
+      ) {
+        return null
+      }
+      var byteRate = 0
+      var dataBytes = -1L
+      var pos = 12L
+      val header = ByteArray(8)
+      while (pos + 8L <= fileLen) {
+        raf.seek(pos)
+        raf.readFully(header)
+        val chunkId = String(header, 0, 4, Charsets.US_ASCII)
+        val chunkSize = java.nio.ByteBuffer.wrap(header, 4, 4)
+          .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+          .int
+          .toLong() and 0xFFFFFFFFL
+        val bodyPos = pos + 8L
+        if (chunkId == "fmt " && chunkSize >= 16L && bodyPos + 16L <= fileLen) {
+          val fmt = ByteArray(16)
+          raf.readFully(fmt)
+          byteRate = java.nio.ByteBuffer.wrap(fmt).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(8)
+        } else if (chunkId == "data") {
+          dataBytes = minOf(chunkSize, (fileLen - bodyPos).coerceAtLeast(0L))
+        }
+        if (byteRate > 0 && dataBytes >= 0L) break
+        val padded = chunkSize + (chunkSize and 1L)
+        if (padded <= 0L) break
+        pos = bodyPos + padded
+      }
+      if (byteRate <= 0) return null
+      val bytes = if (dataBytes >= 0L) dataBytes else (fileLen - 44L).coerceAtLeast(0L)
+      (bytes * 1_000L) / byteRate.toLong()
+    }
   }.getOrNull()
 
   suspend fun replaceClipBeats(clipId: String, beats: List<StoryBeat>, trimRange: TrimRange) {
@@ -257,27 +318,23 @@ class ClipRepository @Inject constructor(
   }
 
   suspend fun updatePlaybackSpeed(clipId: String, playbackSpeed: Float) {
-    val existing = clipDao.getClipById(clipId) ?: return
-    clipDao.upsertClip(
-      existing.clip.copy(
-        playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
-        updatedAtEpochMs = System.currentTimeMillis(),
-      ),
+    clipDao.updateClipPlaybackSpeed(
+      clipId = clipId,
+      playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
+      updatedAt = System.currentTimeMillis(),
     )
   }
 
   suspend fun updateAvatarStyle(clipId: String, style: AvatarStyle) {
-    val existing = clipDao.getClipById(clipId) ?: return
-    clipDao.upsertClip(
-      existing.clip.copy(
-        avatarStyle = style.name,
-        updatedAtEpochMs = System.currentTimeMillis(),
-      ),
+    clipDao.updateClipAvatarStyle(
+      clipId = clipId,
+      avatarStyle = style.name,
+      updatedAt = System.currentTimeMillis(),
     )
   }
 
-  suspend fun toggleOverlay(clipId: String, overlayId: String) {
-    val existing = clipDao.getClipById(clipId)?.toDomain() ?: return
+  suspend fun toggleOverlay(clipId: String, overlayId: String) = sparkSyncMutex.withLock {
+    val existing = clipDao.getClipById(clipId)?.toDomain() ?: return@withLock
     val next = if (overlayId in existing.attachedOverlayIds) {
       existing.attachedOverlayIds - overlayId
     } else {
@@ -292,12 +349,10 @@ class ClipRepository @Inject constructor(
   }
 
   suspend fun markClipRendered(clipId: String) {
-    val existing = clipDao.getClipById(clipId) ?: return
-    clipDao.upsertClip(
-      existing.clip.copy(
-        status = ClipStatus.RENDERED.name,
-        updatedAtEpochMs = System.currentTimeMillis(),
-      ),
+    clipDao.updateClipStatus(
+      clipId = clipId,
+      status = ClipStatus.RENDERED.name,
+      updatedAt = System.currentTimeMillis(),
     )
   }
 
@@ -345,6 +400,10 @@ class RenderQueueRepository @Inject constructor(
   suspend fun deleteJob(jobId: String) {
     renderJobDao.deleteJob(jobId)
   }
+
+  suspend fun deleteJobsForClip(clipId: String) {
+    renderJobDao.deleteJobsForClip(clipId)
+  }
 }
 
 @Singleton
@@ -364,7 +423,13 @@ class ModelRepository @Inject constructor(
       } else {
         val missingDefaults = defaults.filter { modelDao.getModel(it.id) == null }
         if (missingDefaults.isNotEmpty()) {
-          modelDao.upsertModels(missingDefaults.map { it.toEntity() })
+          val hasSelection = modelDao.countSelectedModels() > 0
+          val toInsert = if (hasSelection) {
+            missingDefaults.map { it.copy(isSelected = false).toEntity() }
+          } else {
+            missingDefaults.map { it.toEntity() }
+          }
+          modelDao.upsertModels(toInsert)
         }
       }
       seeded = true
@@ -388,6 +453,9 @@ class ModelRepository @Inject constructor(
     localPath: String?,
     verifiedSha256: String? = null,
   ) {
+    if (status == LlmModelStatus.LOADED) {
+      modelDao.demoteOtherLoadedModels(modelId)
+    }
     modelDao.updateDownloadState(
       modelId = modelId,
       status = status.name,
@@ -473,7 +541,9 @@ class CreatorCloneRepository @Inject constructor(
     // Discover existing creator_default files if preferences were unset after migration
     val fallbackVoiceDir = File(context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
     val discoveredWav = validatedWav ?: File(fallbackVoiceDir, "ref_44k.wav").takeIf { it.isFile }?.absolutePath
-    val discoveredBin = validatedBin ?: File(fallbackVoiceDir, "ming_voice.bin").takeIf { it.isFile }?.absolutePath
+    val discoveredBin = validatedBin ?: File(fallbackVoiceDir, "ming_voice.bin")
+      .takeIf { it.isFile && File(fallbackVoiceDir, "ming_voice.txt").isFile }
+      ?.absolutePath
     val discoveredTranscript = if (stored.voiceRefTranscript.isNotBlank()) {
       stored.voiceRefTranscript
     } else {
@@ -497,12 +567,13 @@ class CreatorCloneRepository @Inject constructor(
       voiceRefWavPath = discoveredWav,
       voiceSpeakerBinPath = discoveredBin,
       voiceRefTranscript = discoveredTranscript,
+      voiceUsesNeuralEncoder = stored.voiceUsesNeuralEncoder || discoveredBin != null,
       avatarPortraitPngPath = discoveredPortrait,
       avatarFRefPath = discoveredF,
       avatarMRefPath = discoveredM,
       avatarCRefPath = discoveredC,
     )
-  }
+  }.flowOn(Dispatchers.IO)
 
   override suspend fun saveVoiceClone(
     profileId: String,
@@ -530,8 +601,12 @@ class CreatorCloneRepository @Inject constructor(
   }
 
   override suspend fun clearVoiceClone() {
+    val stored = runCatching { dataStore.creatorCloneFlow.first() }.getOrNull()
     withContext(Dispatchers.IO) {
-      File(context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}").deleteRecursively()
+      val voiceRoot = File(context.filesDir, "enrollments/voice")
+      File(voiceRoot, CreatorCloneProfile.DEFAULT_PROFILE_ID).deleteRecursively()
+      deleteStoredEnrollmentDir(voiceRoot, stored?.voiceSpeakerBinPath)
+      deleteStoredEnrollmentDir(voiceRoot, stored?.voiceRefWavPath)
     }
     dataStore.clearVoiceClone()
   }
@@ -558,10 +633,25 @@ class CreatorCloneRepository @Inject constructor(
   }
 
   override suspend fun clearAvatarClone() {
+    val stored = runCatching { dataStore.creatorCloneFlow.first() }.getOrNull()
     withContext(Dispatchers.IO) {
-      File(context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}").deleteRecursively()
+      val avatarRoot = File(context.filesDir, "enrollments/avatar")
+      File(avatarRoot, CreatorCloneProfile.DEFAULT_PROFILE_ID).deleteRecursively()
+      deleteStoredEnrollmentDir(avatarRoot, stored?.avatarFRefPath)
+      deleteStoredEnrollmentDir(avatarRoot, stored?.avatarPortraitPngPath)
     }
     dataStore.clearAvatarClone()
+  }
+
+  private fun deleteStoredEnrollmentDir(root: File, storedFilePath: String?) {
+    if (storedFilePath.isNullOrBlank()) return
+    runCatching {
+      val rootCanonical = root.canonicalFile
+      val parentDir = File(storedFilePath).parentFile?.canonicalFile ?: return
+      if (parentDir.path.startsWith(rootCanonical.path + File.separator)) {
+        parentDir.deleteRecursively()
+      }
+    }
   }
 
   override fun resolveEffectiveAvatarProfile(clipId: String?): AvatarEnrollmentProfile? {

@@ -2,7 +2,6 @@ package com.clipstudio.designlab.assets
 
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import kotlin.math.abs
 
 /**
  * Deterministic procedural thumbnail art for concept assets — a real rendering
@@ -10,8 +9,7 @@ import kotlin.math.abs
  * shipping image files.
  */
 fun assetArtBrush(id: String): Brush {
-  val h = abs(id.hashCode())
-  val hue1 = (h % 360).toFloat()
+  val hue1 = Math.floorMod(id.hashCode(), 360).toFloat()
   val hue2 = (hue1 + 52f) % 360f
   return Brush.linearGradient(
     listOf(

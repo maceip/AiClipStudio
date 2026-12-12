@@ -20,11 +20,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,13 +112,23 @@ fun KineticConceptLoader(
         )
       }
       // Scanning baseline: a bright segment runs the length of the rule.
-      Box(Modifier.fillMaxWidth().height(3.dp).background(KineticWhite.copy(alpha = 0.18f))) {
+      var trackWidthPx by remember { mutableFloatStateOf(0f) }
+      Box(
+        Modifier
+          .fillMaxWidth()
+          .height(3.dp)
+          .clipToBounds()
+          .onSizeChanged { trackWidthPx = it.width.toFloat() }
+          .background(KineticWhite.copy(alpha = 0.18f)),
+      ) {
         val fill = progress ?: 1f
         Box(
           Modifier
             .fillMaxWidth(if (progress != null) fill else 0.22f)
             .height(3.dp)
-            .graphicsLayer { translationX = if (progress == null) sweep * 560f else 0f }
+            .graphicsLayer {
+              translationX = if (progress == null) sweep * (trackWidthPx * 0.78f) else 0f
+            }
             .background(if (progress != null) KineticOrange else KineticWhite),
         )
       }

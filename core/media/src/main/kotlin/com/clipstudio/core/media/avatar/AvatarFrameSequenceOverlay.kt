@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.StaticOverlaySettings
 import java.io.File
+import kotlin.math.roundToLong
 
 /** One voiced stretch of the clip timeline and the talking-head frames rendered for it. */
 data class AvatarFrameSegment(
@@ -77,7 +78,10 @@ class AvatarFrameSequenceOverlay(
   portraitRect: RectF,
   frameWidth: Int,
   frameHeight: Int,
+  playbackSpeed: Float = 1.0f,
 ) : BitmapOverlay() {
+
+  private val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
 
   private val side = portraitRect.width().toInt().coerceAtLeast(2)
   private val settings: OverlaySettings = StaticOverlaySettings.Builder()
@@ -99,13 +103,14 @@ class AvatarFrameSequenceOverlay(
   private var still: Bitmap? = null
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
-    val file = track.frameFileAt(presentationTimeUs / 1000L)
+    val timelineMs = ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
+    val file = track.frameFileAt(timelineMs)
       ?: return still ?: compose(stillPortrait).also { still = it }
     shown?.let { if (file == shownFile) return it }
     val decoded = BitmapFactory.decodeFile(file.absolutePath)
     if (decoded == null) {
-      // One unreadable frame holds the previous frame for 1/25 s instead of failing minutes of work.
-      return checkNotNull(shown) { "Talking-head frame is unreadable: ${file.name}" }
+      // One unreadable frame holds the previous frame (or still portrait on frame 0) instead of failing export.
+      return shown ?: still ?: compose(stillPortrait).also { still = it }
     }
     val composed = compose(decoded)
     decoded.recycle()

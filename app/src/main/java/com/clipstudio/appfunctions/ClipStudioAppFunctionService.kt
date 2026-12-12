@@ -83,9 +83,14 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
     }
     val cleanDesk = params.deskTag?.trim()?.takeIf { it.isNotBlank() }?.uppercase() ?: "BREAKING"
 
-    runCatching {
-      if (!llmEngine.state.value.isReady) {
-        llmEngine.autoLoadInstalledModel()
+    clipRepository.ensureSeeded()
+
+    if (!llmEngine.state.value.isReady) {
+      val loadResult = llmEngine.autoLoadInstalledModel()
+      if (loadResult.isFailure) {
+        throw AppFunctionAppUnknownException(
+          loadResult.exceptionOrNull()?.message ?: "On-device writing model is not ready.",
+        )
       }
     }
 
@@ -113,6 +118,11 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
     }
 
     val beats = SparkScriptParser.parseBeats(clipId, collected.toString())
+    if (beats.size < 4) {
+      throw AppFunctionAppUnknownException(
+        "Failed to parse 4 complete story beats from model output (got ${beats.size}).",
+      )
+    }
     val totalDurationMs = beats.sumOf { it.durationMs }.coerceAtLeast(12_000L)
     val title = cleanIdea
       .split(Regex("\\s+"))

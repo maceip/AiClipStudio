@@ -134,8 +134,10 @@ import com.clipstudio.core.model.ModelLifecycleStage
 import com.clipstudio.core.model.VideoAvatarHarnessState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -147,6 +149,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlin.math.sin
@@ -193,6 +196,7 @@ class AvatarPreviewViewModel @Inject constructor(
   val uiState: StateFlow<AvatarPreviewUiState> = _uiState.asStateFlow()
 
   private var boundClipId: String? = null
+  private var cloneObserveJob: Job? = null
   private var inferenceLoopJob: Job? = null
   private var dittoDriveJob: Job? = null
   private var beatAudioPlayer: MediaPlayer? = null
@@ -222,6 +226,12 @@ class AvatarPreviewViewModel @Inject constructor(
     boundClipId = clipId
     refreshDittoSubgraphs()
     hydratePersistedEnrollment(clipId)
+    cloneObserveJob?.cancel()
+    cloneObserveJob = viewModelScope.launch {
+      creatorCloneStore.profile.collect {
+        hydratePersistedEnrollment(clipId, forceRefresh = true)
+      }
+    }
     viewModelScope.launch {
       combine(
         clipRepository.observeClip(clipId),
@@ -233,16 +243,18 @@ class AvatarPreviewViewModel @Inject constructor(
         BoundSnapshot(clip, frame, accel, ditto, phase)
       }.collect { snapshot ->
         val clip = snapshot.clip
-        val words = clip?.beats?.joinToString(" ") { it.narration }
-          ?.split(Regex("\\s+"))
-          ?.filter { it.isNotBlank() }
-          .orEmpty()
         val videoUri = clip?.sourceVideoUri ?: _uiState.value.portraitVideoUri
         _uiState.update { current ->
           val nextSelectedBeatId = current.selectedBeatId?.takeIf { id ->
             clip?.beats?.any { it.id == id } == true
           } ?: clip?.beats?.firstOrNull { !it.voiceoverPath.isNullOrBlank() }?.id
             ?: clip?.beats?.firstOrNull()?.id
+          val activeBeat = clip?.beats?.firstOrNull { it.id == nextSelectedBeatId }
+            ?: clip?.beats?.firstOrNull()
+          val words = (activeBeat?.narration ?: clip?.beats?.joinToString(" ") { it.narration })
+            ?.split(Regex("\\s+"))
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
           current.copy(
             clip = clip,
             frame = snapshot.frame,
@@ -259,7 +271,7 @@ class AvatarPreviewViewModel @Inject constructor(
     }
   }
 
-  private fun hydratePersistedEnrollment(clipId: String) {
+  private fun hydratePersistedEnrollment(clipId: String, forceRefresh: Boolean = false) {
     viewModelScope.launch {
       val (profile, bitmap) = withContext(Dispatchers.IO) {
         val resolvedProfile = creatorCloneStore.resolveEffectiveAvatarProfile(clipId)
@@ -269,12 +281,16 @@ class AvatarPreviewViewModel @Inject constructor(
         }
         resolvedProfile to decodedBmp
       }
-      if (profile != null || bitmap != null) {
+      if (forceRefresh || profile != null || bitmap != null) {
         _uiState.update { current ->
           current.copy(
-            enrolledProfile = current.enrolledProfile ?: profile,
-            enrolledCropBitmap = current.enrolledCropBitmap ?: bitmap,
-            lastCropFaceDetected = if (bitmap != null && current.lastCropFaceDetected == null) true else current.lastCropFaceDetected,
+            enrolledProfile = if (forceRefresh) profile else (current.enrolledProfile ?: profile),
+            enrolledCropBitmap = if (forceRefresh) bitmap else (current.enrolledCropBitmap ?: bitmap),
+            lastCropFaceDetected = when {
+              forceRefresh -> if (bitmap != null) true else null
+              bitmap != null && current.lastCropFaceDetected == null -> true
+              else -> current.lastCropFaceDetected
+            },
           )
         }
       }
@@ -357,15 +373,35 @@ class AvatarPreviewViewModel @Inject constructor(
   }
 
   fun attachPortraitVideo(uri: Uri) {
-    val uriStr = uri.toString()
-    _uiState.update { it.copy(portraitVideoUri = uriStr, statusMessage = "Base portrait video bound to ExoPlayer") }
-    val player = getOrCreatePortraitPlayer()
-    player.setMediaItem(MediaItem.fromUri(uri))
-    player.prepare()
-    player.play()
-    val clipId = _uiState.value.clip?.id
-    if (clipId != null) {
-      viewModelScope.launch { clipRepository.attachSourceVideo(clipId, uriStr) }
+    viewModelScope.launch {
+      val persistedUri = if (uri.scheme.equals("content", ignoreCase = true)) {
+        val copied = withContext(Dispatchers.IO) {
+          runCatching {
+            val destDir = File(appContext.filesDir, "broll").apply { mkdirs() }
+            val destFile = File(destDir, "portrait_${UUID.randomUUID().toString().take(8)}.mp4")
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+              destFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("Unable to open portrait video")
+            Uri.fromFile(destFile)
+          }
+        }
+        copied.getOrElse { err ->
+          _uiState.update { it.copy(statusMessage = err.message ?: "Failed to copy portrait video") }
+          return@launch
+        }
+      } else {
+        uri
+      }
+      val uriStr = persistedUri.toString()
+      _uiState.update { it.copy(portraitVideoUri = uriStr, statusMessage = "Base portrait video bound to ExoPlayer") }
+      val player = getOrCreatePortraitPlayer()
+      player.setMediaItem(MediaItem.fromUri(persistedUri))
+      player.prepare()
+      player.play()
+      val clipId = _uiState.value.clip?.id
+      if (clipId != null) {
+        clipRepository.attachSourceVideo(clipId, uriStr)
+      }
     }
   }
 
@@ -408,7 +444,7 @@ class AvatarPreviewViewModel @Inject constructor(
       val photoUri = _uiState.value.selectedPhotoUri
       val videoUri = _uiState.value.portraitVideoUri
       val existingCrop = _uiState.value.enrolledCropBitmap
-      val profileId = _uiState.value.clip?.id ?: com.clipstudio.core.model.CreatorCloneProfile.DEFAULT_PROFILE_ID
+      val profileId = com.clipstudio.core.model.CreatorCloneProfile.DEFAULT_PROFILE_ID
       val accel = _uiState.value.selectedAccelerator
 
       _uiState.update {
@@ -495,7 +531,18 @@ class AvatarPreviewViewModel @Inject constructor(
   }
 
   fun selectBeatForDitto(beatId: String) {
-    _uiState.update { it.copy(selectedBeatId = beatId) }
+    _uiState.update { current ->
+      val activeBeat = current.clip?.beats?.firstOrNull { it.id == beatId }
+      val words = activeBeat?.narration
+        ?.split(Regex("\\s+"))
+        ?.filter { it.isNotBlank() }
+        ?: current.scriptWords
+      current.copy(
+        selectedBeatId = beatId,
+        scriptWords = words,
+        activeWordIndex = 0,
+      )
+    }
   }
 
   fun driveFromBeatAudio() {
@@ -601,8 +648,11 @@ class AvatarPreviewViewModel @Inject constructor(
               },
             )
           } finally {
-            memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+            withContext(NonCancellable) {
+              memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+            }
           }.getOrElse { err ->
+            if (err is CancellationException) throw err
             _uiState.update {
               it.copy(
                 isDrivingDitto = false,
@@ -663,6 +713,9 @@ class AvatarPreviewViewModel @Inject constructor(
           delay((framePeriodMs / 2L).coerceAtLeast(10L))
         }
         _uiState.update { it.copy(isDrivingDitto = false) }
+      } catch (c: CancellationException) {
+        _uiState.update { it.copy(isDrivingDitto = false, dittoStatusMessage = null) }
+        throw c
       } catch (t: Throwable) {
         _uiState.update {
           it.copy(
@@ -684,7 +737,7 @@ class AvatarPreviewViewModel @Inject constructor(
     beatAudioPlayer = null
   }
 
-  private fun stopDittoDriving() {
+  fun stopDittoDriving() {
     dittoDriveJob?.cancel()
     dittoDriveJob = null
     releaseBeatAudioPlayer()
@@ -774,6 +827,7 @@ fun AvatarPreviewScreen(
   DisposableEffect(cameraSession) {
     onDispose {
       cameraSession.unbind()
+      viewModel.stopDittoDriving()
       viewModel.releasePlayer()
     }
   }
@@ -872,16 +926,23 @@ fun AvatarPreviewScreen(
       )
     },
     cameraPreviewContent = {
+      var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+      DisposableEffect(uiState.isCameraActive, previewViewRef, lifecycleOwner) {
+        val pv = previewViewRef
+        if (uiState.isCameraActive && pv != null) {
+          cameraSession.bindPhotoCaptureToLifecycle(
+            lifecycleOwner = lifecycleOwner,
+            previewView = pv,
+            onError = viewModel::reportCameraError,
+          )
+        }
+        onDispose {
+          cameraSession.unbind()
+        }
+      }
       AndroidView(
-        factory = { ctx ->
-          PreviewView(ctx).also { preview ->
-            cameraSession.bindPhotoCaptureToLifecycle(
-              lifecycleOwner = lifecycleOwner,
-              previewView = preview,
-              onError = viewModel::reportCameraError,
-            )
-          }
-        },
+        factory = { ctx -> PreviewView(ctx).also { previewViewRef = it } },
+        update = { pv -> if (previewViewRef !== pv) previewViewRef = pv },
         modifier = Modifier.fillMaxSize(),
       )
     },

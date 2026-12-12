@@ -131,22 +131,30 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
       }
       releaseLocked()
       _selectedAccelerator.value = accelerator
+      var model: CompiledModel? = null
+      var inputs: List<TensorBuffer> = emptyList()
+      var outputs: List<TensorBuffer> = emptyList()
       try {
         val options = when (accelerator) {
           AvatarAccelerator.NPU -> CompiledModel.Options(Accelerator.NPU, Accelerator.GPU, Accelerator.CPU)
           AvatarAccelerator.GPU -> CompiledModel.Options(Accelerator.GPU, Accelerator.CPU)
           AvatarAccelerator.CPU -> CompiledModel.Options(Accelerator.CPU)
         }
-        val model = CompiledModel.create(file.absolutePath, options)
-        val inputs = model.createInputBuffers()
-        val outputs = model.createOutputBuffers()
+        val createdModel = CompiledModel.create(file.absolutePath, options)
+        model = createdModel
+        val createdInputs = createdModel.createInputBuffers()
+        inputs = createdInputs
+        val createdOutputs = createdModel.createOutputBuffers()
+        outputs = createdOutputs
         // Warm-up inference to compile delegate kernels off the main thread
         // Zero the inputs first: fresh buffers are uninitialised native memory.
-        inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
-        model.run(inputs, outputs)
-        compiledModel = model
-        inputBuffers = inputs
-        outputBuffers = outputs
+        synchronized(com.clipstudio.core.ml.harness.LiteRtGpuGate) {
+          createdInputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
+          createdModel.run(createdInputs, createdOutputs)
+        }
+        compiledModel = createdModel
+        inputBuffers = createdInputs
+        outputBuffers = createdOutputs
         loadedModelPath = file.absolutePath
         loadedModelName = file.name
         _isModelLoaded.value = true
@@ -158,6 +166,9 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
         )
         Result.success(Unit)
       } catch (t: Throwable) {
+        inputs.forEach { runCatching { it.close() } }
+        outputs.forEach { runCatching { it.close() } }
+        runCatching { model?.close() }
         releaseLocked()
         _frameState.value = _frameState.value.copy(
           usingLiteRtModel = false,
@@ -179,13 +190,10 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
     val file = File(wavFilePath)
     if (!file.exists() || file.length() <= 44L) return@withContext FloatArray(0)
     runCatching {
-      val bytes = FileInputStream(file).use { input ->
-        input.skip(44L) // Standard RIFF WAV header
-        input.readBytes()
-      }
-      val sampleCount = bytes.size / 2
+      val decoded = com.clipstudio.core.ml.audio.PcmAudioResampler.parsePcm16MonoWav(file)
+      val samples = decoded.samples
+      val sampleCount = samples.size
       if (sampleCount == 0) return@withContext FloatArray(0)
-      val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
       val frameCount = targetFrames.coerceAtLeast(16)
       val samplesPerFrame = (sampleCount / frameCount).coerceAtLeast(1)
       FloatArray(frameCount) { frameIdx ->
@@ -193,7 +201,7 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
         val end = ((frameIdx + 1) * samplesPerFrame).coerceAtMost(sampleCount)
         var sumSq = 0.0
         for (i in start until end) {
-          val s = bb.getShort(i * 2).toDouble() / Short.MAX_VALUE.toDouble()
+          val s = samples[i].toDouble()
           sumSq += s * s
         }
         val rms = sqrt(sumSq / (end - start).coerceAtLeast(1)).toFloat()
@@ -229,9 +237,11 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
             else -> 0f
           }
         }
-        inputBuffers[0].writeFloat(features)
-        model.run(inputBuffers, outputBuffers)
-        val out = outputBuffers[0].readFloat()
+        val out = synchronized(com.clipstudio.core.ml.harness.LiteRtGpuGate) {
+          inputBuffers[0].writeFloat(features)
+          model.run(inputBuffers, outputBuffers)
+          outputBuffers[0].readFloat()
+        }
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
 
         val mouthOpen = out.getOrElse(0) { clampedRms }.coerceIn(0.04f, 1f)
@@ -295,23 +305,31 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
     frame
   }
 
+  // Reused per-frame decode buffers: the alpha feather is constant, so recomputing per-pixel
+  // sqrt and allocating a fresh Bitmap + IntArray every frame was pure GC churn at 25 fps.
+  // Double-buffered: the compositor reads via latestMouthRegionBitmap() on another thread, so a
+  // frame is only ever published after setPixels completes; the other bitmap is written next.
+  private val mouthPixels = IntArray(MOUTH_PATCH_W * MOUTH_PATCH_H)
+  private val mouthBitmaps = arrayOf(
+    Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888),
+    Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888),
+  )
+  private var mouthBitmapParity = 0
+
   private fun decodeRgbTensorToMouthBitmap(tensor: FloatArray): Bitmap {
-    val bmp = Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888)
-    val pixels = IntArray(MOUTH_PATCH_W * MOUTH_PATCH_H)
+    val pixels = mouthPixels
     var offset = 0
     for (y in 0 until MOUTH_PATCH_H) {
+      val rowAlpha = MOUTH_ALPHA_ROWS[y]
       for (x in 0 until MOUTH_PATCH_W) {
         val r = (tensor[offset++].coerceIn(0f, 1f) * 255f).toInt()
         val g = (tensor[offset++].coerceIn(0f, 1f) * 255f).toInt()
         val b = (tensor[offset++].coerceIn(0f, 1f) * 255f).toInt()
-        // Elliptical alpha feather so the mouth patch blends smoothly onto the portrait video
-        val nx = (x - MOUTH_PATCH_W / 2f) / (MOUTH_PATCH_W / 2f)
-        val ny = (y - MOUTH_PATCH_H / 2f) / (MOUTH_PATCH_H / 2f)
-        val dist = sqrt(nx * nx + ny * ny)
-        val alpha = ((1f - ((dist - 0.65f) / 0.35f)).coerceIn(0f, 1f) * 255f).toInt()
-        pixels[y * MOUTH_PATCH_W + x] = Color.argb(alpha, r, g, b)
+        pixels[y * MOUTH_PATCH_W + x] = Color.argb(rowAlpha[x], r, g, b)
       }
     }
+    val bmp = mouthBitmaps[mouthBitmapParity]
+    mouthBitmapParity = 1 - mouthBitmapParity
     bmp.setPixels(pixels, 0, MOUTH_PATCH_W, 0, 0, MOUTH_PATCH_W, MOUTH_PATCH_H)
     return bmp
   }
@@ -363,5 +381,15 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
     const val MEL_FEATURE_DIM = 20
     const val MOUTH_PATCH_W = 96
     const val MOUTH_PATCH_H = 64
+
+    /** Constant elliptical alpha feather [row][x], precomputed once instead of per frame. */
+    private val MOUTH_ALPHA_ROWS: Array<IntArray> = Array(MOUTH_PATCH_H) { y ->
+      val ny = (y - MOUTH_PATCH_H / 2f) / (MOUTH_PATCH_H / 2f)
+      IntArray(MOUTH_PATCH_W) { x ->
+        val nx = (x - MOUTH_PATCH_W / 2f) / (MOUTH_PATCH_W / 2f)
+        val dist = sqrt(nx * nx + ny * ny)
+        ((1f - ((dist - 0.65f) / 0.35f)).coerceIn(0f, 1f) * 255f).toInt()
+      }
+    }
   }
 }

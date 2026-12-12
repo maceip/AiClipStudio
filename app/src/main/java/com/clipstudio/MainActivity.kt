@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
   val windowConfig: StateFlow<StudioWindowConfiguration> = _windowConfig.asStateFlow()
 
   private var promptedPlayConfirmation = false
-  private var attemptedStartupAutoLoad = false
+  private var observedTextPackReady = false
 
   private val playConfirmationLauncher = registerForActivityResult(
     ActivityResultContracts.StartIntentSenderForResult(),
@@ -117,17 +117,21 @@ class MainActivity : ComponentActivity() {
           }
           val textPackReady = states[PlayAiPackDeliveryManager.PACK_TEXT_QWEN3]?.status ==
             PlayAiPackStatus.COMPLETED
+          val textPackJustCompleted = textPackReady && !observedTextPackReady
+          observedTextPackReady = textPackReady
           val llmState = llmEngine.state.value
           val phase = memoryOrchestrator.phase.value
           val canWarmLlm = phase == ActivePipelinePhase.IDLE ||
             (phase == ActivePipelinePhase.AUDIO_TTS_SYNTH && memoryOrchestrator.allowCoResidentTextAndVoice)
+          // Startup preload runs in ClipStudioApplication with the user's selected model; only
+          // react here when the Play AI Pack transitions to COMPLETED after launch.
           if (
+            textPackJustCompleted &&
             canWarmLlm &&
             llmState.mode != LlmEngineMode.LITERT_ON_DEVICE &&
-            !llmState.isLoading &&
-            (textPackReady || !attemptedStartupAutoLoad)
+            !llmState.isReady &&
+            !llmState.isLoading
           ) {
-            attemptedStartupAutoLoad = true
             val preferredBackend = runCatching {
               settingsRepository.settings.first().preferredBackend
             }.getOrDefault(llmState.backend)

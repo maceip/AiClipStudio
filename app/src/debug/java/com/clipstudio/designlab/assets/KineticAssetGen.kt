@@ -162,7 +162,6 @@ private fun KineticAssetTile(asset: ConceptAsset, index: Int, onAttach: () -> Un
 @Composable
 fun KineticAssetGenDemo() {
   val demo = rememberAssetGenDemoState()
-  val attached = demo.currentAssets.count { it.attachedToBeat != null }
   KineticAssetGenScreen(
     tab = demo.tab,
     prompt = demo.prompt,
@@ -171,6 +170,6 @@ fun KineticAssetGenDemo() {
     onSelectTab = demo::selectTab,
     onPromptChange = { demo.prompt = it },
     onGenerate = demo::generate,
-    onAttach = { id -> demo.attach(id, attached % 4) },
+    onAttach = demo::cycleAttach,
   )
 }

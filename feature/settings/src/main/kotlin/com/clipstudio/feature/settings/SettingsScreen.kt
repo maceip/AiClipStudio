@@ -42,6 +42,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
@@ -59,8 +60,10 @@ import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -68,18 +71,51 @@ import java.util.Locale
 import javax.inject.Inject
 
 @HiltViewModel
-class SettingsViewModel @Inject constructor(
-  private val settingsRepository: SettingsRepository,
-  private val appUpdateManager: AppUpdateManager,
-) : ViewModel() {
+class SettingsViewModel : ViewModel {
+  private val settingsRepository: SettingsRepository
+  private val appUpdateManager: AppUpdateManager
 
-  val settings: StateFlow<StudioSettings> = settingsRepository.settings.stateIn(
-    scope = viewModelScope,
-    started = SharingStarted.WhileSubscribed(5_000),
-    initialValue = StudioSettings(),
-  )
+  val settings: StateFlow<StudioSettings>
+  val voiceRefWavPath: StateFlow<String?>
+  val updateState: StateFlow<AppUpdateState>
 
-  val updateState: StateFlow<AppUpdateState> = appUpdateManager.state
+  @Inject
+  constructor(
+    settingsRepository: SettingsRepository,
+    appUpdateManager: AppUpdateManager,
+    creatorCloneStore: CreatorCloneStore,
+  ) : super() {
+    this.settingsRepository = settingsRepository
+    this.appUpdateManager = appUpdateManager
+    this.settings = settingsRepository.settings.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue = StudioSettings(),
+    )
+    this.voiceRefWavPath = creatorCloneStore.profile
+      .map { it.voiceRefWavPath }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = null,
+      )
+    this.updateState = appUpdateManager.state
+  }
+
+  constructor(
+    settingsRepository: SettingsRepository,
+    appUpdateManager: AppUpdateManager,
+  ) : super() {
+    this.settingsRepository = settingsRepository
+    this.appUpdateManager = appUpdateManager
+    this.settings = settingsRepository.settings.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue = StudioSettings(),
+    )
+    this.voiceRefWavPath = MutableStateFlow(null)
+    this.updateState = appUpdateManager.state
+  }
 
   val installedBuildLabel: String
     get() = "v${appUpdateManager.installedVersionName()} (${appUpdateManager.installedCommitSha()})"
@@ -116,7 +152,9 @@ fun SettingsScreen(
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+  val voiceRefWavPath by viewModel.voiceRefWavPath.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val appContext = remember(context) { context.applicationContext }
   var autoLaunchedApkPath by rememberSaveable { mutableStateOf<String?>(null) }
   var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
   var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -129,8 +167,9 @@ fun SettingsScreen(
   }
 
   val auditionSelectedSpeechEngine: () -> Unit = {
-    val cloneWav = File(context.filesDir, "enrollments/voice/creator_default/voice_ref.wav")
-    if (settings.speechEngine != SpeechEnginePreference.SYSTEM_TTS && cloneWav.isFile) {
+    val cloneWav = voiceRefWavPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
+      ?: File(appContext.filesDir, "enrollments/voice/creator_default/ref_44k.wav").takeIf { it.isFile }
+    if (settings.speechEngine != SpeechEnginePreference.SYSTEM_TTS && cloneWav != null) {
       runCatching {
         previewPlayer?.release()
         previewPlayer = MediaPlayer().apply {
@@ -146,7 +185,7 @@ fun SettingsScreen(
         existing.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "settings_audition")
       } else {
         var created: TextToSpeech? = null
-        created = TextToSpeech(context) { status ->
+        created = TextToSpeech(appContext) { status ->
           if (status == TextToSpeech.SUCCESS) {
             created?.language = Locale.US
             created?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "settings_audition")
@@ -285,11 +324,11 @@ fun SettingsScreenContent(
           AppUpdateState.Idle, is AppUpdateState.UpToDate, is AppUpdateState.DevAhead, is AppUpdateState.Error -> "Check"
           AppUpdateState.Checking -> "Checking"
           is AppUpdateState.UpdateAvailable -> "Update"
-          is AppUpdateState.Downloading -> "Loading"
+          is AppUpdateState.Downloading -> "Cancel"
           is AppUpdateState.PermissionRequired -> "Allow"
           is AppUpdateState.ReadyToInstall -> "Install"
         }
-        val buttonEnabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading
+        val buttonEnabled = updateState !is AppUpdateState.Checking
 
         StudioHairlineCard(
           modifier = Modifier

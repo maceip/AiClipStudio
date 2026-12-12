@@ -97,8 +97,8 @@ fun KineticIdeaBeatsScreen(
     }
 
     beats.forEachIndexed { i, beat ->
-      // Offset rhythm: each card nudges right a little more than the last.
-      Column(Modifier.offset(x = (i * 6).dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      // Offset rhythm: each card indents right a little more than the last without clipping.
+      Column(Modifier.padding(start = (i * 6).dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth()) {
           Text(
             "0${beat.index + 1}",

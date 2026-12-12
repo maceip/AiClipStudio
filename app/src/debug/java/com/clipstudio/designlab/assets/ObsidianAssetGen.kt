@@ -177,7 +177,6 @@ private fun ObsidianAssetTile(asset: ConceptAsset, index: Int, onAttach: () -> U
 @Composable
 fun ObsidianAssetGenDemo() {
   val demo = rememberAssetGenDemoState()
-  val attached = demo.currentAssets.count { it.attachedToBeat != null }
   ObsidianAssetGenScreen(
     tab = demo.tab,
     prompt = demo.prompt,
@@ -186,6 +185,6 @@ fun ObsidianAssetGenDemo() {
     onSelectTab = demo::selectTab,
     onPromptChange = { demo.prompt = it },
     onGenerate = demo::generate,
-    onAttach = { id -> demo.attach(id, attached % 4) },
+    onAttach = demo::cycleAttach,
   )
 }

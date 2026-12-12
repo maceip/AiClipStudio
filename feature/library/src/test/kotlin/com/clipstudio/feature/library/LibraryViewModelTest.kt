@@ -164,6 +164,22 @@ private class FakeLibraryClipDao : ClipProjectDao {
   }
   override suspend fun updateBeatDuration(beatId: String, durationMs: Long) = Unit
   override suspend fun updateBeatVoiceover(beatId: String, voiceoverPath: String?) = Unit
+  override suspend fun updateClipTrimRange(clipId: String, startMs: Long, endMs: Long, updatedAt: Long) {
+    val existing = data.value[clipId] ?: return
+    data.value = data.value + (clipId to existing.copy(clip = existing.clip.copy(trimStartMs = startMs, trimEndMs = endMs, updatedAtEpochMs = updatedAt)))
+  }
+  override suspend fun updateClipPlaybackSpeed(clipId: String, playbackSpeed: Float, updatedAt: Long) {
+    val existing = data.value[clipId] ?: return
+    data.value = data.value + (clipId to existing.copy(clip = existing.clip.copy(playbackSpeed = playbackSpeed, updatedAtEpochMs = updatedAt)))
+  }
+  override suspend fun updateClipAvatarStyle(clipId: String, avatarStyle: String, updatedAt: Long) {
+    val existing = data.value[clipId] ?: return
+    data.value = data.value + (clipId to existing.copy(clip = existing.clip.copy(avatarStyle = avatarStyle, updatedAtEpochMs = updatedAt)))
+  }
+  override suspend fun updateClipStatus(clipId: String, status: String, updatedAt: Long) {
+    val existing = data.value[clipId] ?: return
+    data.value = data.value + (clipId to existing.copy(clip = existing.clip.copy(status = status, updatedAtEpochMs = updatedAt)))
+  }
 }
 
 private class FakeLibraryBrollDao : BrollAssetDao {
@@ -182,8 +198,16 @@ private class FakeLibraryModelDao : LlmModelDao {
   override suspend fun countModels(): Int = items.value.size
   override suspend fun upsertModels(models: List<LlmModelEntity>) { items.value = models }
   override suspend fun upsertModel(model: LlmModelEntity) { items.value = items.value + model }
-  override suspend fun selectModel(modelId: String) {
+  override suspend fun setSelectedModelFlag(modelId: String) {
     items.value = items.value.map { it.copy(isSelected = it.id == modelId) }
+  }
+  override suspend fun countSelectedModels(): Int = items.value.count { it.isSelected }
+  override suspend fun demoteOtherLoadedModels(activeModelId: String) {
+    items.value = items.value.map { if (it.id != activeModelId && it.status == "LOADED") it.copy(status = "INSTALLED") else it }
+  }
+  override suspend fun selectModel(modelId: String) {
+    if (getModel(modelId) == null) return
+    setSelectedModelFlag(modelId)
   }
   override suspend fun updateDownloadState(modelId: String, status: String, downloadedBytes: Long, localPath: String?, verifiedSha256: String?) = Unit
   override suspend fun deleteModel(modelId: String) { items.value = items.value.filterNot { it.id == modelId } }

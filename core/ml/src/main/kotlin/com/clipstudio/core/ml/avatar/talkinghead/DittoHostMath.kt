@@ -83,7 +83,9 @@ object DittoHostMath {
   const val POSE_DIMS = 202
   const val COND_DIM = 1_103
   const val N_TIMESTEPS = 1_000
-  const val DEFAULT_SAMPLING_STEPS = 50
+  // 25 DDIM steps halve LMDM diffusion time versus the upstream reference default of 50; the
+  // interactive preview path already renders at 20 steps, so export stays at/above proven quality.
+  const val DEFAULT_SAMPLING_STEPS = 25
   const val SMO_K_D = 3
   const val DELTA_PITCH_DEG = 2.0f
   const val GAZE_X_RATIO = 0.26f

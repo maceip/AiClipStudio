@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.ModelRepository
+import com.clipstudio.core.data.repository.RenderQueueRepository
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
@@ -34,7 +35,11 @@ data class LibraryUiState(
       val matchesQuery = searchQuery.isBlank() ||
         clip.title.contains(searchQuery, ignoreCase = true) ||
         clip.deskTag.contains(searchQuery, ignoreCase = true) ||
-        clip.ideaPrompt.contains(searchQuery, ignoreCase = true)
+        clip.ideaPrompt.contains(searchQuery, ignoreCase = true) ||
+        clip.beats.any { beat ->
+          beat.narration.contains(searchQuery, ignoreCase = true) ||
+            beat.headline.contains(searchQuery, ignoreCase = true)
+        }
       matchesStatus && matchesQuery
     }
 }
@@ -46,16 +51,45 @@ sealed interface LibraryIntent {
 }
 
 @HiltViewModel
-class LibraryViewModel @Inject constructor(
-  private val clipRepository: ClipRepository,
-  private val modelRepository: ModelRepository,
-  llmEngine: LlmEngine,
-  creatorCloneStore: CreatorCloneStore,
-) : ViewModel() {
-
+class LibraryViewModel : ViewModel {
+  private val clipRepository: ClipRepository
+  private val modelRepository: ModelRepository
+  private val renderQueueRepository: RenderQueueRepository?
   private val filterState = MutableStateFlow(Pair("", null as ClipStatus?))
+  val uiState: StateFlow<LibraryUiState>
 
-  val uiState: StateFlow<LibraryUiState> = combine(
+  @Inject
+  constructor(
+    clipRepository: ClipRepository,
+    modelRepository: ModelRepository,
+    renderQueueRepository: RenderQueueRepository,
+    llmEngine: LlmEngine,
+    creatorCloneStore: CreatorCloneStore,
+  ) : super() {
+    this.clipRepository = clipRepository
+    this.modelRepository = modelRepository
+    this.renderQueueRepository = renderQueueRepository
+    this.uiState = buildUiState(llmEngine, creatorCloneStore)
+    seedAsync()
+  }
+
+  constructor(
+    clipRepository: ClipRepository,
+    modelRepository: ModelRepository,
+    llmEngine: LlmEngine,
+    creatorCloneStore: CreatorCloneStore,
+  ) : super() {
+    this.clipRepository = clipRepository
+    this.modelRepository = modelRepository
+    this.renderQueueRepository = null
+    this.uiState = buildUiState(llmEngine, creatorCloneStore)
+    seedAsync()
+  }
+
+  private fun buildUiState(
+    llmEngine: LlmEngine,
+    creatorCloneStore: CreatorCloneStore,
+  ): StateFlow<LibraryUiState> = combine(
     clipRepository.observeClips(),
     filterState,
     llmEngine.state,
@@ -76,7 +110,7 @@ class LibraryViewModel @Inject constructor(
     initialValue = LibraryUiState(),
   )
 
-  init {
+  private fun seedAsync() {
     viewModelScope.launch {
       clipRepository.ensureSeeded()
       modelRepository.ensureSeeded()
@@ -88,6 +122,7 @@ class LibraryViewModel @Inject constructor(
       is LibraryIntent.UpdateSearch -> filterState.update { it.copy(first = intent.query) }
       is LibraryIntent.SelectStatusFilter -> filterState.update { it.copy(second = intent.status) }
       is LibraryIntent.DeleteClip -> viewModelScope.launch {
+        renderQueueRepository?.deleteJobsForClip(intent.clipId)
         clipRepository.deleteClip(intent.clipId)
       }
     }

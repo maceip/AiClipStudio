@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -52,11 +53,14 @@ private val auroraStroke = Brush.linearGradient(
 @Composable
 private fun AuroraHatch(color: Color, modifier: Modifier = Modifier) {
   Canvas(modifier) {
-    val step = 11.dp.toPx()
-    var x = -size.height
-    while (x < size.width) {
-      drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 1.5f)
-      x += step
+    if (size.width <= 0f || size.height <= 0f) return@Canvas
+    clipRect {
+      val step = 11.dp.toPx()
+      var x = -size.height
+      while (x < size.width) {
+        drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 1.5f)
+        x += step
+      }
     }
   }
 }
@@ -68,6 +72,7 @@ private fun AuroraHatch(color: Color, modifier: Modifier = Modifier) {
  */
 @Composable
 fun AuroraCutawayStudio(state: CutawayDemoState) {
+  if (state.beats.isEmpty()) return
   val activeBeatIndex = run {
     var acc = 0L
     var idx = 0
@@ -115,7 +120,6 @@ fun AuroraCutawayStudio(state: CutawayDemoState) {
           color = auroraInk, fontSize = 12.sp,
           modifier = Modifier.padding(12.dp),
         )
-        var dragX = 0f
         Box(
           Modifier
             .align(if (state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
@@ -123,7 +127,10 @@ fun AuroraCutawayStudio(state: CutawayDemoState) {
             .width(92.dp)
             .height(64.dp)
             .pointerInput(Unit) {
+              var dragX = 0f
               detectDragGestures(
+                onDragStart = { dragX = 0f },
+                onDragCancel = { dragX = 0f },
                 onDragEnd = { state.pipAtEnd = dragX > 0f; dragX = 0f },
               ) { _, amount -> dragX += amount.x }
             }
@@ -158,7 +165,9 @@ fun AuroraCutawayStudio(state: CutawayDemoState) {
       Text(
         formatConceptTimecode(state.playheadMs),
         color = auroraInk, fontSize = 12.sp,
-        modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
+        modifier = Modifier
+          .align(if (activeCutaway != null && !state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
+          .padding(12.dp),
       )
       Text(
         if (state.playing) "❚❚" else "▶",
@@ -198,7 +207,7 @@ fun AuroraCutawayStudio(state: CutawayDemoState) {
 
     Text("timeline", color = auroraDim, fontSize = 11.sp)
     Spacer(Modifier.height(6.dp))
-    val total = state.totalMs.toFloat()
+    val total = state.totalMs.toFloat().coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp)) {
       val trackW = maxWidth
       state.cutaways.forEach { c ->
@@ -267,7 +276,7 @@ fun AuroraCutawayStudio(state: CutawayDemoState) {
     Spacer(Modifier.height(4.dp))
     Row(Modifier.fillMaxWidth().height(40.dp)) {
       state.beats.forEachIndexed { i, b ->
-        val w = (b.seconds * 1000f) / total
+        val w = ((b.seconds * 1000f) / total).coerceAtLeast(0.001f)
         val sel = state.selectedBeatIndex == i
         Column(
           Modifier

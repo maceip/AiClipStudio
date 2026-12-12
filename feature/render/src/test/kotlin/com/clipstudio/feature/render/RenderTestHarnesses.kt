@@ -116,6 +116,34 @@ internal class FakeRenderClipProjectDao : ClipProjectDao {
     }
   }
 
+  override suspend fun updateClipTrimRange(clipId: String, startMs: Long, endMs: Long, updatedAt: Long) {
+    clips.update { cur ->
+      val existing = cur[clipId] ?: return@update cur
+      cur + (clipId to existing.copy(trimStartMs = startMs, trimEndMs = endMs, updatedAtEpochMs = updatedAt))
+    }
+  }
+
+  override suspend fun updateClipPlaybackSpeed(clipId: String, playbackSpeed: Float, updatedAt: Long) {
+    clips.update { cur ->
+      val existing = cur[clipId] ?: return@update cur
+      cur + (clipId to existing.copy(playbackSpeed = playbackSpeed, updatedAtEpochMs = updatedAt))
+    }
+  }
+
+  override suspend fun updateClipAvatarStyle(clipId: String, avatarStyle: String, updatedAt: Long) {
+    clips.update { cur ->
+      val existing = cur[clipId] ?: return@update cur
+      cur + (clipId to existing.copy(avatarStyle = avatarStyle, updatedAtEpochMs = updatedAt))
+    }
+  }
+
+  override suspend fun updateClipStatus(clipId: String, status: String, updatedAt: Long) {
+    clips.update { cur ->
+      val existing = cur[clipId] ?: return@update cur
+      cur + (clipId to existing.copy(status = status, updatedAtEpochMs = updatedAt))
+    }
+  }
+
   fun clear() {
     clips.value = emptyMap()
     beats.value = emptyMap()
@@ -174,6 +202,10 @@ internal class FakeRenderJobDao : RenderJobDao {
 
   override suspend fun deleteJob(jobId: String) {
     jobs.update { it - jobId }
+  }
+
+  override suspend fun deleteJobsForClip(clipId: String) {
+    jobs.update { cur -> cur.filterValues { it.clipId != clipId } }
   }
 
   fun clear() {

@@ -29,12 +29,20 @@ class AvatarMouthBitmapOverlay(
   private val scaleFactor: Float = 0.26f,
 ) : BitmapOverlay() {
 
-  private val fallbackTransparentBitmap: Bitmap by lazy {
-    Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
-  }
+  private var fallbackTransparentBitmap: Bitmap? = null
+
+  private fun fallbackBitmap(): Bitmap =
+    fallbackTransparentBitmap?.takeUnless { it.isRecycled }
+      ?: Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).also { fallbackTransparentBitmap = it }
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap =
-    mouthBitmapProvider() ?: fallbackTransparentBitmap
+    mouthBitmapProvider()?.takeUnless { it.isRecycled } ?: fallbackBitmap()
+
+  override fun release() {
+    fallbackTransparentBitmap?.let { if (!it.isRecycled) it.recycle() }
+    fallbackTransparentBitmap = null
+    super.release()
+  }
 
   override fun getOverlaySettings(presentationTimeUs: Long): StaticOverlaySettings =
     StaticOverlaySettings.Builder()

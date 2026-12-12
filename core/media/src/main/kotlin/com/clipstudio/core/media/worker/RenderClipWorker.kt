@@ -31,7 +31,6 @@ import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.RenderQueueRepository
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.media.R
-import com.clipstudio.core.media.avatar.StudioAvatarFrameSynthesizer
 import com.clipstudio.core.media.transformer.ClipTransformerEngine
 import com.clipstudio.core.media.transformer.StudioCompositionExportRequest
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
@@ -81,7 +80,6 @@ class RenderClipWorker @AssistedInject constructor(
   private val avatarFrameTrackRenderer: Optional<AvatarFrameTrackRenderer>,
   private val creatorCloneStore: CreatorCloneStore,
   private val settingsRepository: SettingsRepository,
-  private val avatarFrameSynthesizer: StudioAvatarFrameSynthesizer,
 ) : CoroutineWorker(appContext, params) {
 
   override suspend fun getForegroundInfo(): ForegroundInfo {
@@ -135,13 +133,8 @@ class RenderClipWorker @AssistedInject constructor(
 
     val exportDir = File(applicationContext.filesDir, "exports").apply { mkdirs() }
     val outputFile = File(exportDir, "clip_${clip.id}_${System.currentTimeMillis()}.mp4")
-    val stagingDittoDir = File(
-      applicationContext.cacheDir,
-      "ditto_export_${clip.id}_${System.currentTimeMillis()}",
-    )
 
-    val (avatarProfile, portraitBitmap, sourceMediaMimeType) = withContext(Dispatchers.IO) {
-      val profile = creatorCloneStore.resolveEffectiveAvatarProfile(clip.id)
+    val (portraitBitmap, sourceMediaMimeType) = withContext(Dispatchers.IO) {
       val portraitFile = creatorCloneStore.resolveEffectiveAvatarPortraitFile(clip.id)
         ?: resolvePortraitPngFile(applicationContext, clip.id)
       val bmp: Bitmap? = portraitFile?.let { file ->
@@ -157,7 +150,7 @@ class RenderClipWorker @AssistedInject constructor(
       } else {
         null
       }
-      Triple(profile, bmp, mime)
+      bmp to mime
     }
 
     val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -221,20 +214,6 @@ class RenderClipWorker @AssistedInject constructor(
         null
       }
 
-      val frameTrack = if (plan.videoSegment.usesGeneratedBackdrop) renderedTrack else null
-      val pipFramesFromTrack = if (!plan.videoSegment.usesGeneratedBackdrop && renderedTrack != null) {
-        renderedTrack.segments.flatMap { seg ->
-          seg.frameFiles.mapIndexed { idx, file ->
-            com.clipstudio.core.media.avatar.TimedAvatarFrameFile(
-              timelineMs = seg.startMs + (idx * 1_000L / renderedTrack.fps.coerceAtLeast(1)),
-              frameFile = file,
-            )
-          }
-        }
-      } else {
-        emptyList()
-      }
-
       if (isStopped) throw CancellationException("stopped")
 
       val steps = if (renderedTrack != null) 2 else 1
@@ -248,12 +227,11 @@ class RenderClipWorker @AssistedInject constructor(
           outputFile = outputFile,
           burnInLowerThird = burnInLowerThird,
           avatarPortraitBitmap = portraitBitmap,
-          avatarFrameTrack = frameTrack,
+          avatarFrameTrack = renderedTrack,
           playbackSpeed = playbackSpeed,
           autoCaptionsEnabled = autoCaptionsEnabled,
           attachedOverlayIds = clip.attachedOverlayIds,
           sourceMediaMimeType = sourceMediaMimeType,
-          animatedAvatarFrames = pipFramesFromTrack,
         ),
         onProgress = { stepPct ->
           val pct = if (steps == 2) 50 + stepPct / 2 else stepPct
@@ -273,6 +251,7 @@ class RenderClipWorker @AssistedInject constructor(
       terminalStateWritten.set(true)
       lastDbUpdateJob?.cancelAndJoin()
       if (!outputFile.isFile || outputFile.length() <= 0L) {
+        runCatching { outputFile.delete() }
         error("The video file came out empty. Try exporting again.")
       }
 
@@ -303,6 +282,7 @@ class RenderClipWorker @AssistedInject constructor(
       )
     } catch (c: CancellationException) {
       terminalStateWritten.set(true)
+      runCatching { outputFile.delete() }
       withContext(NonCancellable) {
         runCatching { lastDbUpdateJob?.cancelAndJoin() }
         dbMutex.withLock {
@@ -312,6 +292,7 @@ class RenderClipWorker @AssistedInject constructor(
       throw c
     } catch (e: Exception) {
       terminalStateWritten.set(true)
+      runCatching { outputFile.delete() }
       withContext(NonCancellable) {
         runCatching { lastDbUpdateJob?.cancelAndJoin() }
         val status = if (isStopped) RenderStatus.CANCELLED else RenderStatus.FAILED
@@ -328,7 +309,6 @@ class RenderClipWorker @AssistedInject constructor(
     } finally {
       runCatching { portraitBitmap?.recycle() }
       runCatching { stagingDir.parentFile?.deleteRecursively() }
-      runCatching { stagingDittoDir.deleteRecursively() }
       progressScope.cancel()
     }
   }

@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -52,11 +53,14 @@ private fun serif() = FontFamily.Serif
 @Composable
 private fun AtelierHatch(color: Color, modifier: Modifier = Modifier) {
   Canvas(modifier) {
-    val step = 9.dp.toPx()
-    var x = -size.height
-    while (x < size.width) {
-      drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 1f)
-      x += step
+    if (size.width <= 0f || size.height <= 0f) return@Canvas
+    clipRect {
+      val step = 9.dp.toPx()
+      var x = -size.height
+      while (x < size.width) {
+        drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 1f)
+        x += step
+      }
     }
   }
 }
@@ -68,6 +72,7 @@ private fun AtelierHatch(color: Color, modifier: Modifier = Modifier) {
  */
 @Composable
 fun AtelierCutawayStudio(state: CutawayDemoState) {
+  if (state.beats.isEmpty()) return
   val activeBeatIndex = run {
     var acc = 0L
     var idx = 0
@@ -114,7 +119,6 @@ fun AtelierCutawayStudio(state: CutawayDemoState) {
           color = atelierPaper, fontSize = 10.sp, fontFamily = serif(),
           modifier = Modifier.padding(10.dp),
         )
-        var dragX = 0f
         Box(
           Modifier
             .align(if (state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
@@ -122,7 +126,10 @@ fun AtelierCutawayStudio(state: CutawayDemoState) {
             .width(92.dp)
             .height(64.dp)
             .pointerInput(Unit) {
+              var dragX = 0f
               detectDragGestures(
+                onDragStart = { dragX = 0f },
+                onDragCancel = { dragX = 0f },
                 onDragEnd = { state.pipAtEnd = dragX > 0f; dragX = 0f },
               ) { _, amount -> dragX += amount.x }
             }
@@ -151,7 +158,9 @@ fun AtelierCutawayStudio(state: CutawayDemoState) {
       Text(
         formatConceptTimecode(state.playheadMs),
         color = if (activeCutaway != null) atelierPaper else atelierInk, fontSize = 12.sp, fontFamily = serif(),
-        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
+        modifier = Modifier
+          .align(if (activeCutaway != null && !state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
+          .padding(10.dp),
       )
       Text(
         if (state.playing) "❚❚" else "▶",
@@ -194,7 +203,7 @@ fun AtelierCutawayStudio(state: CutawayDemoState) {
     Text("TIMELINE", color = atelierFaint, fontSize = 10.sp, fontFamily = serif())
     Box(Modifier.fillMaxWidth().height(1.dp).background(atelierRule))
     Spacer(Modifier.height(6.dp))
-    val total = state.totalMs.toFloat()
+    val total = state.totalMs.toFloat().coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp)) {
       val trackW = maxWidth
       state.cutaways.forEach { c ->
@@ -259,7 +268,7 @@ fun AtelierCutawayStudio(state: CutawayDemoState) {
     Spacer(Modifier.height(4.dp))
     Row(Modifier.fillMaxWidth().height(42.dp)) {
       state.beats.forEachIndexed { i, b ->
-        val w = (b.seconds * 1000f) / total
+        val w = ((b.seconds * 1000f) / total).coerceAtLeast(0.001f)
         val sel = state.selectedBeatIndex == i
         Column(
           Modifier

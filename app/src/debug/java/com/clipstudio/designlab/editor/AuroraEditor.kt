@@ -64,15 +64,28 @@ fun AuroraEditorScreen(
 ) {
   Box(modifier.fillMaxSize().background(DeepInk)) {
     Canvas(Modifier.fillMaxSize()) {
+      if (size.minDimension <= 0f) return@Canvas
+      val cyanRadius = (size.minDimension * 0.75f).coerceAtLeast(1f)
+      val cyanCenter = Offset(size.width * 0.1f, size.height * 0.15f)
       drawCircle(
-        brush = Brush.radialGradient(listOf(Cyan.copy(alpha = 0.14f), Color.Transparent)),
-        radius = size.minDimension * 0.75f,
-        center = Offset(size.width * 0.1f, size.height * 0.15f),
+        brush = Brush.radialGradient(
+          colors = listOf(Cyan.copy(alpha = 0.14f), Color.Transparent),
+          center = cyanCenter,
+          radius = cyanRadius,
+        ),
+        radius = cyanRadius,
+        center = cyanCenter,
       )
+      val violetRadius = (size.minDimension * 0.6f).coerceAtLeast(1f)
+      val violetCenter = Offset(size.width * 0.95f, size.height * 0.8f)
       drawCircle(
-        brush = Brush.radialGradient(listOf(Violet.copy(alpha = 0.12f), Color.Transparent)),
-        radius = size.minDimension * 0.6f,
-        center = Offset(size.width * 0.95f, size.height * 0.8f),
+        brush = Brush.radialGradient(
+          colors = listOf(Violet.copy(alpha = 0.12f), Color.Transparent),
+          center = violetCenter,
+          radius = violetRadius,
+        ),
+        radius = violetRadius,
+        center = violetCenter,
       )
     }
 

@@ -139,11 +139,12 @@ class ModelDownloadWorker @AssistedInject constructor(
         )
       }
       is ResumableFileDownloader.Outcome.Stopped -> {
-        // Keep .part file intact so the next attempt resumes via HTTP Range
+        // Keep .part file intact and return retry() so OS preemption auto-resumes via HTTP Range
+        // (WorkManager ignores retry() when the user explicitly cancelled the work).
         withContext(NonCancellable) {
           updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.NOT_DOWNLOADED, outcome.partBytes, null, null)
         }
-        Result.failure(workDataOf(KEY_ERROR to "Download paused/cancelled"))
+        Result.retry()
       }
       is ResumableFileDownloader.Outcome.Failed -> {
         if (outcome.retryable && runAttemptCount < MAX_AUTO_RETRIES) {

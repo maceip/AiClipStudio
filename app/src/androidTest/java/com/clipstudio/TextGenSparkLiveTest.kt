@@ -334,6 +334,26 @@ private class InMemoryLiveClipDao : ClipProjectDao {
       )
     }
   }
+
+  override suspend fun updateClipTrimRange(clipId: String, startMs: Long, endMs: Long, updatedAt: Long) {
+    val existing = clips.value[clipId] ?: return
+    clips.value = clips.value + (clipId to existing.copy(clip = existing.clip.copy(trimStartMs = startMs, trimEndMs = endMs, updatedAtEpochMs = updatedAt)))
+  }
+
+  override suspend fun updateClipPlaybackSpeed(clipId: String, playbackSpeed: Float, updatedAt: Long) {
+    val existing = clips.value[clipId] ?: return
+    clips.value = clips.value + (clipId to existing.copy(clip = existing.clip.copy(playbackSpeed = playbackSpeed, updatedAtEpochMs = updatedAt)))
+  }
+
+  override suspend fun updateClipAvatarStyle(clipId: String, avatarStyle: String, updatedAt: Long) {
+    val existing = clips.value[clipId] ?: return
+    clips.value = clips.value + (clipId to existing.copy(clip = existing.clip.copy(avatarStyle = avatarStyle, updatedAtEpochMs = updatedAt)))
+  }
+
+  override suspend fun updateClipStatus(clipId: String, status: String, updatedAt: Long) {
+    val existing = clips.value[clipId] ?: return
+    clips.value = clips.value + (clipId to existing.copy(clip = existing.clip.copy(status = status, updatedAtEpochMs = updatedAt)))
+  }
 }
 
 private class InMemoryLiveBrollDao : BrollAssetDao {

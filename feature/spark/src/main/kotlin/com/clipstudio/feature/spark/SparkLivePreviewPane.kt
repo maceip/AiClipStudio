@@ -27,7 +27,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,19 +98,33 @@ class SparkPreviewViewModel : ViewModel {
 
   fun persistDraftAndContinueToVoice() {
     val state = uiState.value
-    if (state.beats.isEmpty() || isPersisting) return
+    if (state.beats.isEmpty() || state.isGeneratingBeats || isPersisting) return
     isPersisting = true
     viewModelScope.launch {
       try {
         val repo = clipRepository
+        val safeBeats = state.beats.map { beat ->
+          val safeHeadline = beat.headline.trim().ifBlank {
+            beat.narration.trim()
+              .split(Regex("\\s+"))
+              .filter { it.isNotBlank() }
+              .take(6)
+              .joinToString(" ")
+              .ifBlank { beat.role.displayTitle }
+          }
+          val safeVisualCue = beat.visualCue.trim().ifBlank {
+            "Studio frame for ${beat.role.displayTitle.lowercase()}"
+          }
+          beat.copy(headline = safeHeadline, visualCue = safeVisualCue)
+        }
         val targetClipId = if (repo != null) {
           withContext(NonCancellable) {
             repo.updateClipScriptPreservingMedia(
               clipId = state.draftClipId,
               title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
               ideaPrompt = state.ideaInput.trim(),
-              deskTag = state.deskTag,
-              beats = state.beats,
+              deskTag = state.deskTag.ifBlank { "BREAKING" },
+              beats = safeBeats,
             ).id
           }
         } else {
@@ -259,38 +272,28 @@ fun SparkLivePreviewContent(
                 .padding(StudioSpacing.md),
               verticalArrangement = Arrangement.SpaceBetween,
             ) {
-              // Top broadcast bug + runtime
+              // Top broadcast desk + runtime (inline typography, zero pill boxes)
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Surface(
-                  shape = RoundedCornerShape(6.dp),
+                Text(
+                  text = uiState.deskTag,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
                   color = ChartreuseElectric,
-                ) {
-                  Text(
-                    text = uiState.deskTag,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF141F00),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  )
-                }
-                Surface(
-                  shape = RoundedCornerShape(6.dp),
-                  color = Color.Black.copy(alpha = 0.65f),
-                ) {
-                  Text(
-                    text = if (activeBeat != null) {
-                      "BEAT ${safeIndex + 1}/${uiState.beats.size} · ${formatTimecode(activeBeat.durationMs)}"
-                    } else {
-                      "00:00"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  )
-                }
+                )
+                Text(
+                  text = if (activeBeat != null) {
+                    "BEAT ${safeIndex + 1}/${uiState.beats.size} · ${formatTimecode(activeBeat.durationMs)}"
+                  } else {
+                    "00:00"
+                  },
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = Color.White,
+                )
               }
 
               // Center B-roll cue overlay
@@ -320,30 +323,26 @@ fun SparkLivePreviewContent(
                   }
                 }
               } else if (activeBeat != null) {
-                Surface(
-                  shape = RoundedCornerShape(10.dp),
-                  color = Color.Black.copy(alpha = 0.55f),
-                  modifier = Modifier.align(Alignment.CenterHorizontally),
+                Row(
+                  modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Icon(
-                      Icons.Outlined.MovieCreation,
-                      contentDescription = null,
-                      tint = ChartreuseElectric,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                      text = "B-ROLL: ${activeBeat.visualCue}",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = Color.White,
-                      maxLines = 2,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
+                  Icon(
+                    Icons.Outlined.MovieCreation,
+                    contentDescription = null,
+                    tint = ChartreuseElectric,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = "B-ROLL: ${activeBeat.visualCue}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
                 }
               } else {
                 Text(

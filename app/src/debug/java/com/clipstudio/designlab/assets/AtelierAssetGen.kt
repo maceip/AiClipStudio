@@ -182,7 +182,6 @@ private fun AtelierAssetTile(asset: ConceptAsset, onAttach: () -> Unit, modifier
 @Composable
 fun AtelierAssetGenDemo() {
   val demo = rememberAssetGenDemoState()
-  val attached = demo.currentAssets.count { it.attachedToBeat != null }
   AtelierAssetGenScreen(
     tab = demo.tab,
     prompt = demo.prompt,
@@ -191,6 +190,6 @@ fun AtelierAssetGenDemo() {
     onSelectTab = demo::selectTab,
     onPromptChange = { demo.prompt = it },
     onGenerate = demo::generate,
-    onAttach = { id -> demo.attach(id, attached % 4) },
+    onAttach = demo::cycleAttach,
   )
 }

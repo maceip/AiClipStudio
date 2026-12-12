@@ -1,8 +1,10 @@
 package com.clipstudio.feature.editor
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -81,6 +83,8 @@ import com.clipstudio.core.model.BrollKind
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,9 +107,23 @@ data class BrollLibraryUiState(
 )
 
 @HiltViewModel
-class BrollLibraryViewModel @Inject constructor(
-  private val clipRepository: ClipRepository,
-) : ViewModel() {
+class BrollLibraryViewModel : ViewModel {
+  private val clipRepository: ClipRepository
+  private val appContext: Context?
+
+  @Inject
+  constructor(
+    clipRepository: ClipRepository,
+    @ApplicationContext appContext: Context,
+  ) : super() {
+    this.clipRepository = clipRepository
+    this.appContext = appContext
+  }
+
+  constructor(clipRepository: ClipRepository) : super() {
+    this.clipRepository = clipRepository
+    this.appContext = null
+  }
 
   private val _uiState = MutableStateFlow(BrollLibraryUiState())
   val uiState: StateFlow<BrollLibraryUiState> = _uiState.asStateFlow()
@@ -210,18 +228,40 @@ class BrollLibraryViewModel @Inject constructor(
   fun attachPickedMedia(uri: Uri, mimeType: String? = null) {
     val clipId = _uiState.value.clip?.id ?: return
     viewModelScope.launch {
-      val uriStr = uri.toString()
+      val id = "media_${UUID.randomUUID().toString().take(8)}"
+      val rawUriStr = uri.toString()
       val isImage = mimeType?.startsWith("image/", ignoreCase = true) == true ||
-        uriStr.lowercase().let {
+        rawUriStr.lowercase().let {
           it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") || it.endsWith(".heic")
         }
-      val id = "media_${UUID.randomUUID().toString().take(8)}"
+      val persistedUriStr = if (uri.scheme.equals("content", ignoreCase = true) && appContext != null) {
+        val ext = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+          ?.takeIf { it.isNotBlank() }
+          ?: if (isImage) "jpg" else "mp4"
+        val copied = withContext(Dispatchers.IO) {
+          runCatching {
+            val destDir = File(appContext.filesDir, "broll").apply { mkdirs() }
+            val destFile = File(destDir, "${id}.$ext")
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+              destFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("Unable to open selected media")
+            destFile
+          }
+        }
+        val file = copied.getOrElse { err ->
+          reportError(err.message ?: "Failed to copy selected media into Clip Studio storage.")
+          return@launch
+        }
+        Uri.fromFile(file).toString()
+      } else {
+        rawUriStr
+      }
       val asset = BrollAsset(
         id = id,
         title = if (isImage) "Imported Photo Plate" else "Imported Media Clip",
         kind = BrollKind.MEDIA_PICKER,
         durationMs = if (isImage) 5_000L else 10_000L,
-        mediaUri = uriStr,
+        mediaUri = persistedUriStr,
         subtitle = "Selected via Android Photo Picker",
         mimeType = mimeType,
       )
@@ -233,13 +273,13 @@ class BrollLibraryViewModel @Inject constructor(
           val nextOverlays = currentClip.attachedOverlayIds.filterNot { it in mediaIds } + asset.id
           clipRepository.saveClip(
             currentClip.copy(
-              sourceVideoUri = uriStr,
+              sourceVideoUri = persistedUriStr,
               attachedOverlayIds = nextOverlays,
               status = if (currentClip.status == ClipStatus.RENDERED) ClipStatus.RENDERED else ClipStatus.READY,
             ),
           )
         } else {
-          clipRepository.attachSourceVideo(clipId, uriStr)
+          clipRepository.attachSourceVideo(clipId, persistedUriStr)
         }
       }
       _uiState.update {
@@ -401,16 +441,23 @@ fun BrollLibraryScreen(
     onClearStatus = viewModel::clearStatusMessage,
     onToggleAsset = viewModel::toggleAsset,
     cameraPreviewContent = {
+      var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+      DisposableEffect(uiState.cameraActive, previewViewRef, lifecycleOwner) {
+        val pv = previewViewRef
+        if (uiState.cameraActive && pv != null) {
+          cameraSession.bindToLifecycle(
+            lifecycleOwner = lifecycleOwner,
+            previewView = pv,
+            onError = { viewModel.reportError(it) },
+          )
+        }
+        onDispose {
+          cameraSession.unbind()
+        }
+      }
       AndroidView(
-        factory = { ctx ->
-          PreviewView(ctx).also { previewView ->
-            cameraSession.bindToLifecycle(
-              lifecycleOwner = lifecycleOwner,
-              previewView = previewView,
-              onError = { viewModel.reportError(it) },
-            )
-          }
-        },
+        factory = { ctx -> PreviewView(ctx).also { previewViewRef = it } },
+        update = { pv -> if (previewViewRef !== pv) previewViewRef = pv },
         modifier = Modifier.fillMaxSize(),
       )
     },

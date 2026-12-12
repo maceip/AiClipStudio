@@ -117,7 +117,7 @@ class ModelDownloadManager @Inject constructor(
     if (harnessRegistry.inspectBundleOnDisk(bundle.id).ready) {
       return 0L
     }
-    val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
+    val files = bundle.defaultFiles.ifEmpty { bundle.files }.filter { it.url.startsWith("https://") }
     if (files.isEmpty()) return 0L
     val bundleDir = File(modelsDir, bundle.id)
     return files.sumOf { artifact ->
@@ -161,7 +161,7 @@ class ModelDownloadManager @Inject constructor(
       }
       val resolved = spec.localPath
         ?.let { File(it) }
-        ?.takeIf { it.isFile && it.length() > 0L }
+        ?.takeIf { it.isFile && it.length() > 0L && (spec.sizeBytes <= 0L || it.length() == spec.sizeBytes) }
         ?: harnessRegistry.resolveSingleFileModel(spec.fileName)
       val validOnDisk = resolved != null &&
         resolved.isFile &&
@@ -230,10 +230,12 @@ class ModelDownloadManager @Inject constructor(
     val singleSet = plan.requiredSingleModelIds.toSet()
 
     val missingModels = currentModels.filter { spec ->
-      spec.id in singleSet &&
-        spec.status != LlmModelStatus.INSTALLED &&
-        spec.status != LlmModelStatus.LOADED &&
-        remainingBytesForModel(spec) > 0L
+      if (spec.id !in singleSet || spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED) {
+        false
+      } else {
+        val resolved = harnessRegistry.resolveSingleFileModel(spec.fileName)
+        resolved == null || (spec.sizeBytes > 0L && resolved.length() != spec.sizeBytes)
+      }
     }
 
     val missingBundles = plan.requiredBundleIds
@@ -349,7 +351,7 @@ class ModelDownloadManager @Inject constructor(
    * Ditto TalkingHead 6-subgraph LiteRT) using the same WorkManager Range + SHA-256 worker.
    */
   fun enqueueBundleDownload(bundle: ModelBundleSpec): Flow<Map<String, ModelDownloadState>> {
-    val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
+    val files = bundle.defaultFiles.ifEmpty { bundle.files }.filter { it.url.startsWith("https://") }
     if (files.isEmpty()) {
       return flowOf(
         mapOf(
@@ -424,7 +426,7 @@ class ModelDownloadManager @Inject constructor(
     }
 
   fun observeBundleDownloadStates(bundle: ModelBundleSpec): Flow<Map<String, ModelDownloadState>> {
-    val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
+    val files = bundle.defaultFiles.ifEmpty { bundle.files }.filter { it.url.startsWith("https://") }
     if (files.isEmpty()) return flowOf(emptyMap())
     val flows = files.map { artifact ->
       observeDownload("${bundle.id}__${artifact.id}")

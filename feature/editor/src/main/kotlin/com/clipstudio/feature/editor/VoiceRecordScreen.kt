@@ -91,11 +91,13 @@ import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StoryBeat
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -228,25 +230,20 @@ class VoiceRecordViewModel @Inject constructor(
   }
 
   fun refreshBundleReadiness() {
-    val readiness = NeuralVoiceOption.entries.associateWith { option ->
-      val bundleId = resolveBundleId(option)
-      bundleId?.let { harnessRegistry.inspectBundleOnDisk(it) }
-    }
-    val hasEncoder = audioGenEngine.hasNeuralSpeakerEncoder()
-    _uiState.update { current ->
-      val preferredVoice = if (
-        readiness[NeuralVoiceOption.MING_3_0]?.ready == false &&
-        readiness[NeuralVoiceOption.QWEN3_TTS]?.ready == false
-      ) {
-        NeuralVoiceOption.SYSTEM_TTS
-      } else {
-        current.selectedVoice
+    viewModelScope.launch {
+      val (readiness, hasEncoder) = withContext(Dispatchers.IO) {
+        val map = NeuralVoiceOption.entries.associateWith { option ->
+          val bundleId = resolveBundleId(option)
+          bundleId?.let { harnessRegistry.inspectBundleOnDisk(it) }
+        }
+        map to audioGenEngine.hasNeuralSpeakerEncoder()
       }
-      current.copy(
-        bundleReadiness = readiness,
-        hasNeuralSpeakerEncoder = hasEncoder,
-        selectedVoice = preferredVoice,
-      )
+      _uiState.update { current ->
+        current.copy(
+          bundleReadiness = readiness,
+          hasNeuralSpeakerEncoder = hasEncoder,
+        )
+      }
     }
   }
 
@@ -290,15 +287,21 @@ class VoiceRecordViewModel @Inject constructor(
   fun startOrStopRecording(clipId: String) {
     val rec = _uiState.value.recorderState
     if (rec.isRecording) {
-      voiceRecorder.stopRecording()
       val label = _uiState.value.selectedBeat?.role?.displayTitle ?: "Clip"
-      _uiState.update { it.copy(statusMessage = "$label voiceover saved to Room & linked on timeline") }
+      viewModelScope.launch {
+        voiceRecorder.stopRecordingAsync()
+        _uiState.update { it.copy(statusMessage = "$label voiceover saved to Room & linked on timeline") }
+      }
     } else {
       val beat = _uiState.value.selectedBeat
       voiceRecorder.startRecording(clipId, beat?.id)
       val label = beat?.role?.displayTitle ?: "Clip"
       _uiState.update { it.copy(statusMessage = "Recording $label beat (44.1 kHz PCM WAV)…") }
     }
+  }
+
+  fun reportPermissionError(message: String) {
+    _uiState.update { it.copy(speakError = message) }
   }
 
   fun togglePauseResume() {
@@ -314,10 +317,10 @@ class VoiceRecordViewModel @Inject constructor(
   }
 
   fun retakeBeat(clipId: String, beat: StoryBeat) {
-    if (_uiState.value.recorderState.isRecording) {
-      voiceRecorder.stopRecording()
-    }
     viewModelScope.launch {
+      if (_uiState.value.recorderState.isRecording) {
+        voiceRecorder.stopRecordingAsync()
+      }
       voiceRecorder.deleteAudioFile(beat.voiceoverPath)
       clipRepository.attachBeatVoiceover(clipId, beat.id, null)
       _uiState.update {
@@ -368,7 +371,18 @@ class VoiceRecordViewModel @Inject constructor(
 
   fun cancelSpeaking() {
     speakJob?.cancel()
-    _uiState.update { it.copy(isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null, statusMessage = null) }
+    speakJob = null
+    audioGenEngine.cancelSynthesis()
+    ttsEngine.stopSpeaking()
+    _uiState.update {
+      it.copy(
+        isSynthesizingTts = false,
+        speakDone = 0,
+        speakTotal = 0,
+        speakingBeatId = null,
+        statusMessage = null,
+      )
+    }
   }
 
   fun updateBeatNarration(beatId: String, newNarration: String) {
@@ -398,70 +412,66 @@ class VoiceRecordViewModel @Inject constructor(
         ideaPrompt = clip.ideaPrompt,
         deskTag = clip.deskTag,
         beats = updatedBeats,
+        clearVoiceoverBeatIds = if (narrationChanged) setOf(beatId) else emptySet(),
       )
-      if (narrationChanged) {
-        clipRepository.attachBeatVoiceover(clip.id, beatId, null)
-      }
     }
   }
 
-  /** Speaks the beats in the creator's cloned voice via Ming-3.0. Never silently falls back to a preset voice. */
+  /** Speaks beats using the user's selected speech engine (Ming-3.0 clone, Qwen3-TTS, or System TTS). */
   private fun synthesizeTargetBeats(clip: ClipProject, beats: List<StoryBeat>) {
     val targets = beats.filter { it.narration.isNotBlank() }
     if (targets.isEmpty() || _uiState.value.isSynthesizingTts) return
+    val selectedVoice = _uiState.value.selectedVoice
     val clonePath = _uiState.value.clonedVoicePath
-    if (clonePath == null) {
+    if (selectedVoice == NeuralVoiceOption.MING_3_0 && clonePath == null) {
       _uiState.update { it.copy(speakError = "Clone your voice first.") }
       return
     }
 
     speakJob = viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          isSynthesizingTts = true,
-          speakDone = 0,
-          speakTotal = targets.size,
-          speakingBeatId = null,
-          speakError = null,
-          statusMessage = "Loading Ming-3.0 speech model…",
-        )
-      }
-
-      val bundleId = ModelHarnessRegistry.BUNDLE_MING_TTS
-      val engineState = audioGenEngine.state.value
-      if (!engineState.isReady || engineState.activeBundleId != bundleId) {
-        val loadResult = audioGenEngine.loadBundle(bundleId, LlmBackend.GPU)
-        if (loadResult.isFailure) {
-          val msg = "The speech model could not be loaded. " + (loadResult.exceptionOrNull()?.message.orEmpty())
-          _uiState.update {
-            it.copy(
-              isSynthesizingTts = false,
-              speakDone = 0,
-              speakTotal = 0,
-              statusMessage = null,
-              speakError = msg,
-            )
-          }
-          return@launch
-        }
-      }
-
-      for ((idx, beat) in targets.withIndex()) {
+      try {
         _uiState.update {
-          it.copy(speakingBeatId = beat.id, statusMessage = "Speaking beat ${idx + 1} of ${targets.size}…")
+          it.copy(
+            isSynthesizingTts = true,
+            speakDone = 0,
+            speakTotal = targets.size,
+            speakingBeatId = null,
+            speakError = null,
+            statusMessage = when (selectedVoice) {
+              NeuralVoiceOption.SYSTEM_TTS -> "Preparing System TTS…"
+              NeuralVoiceOption.MING_3_0 -> "Loading Ming-3.0 speech model…"
+              NeuralVoiceOption.QWEN3_TTS -> "Loading Qwen3-TTS speech model…"
+            },
+          )
         }
-        val synthRes = audioGenEngine.synthesizeBeat(
-          AudioSynthesisRequest(
-            clipId = clip.id,
-            beatId = beat.id,
-            text = beat.narration,
-            languageTag = "en",
-            speakerEmbeddingPath = clonePath,
-            preferredAccelerator = LlmBackend.GPU,
-          ),
-        )
-        if (synthRes.isFailure) {
-          val msg = "Beat ${idx + 1} could not be spoken. " + (synthRes.exceptionOrNull()?.message.orEmpty())
+
+        if (selectedVoice == NeuralVoiceOption.SYSTEM_TTS) {
+          for ((idx, beat) in targets.withIndex()) {
+            _uiState.update {
+              it.copy(speakingBeatId = beat.id, statusMessage = "Speaking beat ${idx + 1} of ${targets.size}…")
+            }
+            val synthRes = ttsEngine.synthesizeScriptToWav(
+              clipId = clip.id,
+              script = beat.narration,
+              beatId = beat.id,
+            )
+            if (synthRes.isFailure) {
+              val msg = "Beat ${idx + 1} could not be spoken. " + (synthRes.exceptionOrNull()?.message.orEmpty())
+              _uiState.update {
+                it.copy(
+                  isSynthesizingTts = false,
+                  speakDone = 0,
+                  speakTotal = 0,
+                  speakingBeatId = null,
+                  statusMessage = null,
+                  speakError = msg,
+                )
+              }
+              return@launch
+            }
+            clipRepository.attachBeatVoiceover(clip.id, beat.id, synthRes.getOrThrow().absolutePath)
+            _uiState.update { it.copy(speakDone = idx + 1) }
+          }
           _uiState.update {
             it.copy(
               isSynthesizingTts = false,
@@ -469,37 +479,123 @@ class VoiceRecordViewModel @Inject constructor(
               speakTotal = 0,
               speakingBeatId = null,
               statusMessage = null,
-              speakError = msg,
             )
           }
           return@launch
         }
-        val synthesis = synthRes.getOrThrow()
-        if (!synthesis.usedClonedSpeaker) {
-          val msg = "Beat ${idx + 1} did not use your cloned voice (${synthesis.speakerLabel})."
+
+        val preferredBackend = runCatching {
+          settingsRepository.settings.first().preferredBackend
+        }.getOrDefault(LlmBackend.GPU)
+
+        val bundleId = when (selectedVoice) {
+          NeuralVoiceOption.MING_3_0 -> ModelHarnessRegistry.BUNDLE_MING_TTS
+          NeuralVoiceOption.QWEN3_TTS -> {
+            val fromSettings = preferredVoiceBundleId.takeIf {
+              it == ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B ||
+                it == ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT
+            }
+            if (fromSettings != null && withContext(Dispatchers.IO) { harnessRegistry.inspectBundleOnDisk(fromSettings).ready }) {
+              fromSettings
+            } else {
+              withContext(Dispatchers.IO) { resolveBundleId(NeuralVoiceOption.QWEN3_TTS) }
+                ?: ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B
+            }
+          }
+          NeuralVoiceOption.SYSTEM_TTS -> error("Unreachable")
+        }
+
+        val engineState = audioGenEngine.state.value
+        if (!engineState.isReady || engineState.activeBundleId != bundleId) {
+          val loadResult = audioGenEngine.loadBundle(bundleId, preferredBackend)
+          if (loadResult.isFailure) {
+            val msg = "The speech model could not be loaded. " + (loadResult.exceptionOrNull()?.message.orEmpty())
+            _uiState.update {
+              it.copy(
+                isSynthesizingTts = false,
+                speakDone = 0,
+                speakTotal = 0,
+                statusMessage = null,
+                speakError = msg,
+              )
+            }
+            return@launch
+          }
+        }
+
+        val speakerPath = if (selectedVoice == NeuralVoiceOption.MING_3_0) {
+          clonePath
+        } else {
+          _uiState.value.creatorCloneProfile.voiceRefWavPath?.takeIf { it.isNotBlank() && File(it).isFile }
+            ?: clonePath
+        }
+
+        for ((idx, beat) in targets.withIndex()) {
           _uiState.update {
-            it.copy(
-              isSynthesizingTts = false,
-              speakDone = 0,
-              speakTotal = 0,
-              speakingBeatId = null,
-              statusMessage = null,
-              speakError = msg,
-            )
+            it.copy(speakingBeatId = beat.id, statusMessage = "Speaking beat ${idx + 1} of ${targets.size}…")
           }
-          return@launch
+          val synthRes = audioGenEngine.synthesizeBeat(
+            AudioSynthesisRequest(
+              clipId = clip.id,
+              beatId = beat.id,
+              text = beat.narration,
+              languageTag = "en",
+              speakerEmbeddingPath = speakerPath,
+              preferredAccelerator = preferredBackend,
+            ),
+          )
+          if (synthRes.isFailure) {
+            val msg = "Beat ${idx + 1} could not be spoken. " + (synthRes.exceptionOrNull()?.message.orEmpty())
+            _uiState.update {
+              it.copy(
+                isSynthesizingTts = false,
+                speakDone = 0,
+                speakTotal = 0,
+                speakingBeatId = null,
+                statusMessage = null,
+                speakError = msg,
+              )
+            }
+            return@launch
+          }
+          val synthesis = synthRes.getOrThrow()
+          if (selectedVoice == NeuralVoiceOption.MING_3_0 && !synthesis.usedClonedSpeaker) {
+            val msg = "Beat ${idx + 1} did not use your cloned voice (${synthesis.speakerLabel})."
+            _uiState.update {
+              it.copy(
+                isSynthesizingTts = false,
+                speakDone = 0,
+                speakTotal = 0,
+                speakingBeatId = null,
+                statusMessage = null,
+                speakError = msg,
+              )
+            }
+            return@launch
+          }
+          clipRepository.attachBeatVoiceover(clip.id, beat.id, synthesis.wavPath)
+          _uiState.update { it.copy(speakDone = idx + 1) }
         }
-        clipRepository.attachBeatVoiceover(clip.id, beat.id, synthesis.wavPath)
-        _uiState.update { it.copy(speakDone = idx + 1) }
-      }
-      _uiState.update {
-        it.copy(
-          isSynthesizingTts = false,
-          speakDone = 0,
-          speakTotal = 0,
-          speakingBeatId = null,
-          statusMessage = null,
-        )
+        _uiState.update {
+          it.copy(
+            isSynthesizingTts = false,
+            speakDone = 0,
+            speakTotal = 0,
+            speakingBeatId = null,
+            statusMessage = null,
+          )
+        }
+      } catch (c: CancellationException) {
+        _uiState.update {
+          it.copy(
+            isSynthesizingTts = false,
+            speakDone = 0,
+            speakTotal = 0,
+            speakingBeatId = null,
+            statusMessage = null,
+          )
+        }
+        throw c
       }
     }
   }
@@ -536,6 +632,7 @@ class VoiceRecordViewModel @Inject constructor(
           transcript = beat?.narration.orEmpty(),
           durationMs = durationMs,
           usesNeuralEncoder = audioGenEngine.hasNeuralSpeakerEncoder(),
+          displayName = _uiState.value.creatorCloneProfile.voiceDisplayName,
         )
         _uiState.update {
           it.copy(
@@ -555,6 +652,8 @@ class VoiceRecordViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    speakJob?.cancel()
+    audioGenEngine.cancelSynthesis()
     voiceRecorder.stopRecording()
     voiceRecorder.stopPreview()
     ttsEngine.stopSpeaking()
@@ -580,6 +679,21 @@ fun VoiceRecordScreen(
   viewModel: VoiceRecordViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  var pendingRecordBeat by remember { mutableStateOf<StoryBeat?>(null) }
+
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    val beat = pendingRecordBeat
+    pendingRecordBeat = null
+    if (granted && beat != null) {
+      viewModel.selectBeat(beat.id)
+      viewModel.startOrStopRecording(clipId)
+    } else if (!granted) {
+      viewModel.reportPermissionError("Microphone permission is required to record a beat directly.")
+    }
+  }
 
   LaunchedEffect(clipId) {
     viewModel.bind(clipId)
@@ -597,8 +711,21 @@ fun VoiceRecordScreen(
     onNext = { onNext(clipId) },
     onOpenAvatar = { onOpenAvatar(clipId) },
     onRecordBeat = { beat ->
-      viewModel.selectBeat(beat.id)
-      viewModel.startOrStopRecording(clipId)
+      if (uiState.recorderState.isRecording) {
+        viewModel.startOrStopRecording(clipId)
+      } else {
+        val hasMic = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+          viewModel.selectBeat(beat.id)
+          viewModel.startOrStopRecording(clipId)
+        } else {
+          pendingRecordBeat = beat
+          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+      }
     },
   )
 }

@@ -25,8 +25,8 @@ class Istft(private val window: FloatArray) {
   val pad = (n - hop) / 2          // 1323
   private val half = n / 2 + 1     // 1765
   private val fft = MixedRadixFft(n)
-  private val re = DoubleArray(n)
-  private val im = DoubleArray(n)
+  private val re = FloatArray(n)
+  private val im = FloatArray(n)
   private val w2 = FloatArray(n) { window[it] * window[it] }
 
   init {
@@ -38,20 +38,19 @@ class Istft(private val window: FloatArray) {
     for (k in 0 until half) {
       val mag = min(exp(head[off + k].toDouble()).toFloat(), 100f)
       val p = head[off + half + k].toDouble()
-      val r = mag * cos(p).toFloat()
-      val i = mag * sin(p).toFloat()
-      re[k] = r.toDouble()
-      im[k] = i.toDouble()
+      re[k] = mag * cos(p).toFloat()
+      im[k] = mag * sin(p).toFloat()
     }
     // irfft: Hermitian extension; the imaginary parts of bins 0 and n/2 are ignored
-    im[0] = 0.0
-    im[half - 1] = 0.0
+    im[0] = 0f
+    im[half - 1] = 0f
     for (k in 1 until half - 1) {
       re[n - k] = re[k]
       im[n - k] = -im[k]
     }
     fft.inverse(re, im)
-    for (t in 0 until n) out[t] = (re[t] / n).toFloat() * window[t]
+    val scale = 1f / n
+    for (t in 0 until n) out[t] = re[t] * scale * window[t]
   }
 
   /** Streaming overlap-add of windowed frames; [flush] / [finish] emit finalized samples. */
@@ -107,15 +106,19 @@ class Istft(private val window: FloatArray) {
   }
 }
 
-/** In-place complex FFT for any n factored into small primes (here 3528 = 2^3 * 3^2 * 7^2). */
+/**
+ * In-place complex FFT for any n factored into small primes (here 3528 = 2^3 * 3^2 * 7^2).
+ * float32 throughout: half the memory bandwidth of the original float64 version, with rounding
+ * error (~1e-6 relative) far below the FP16 decoder output noise this FFT serves.
+ */
 class MixedRadixFft(private val n: Int) {
   private val factors = IntList()
-  private val cosT = DoubleArray(n) { cos(2.0 * PI * it / n) }
-  private val sinT = DoubleArray(n) { sin(2.0 * PI * it / n) }
-  private val tr = DoubleArray(n)
-  private val ti = DoubleArray(n)
-  private val sr = DoubleArray(64)
-  private val si = DoubleArray(64)
+  private val cosT = FloatArray(n) { cos(2.0 * PI * it / n).toFloat() }
+  private val sinT = FloatArray(n) { sin(2.0 * PI * it / n).toFloat() }
+  private val tr = FloatArray(n)
+  private val ti = FloatArray(n)
+  private val sr = FloatArray(64)
+  private val si = FloatArray(64)
 
   init {
     var m = n
@@ -131,7 +134,7 @@ class MixedRadixFft(private val n: Int) {
   }
 
   /** x <- sum_k x[k] exp(+2 pi i k t / n) (no 1/n). */
-  fun inverse(re: DoubleArray, im: DoubleArray) {
+  fun inverse(re: FloatArray, im: FloatArray) {
     System.arraycopy(re, 0, tr, 0, n)
     System.arraycopy(im, 0, ti, 0, n)
     rec(tr, ti, 0, 1, re, im, 0, n, 0)
@@ -139,12 +142,12 @@ class MixedRadixFft(private val n: Int) {
 
   // Decimation in time: out[outOff .. outOff+len) = DFT of in[inOff + j*stride], j < len.
   private fun rec(
-    inR: DoubleArray,
-    inI: DoubleArray,
+    inR: FloatArray,
+    inI: FloatArray,
     inOff: Int,
     stride: Int,
-    outR: DoubleArray,
-    outI: DoubleArray,
+    outR: FloatArray,
+    outI: FloatArray,
     outOff: Int,
     len: Int,
     fi: Int,
@@ -167,8 +170,8 @@ class MixedRadixFft(private val n: Int) {
       }
       for (q in 0 until p) {
         val idx = k + q * m
-        var accR = 0.0
-        var accI = 0.0
+        var accR = 0f
+        var accI = 0f
         for (r in 0 until p) {
           val e = (r.toLong() * idx % len).toInt() * tw
           val c = cosT[e]

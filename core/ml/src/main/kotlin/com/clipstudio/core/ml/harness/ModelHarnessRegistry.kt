@@ -140,11 +140,36 @@ class ModelHarnessRegistry @Inject constructor(
       dir.isDirectory &&
       (dir.listFiles()?.any { !it.name.endsWith(".part") && it.name != ".gitkeep" } == true)
 
+  private fun scoreBundleDir(dir: File?, spec: ModelBundleSpec?): Int {
+    if (dir == null || !dir.isDirectory) return -1
+    val nonPart = dir.listFiles()?.filter { !it.name.endsWith(".part") && it.name != ".gitkeep" }.orEmpty()
+    if (nonPart.isEmpty()) return 0
+    if (spec == null) return nonPart.size
+    if (spec.id == BUNDLE_DITTO_LITERT) {
+      return DittoSubgraphSlot.entries.count { slot ->
+        val f = File(dir, slot.fileName)
+        f.isFile && f.length() > 0L && hasValidTfliteHeader(f)
+      }
+    }
+    val expected = spec.defaultFiles.ifEmpty { spec.files }
+    if (expected.isEmpty()) return nonPart.size
+    return expected.count { artifact ->
+      val f = File(dir, artifact.localRelPath)
+      f.isFile && (artifact.sizeBytes <= 0L || f.length() == artifact.sizeBytes)
+    }
+  }
+
   fun resolveBundleDirectory(bundleId: String): File {
+    val spec = findBundle(bundleId)
     val appDir = File(appModelsRoot(), bundleId)
     val playDir = playAiPackDeliveryManager.resolveBundleDirectory(bundleId)
     val sideloadDir = File(sideloadModelsRoot(), bundleId)
     val mappedAlias = SIDELOAD_ALIASES[bundleId]?.let { File(sideloadModelsRoot(), it) }
+    val candidates = listOfNotNull(appDir, playDir, sideloadDir, mappedAlias)
+    val best = candidates.maxByOrNull { scoreBundleDir(it, spec) }
+    if (best != null && scoreBundleDir(best, spec) > 0) {
+      return best
+    }
     return when {
       hasNonPartFiles(appDir) -> appDir
       hasNonPartFiles(playDir) -> playDir!!
@@ -333,7 +358,7 @@ class ModelHarnessRegistry @Inject constructor(
       )
     }
 
-    val expectedFiles = spec.defaultFiles
+    val expectedFiles = spec.defaultFiles.ifEmpty { spec.files }
     val missing = mutableListOf<String>()
     var present = 0
     var presentBytes = 0L
@@ -391,8 +416,7 @@ class ModelHarnessRegistry @Inject constructor(
       .distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
 
     val useSocAotForSlot = allowSocAot &&
-      slot.defaultAccelerator != com.clipstudio.core.model.AvatarAccelerator.CPU &&
-      !(socFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 && slot == DittoSubgraphSlot.DECODER_STITCH)
+      slot.defaultAccelerator != com.clipstudio.core.model.AvatarAccelerator.CPU
 
     if (useSocAotForSlot) {
       val baseName = slot.fileName.removeSuffix(".tflite")
@@ -721,7 +745,7 @@ class ModelHarnessRegistry @Inject constructor(
           ModelArtifactFile("ditto-mt6991-appearance", "appearance_extractor_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/appearance_extractor_MediaTek_MT6991.tflite", 2_173_788L, "54dd0efa3f84d69edecfc69b409d08f0d8c671ad2a1f089eea372697a78d1d6f", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
           ModelArtifactFile("ditto-mt6991-motion", "motion_extractor_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/motion_extractor_MediaTek_MT6991.tflite", 57_986_080L, "9dd4d041528a17403f0c3a72e2604d3ac56b6f0f1a99c3c8e2209d739d4b67a1", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
           ModelArtifactFile("ditto-mt6991-lmdm", "lmdm_step_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/lmdm_step_MediaTek_MT6991.tflite", 178_468_408L, "d70b94ba070dfab2874467b9387d27d04a11988806d80f9e1f9f0fc25326e1cf", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
-          ModelArtifactFile("ditto-mt6991-decoder", "decoder_stitch_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch_MediaTek_MT6991.tflite", 111_701_108L, "3213b7623a6e43410c75ad22eff5ea24f5c59869cd3ac6f5d2a9e808c63eaa2a", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ditto-mt6991-decoder", "decoder_stitch_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch_MediaTek_MT6991.tflite", 111_694_928L, "abfbfa63cd1a8d56dd5b908ccd49f5d41daaedeefa3450ddeb21f93a7efd3983", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
         ),
       ),
     )

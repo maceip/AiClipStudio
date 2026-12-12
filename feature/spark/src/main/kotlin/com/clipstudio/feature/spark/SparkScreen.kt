@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +80,8 @@ fun SparkScreen(
   viewModel: SparkViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val currentOnOpenEditor by rememberUpdatedState(onOpenEditor)
+  val currentOnOpenVoice by rememberUpdatedState(onOpenVoice)
 
   LaunchedEffect(initialIdea) {
     if (initialIdea.isNotBlank()) {
@@ -86,11 +89,11 @@ fun SparkScreen(
     }
   }
 
-  LaunchedEffect(Unit) {
+  LaunchedEffect(viewModel) {
     viewModel.effects.collect { effect ->
       when (effect) {
-        is SparkEffect.NavigateToEditor -> onOpenEditor(effect.clipId)
-        is SparkEffect.NavigateToVoice -> onOpenVoice(effect.clipId)
+        is SparkEffect.NavigateToEditor -> currentOnOpenEditor(effect.clipId)
+        is SparkEffect.NavigateToVoice -> currentOnOpenVoice(effect.clipId)
       }
     }
   }
@@ -142,6 +145,10 @@ fun SparkScreenContent(
     }
   }
 
+  val isBusyStreaming = uiState.isGeneratingBeats ||
+    uiState.rewritingBeatIds.isNotEmpty() ||
+    uiState.queuedRewriteBeatIds.isNotEmpty()
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -187,9 +194,13 @@ fun SparkScreenContent(
               text = "Continue →",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.primary,
+              color = if (isBusyStreaming) {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+              } else {
+                MaterialTheme.colorScheme.primary
+              },
               modifier = Modifier
-                .clickable { onIntent(SparkIntent.SaveAndRecordVoice) }
+                .clickable(enabled = !isBusyStreaming) { onIntent(SparkIntent.SaveAndRecordVoice) }
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             )
           }
@@ -353,6 +364,7 @@ fun SparkScreenContent(
               ExpressivePrimaryButton(
                 text = "Continue to Voice & Avatar",
                 icon = Icons.Outlined.Mic,
+                enabled = !isBusyStreaming,
                 onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
                 modifier = Modifier
                   .fillMaxWidth()
@@ -361,9 +373,9 @@ fun SparkScreenContent(
               Text(
                 text = "Skip straight to timeline",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isBusyStreaming) 0.45f else 1f),
                 modifier = Modifier
-                  .clickable { onIntent(SparkIntent.SaveAndOpenEditor) }
+                  .clickable(enabled = !isBusyStreaming) { onIntent(SparkIntent.SaveAndOpenEditor) }
                   .padding(vertical = 6.dp, horizontal = 12.dp)
                   .testTag("spark_to_editor_button"),
               )
@@ -376,6 +388,7 @@ fun SparkScreenContent(
               ExpressiveOutlinedPillButton(
                 text = "Open Timeline",
                 icon = Icons.Outlined.MovieCreation,
+                enabled = !isBusyStreaming,
                 onClick = { onIntent(SparkIntent.SaveAndOpenEditor) },
                 modifier = Modifier
                   .weight(1f)
@@ -384,6 +397,7 @@ fun SparkScreenContent(
               ExpressivePrimaryButton(
                 text = "Continue to Voice",
                 icon = Icons.Outlined.Mic,
+                enabled = !isBusyStreaming,
                 onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
                 modifier = Modifier
                   .weight(1f)
@@ -420,6 +434,9 @@ private fun EditableBeatCard(
   modifier: Modifier = Modifier,
 ) {
   var activeToneLabel by remember(beat.id) { mutableStateOf<String?>(null) }
+  val latestOnDragStart by rememberUpdatedState(onDragStart)
+  val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+  val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
   StudioHairlineCard(
     containerColor = if (isDragging) {
@@ -457,14 +474,14 @@ private fun EditableBeatCard(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
               .size(24.dp)
-              .pointerInput(beat.id, index) {
+              .pointerInput(beat.id) {
                 detectVerticalDragGestures(
-                  onDragStart = { onDragStart() },
-                  onDragEnd = { onDragEnd() },
-                  onDragCancel = { onDragEnd() },
+                  onDragStart = { latestOnDragStart() },
+                  onDragEnd = { latestOnDragEnd() },
+                  onDragCancel = { latestOnDragEnd() },
                   onVerticalDrag = { change, dragAmount ->
                     change.consume()
-                    onDragDelta(dragAmount)
+                    latestOnDragDelta(dragAmount)
                   },
                 )
               }

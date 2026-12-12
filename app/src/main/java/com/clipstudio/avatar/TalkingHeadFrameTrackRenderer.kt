@@ -18,7 +18,9 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -44,9 +46,15 @@ class TalkingHeadFrameTrackRenderer @Inject constructor(
     outDir: File,
     onProgress: (framesDone: Int, framesTotal: Int) -> Unit,
   ): AvatarFrameTrack? {
-    val profile = creatorCloneStore.profile.first()
-    if (!profile.hasVideoClone) return null
-    val profileDir = profile.avatarFRefPath?.let { File(it).parentFile }
+    val effectiveProfile = creatorCloneStore.resolveEffectiveAvatarProfile(clipId)
+    if (effectiveProfile == null) {
+      val stored = creatorCloneStore.profile.first()
+      if (stored.hasVideoClone) {
+        error("Your avatar's files are missing. Set up your face again.")
+      }
+      return null
+    }
+    val profileDir = File(effectiveProfile.fRefPath).parentFile
       ?: error("Your avatar's files are missing. Set up your face again.")
     if (stretches.isEmpty()) return null
 
@@ -81,6 +89,8 @@ class TalkingHeadFrameTrackRenderer @Inject constructor(
           cacheBeatDir.mkdirs()
           cacheBeatDir.listFiles()?.forEach { it.delete() }
           head.frameFiles.forEach { src -> src.copyTo(File(cacheBeatDir, src.name), overwrite = true) }
+          val signature = "${stretch.wavFile.absolutePath}:${stretch.wavFile.length()}:${stretch.wavFile.lastModified()}:${File(profileDir, "f_ref.bin").lastModified()}"
+          File(cacheBeatDir, "render.meta").writeText(signature)
         }
         // Keep only the frames for the part of the speech that is in the video.
         val from = (stretch.wavStartMs * head.fps / 1000L).toInt().coerceIn(0, head.frameFiles.size)
@@ -89,7 +99,9 @@ class TalkingHeadFrameTrackRenderer @Inject constructor(
       }
       return AvatarFrameTrack(fps = fps, segments = segments)
     } finally {
-      memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+      withContext(NonCancellable) {
+        memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+      }
     }
   }
 

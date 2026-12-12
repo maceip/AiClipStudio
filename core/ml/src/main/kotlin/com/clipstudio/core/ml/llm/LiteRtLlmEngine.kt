@@ -69,6 +69,13 @@ class LiteRtLlmEngine @Inject constructor(
 
   private val autoLoadMutex = Mutex()
   private var engine: Engine? = null
+  private var loadedRequestedBackend: LlmBackend? = null
+
+  // Rewrite conversations are keyed by clip and reused across beats so the fixed system
+  // instruction stays resident in the KV cache instead of being re-prefilled per rewrite.
+  private var cachedRewriteConversation: Conversation? = null
+  private var cachedRewriteConversationKey: String? = null
+  private var cachedRewriteTurns: Int = 0
 
   // Per-request handle prevents cancelling request N from killing queued or subsequent request N+1
   private val activeRequest = AtomicReference<ActiveRequest?>(null)
@@ -92,6 +99,9 @@ class LiteRtLlmEngine @Inject constructor(
   }
 
   companion object {
+    /** Max rewrites served by one cached conversation before its KV history is reset. */
+    private const val MAX_REWRITE_TURNS_PER_CONVERSATION = 4
+
     fun isTensorG6AotModel(fileName: String): Boolean =
       fileName.contains("Tensor_G6", ignoreCase = true) ||
         fileName.contains("-tensor-g6", ignoreCase = true) ||
@@ -219,7 +229,11 @@ class LiteRtLlmEngine @Inject constructor(
           }
 
           val effectiveBackend = sanitizeBackendForFile(backend, file)
-          if (engine?.engineConfig?.modelPath == file.absolutePath && _state.value.backend == effectiveBackend && _state.value.isReady) {
+          if (
+            engine?.engineConfig?.modelPath == file.absolutePath &&
+            (_state.value.backend == effectiveBackend || loadedRequestedBackend == effectiveBackend) &&
+            _state.value.isReady
+          ) {
             return@withLock Result.success(Unit)
           }
 
@@ -253,6 +267,7 @@ class LiteRtLlmEngine @Inject constructor(
               )
               val initializedEngine = Engine(config).also { it.initialize() }
               engine = initializedEngine
+              loadedRequestedBackend = effectiveBackend
               _state.update {
                 it.copy(
                   isReady = true,
@@ -327,6 +342,7 @@ class LiteRtLlmEngine @Inject constructor(
     samplerConfig: LlmSamplerConfig,
     stripThinking: Boolean,
     sanitizeRewrite: Boolean,
+    reuseConversationKey: String? = null,
   ): Flow<LlmTokenEvent> = callbackFlow {
     val myRequest = ActiveRequest()
     val job = launch(engineDispatcher) {
@@ -345,27 +361,56 @@ class LiteRtLlmEngine @Inject constructor(
         _state.update { it.copy(isGenerating = true, lastError = null) }
         val startNs = System.nanoTime()
         val rawBuilder = StringBuilder()
-        var emittedCleanLength = 0
         var chunkCount = 0
+        var lastTps = 0f
         var conversation: Conversation? = null
+        // A reused conversation keeps the system instruction and prior turns in the KV cache, so
+        // only the new user message is prefilled. Dropped on cancel/error: post-cancel state is
+        // undefined, and a poisoned cache would leak into later rewrites.
+        var keepConversationCached = false
 
         try {
-          conversation = loadedEngine.createConversation(
-            ConversationConfig(
-              systemInstruction = Contents.of(systemInstruction),
-              samplerConfig = SamplerConfig(
-                topK = samplerConfig.topK,
-                topP = samplerConfig.topP,
-                temperature = samplerConfig.temperature,
+          val cached = cachedRewriteConversation
+          conversation = if (
+            reuseConversationKey != null && cached != null &&
+            cachedRewriteConversationKey == reuseConversationKey &&
+            cachedRewriteTurns < MAX_REWRITE_TURNS_PER_CONVERSATION && cached.isAlive
+          ) {
+            cachedRewriteTurns++
+            keepConversationCached = true
+            cached
+          } else {
+            if (cached != null) {
+              runCatching { cached.close() }
+              cachedRewriteConversation = null
+              cachedRewriteConversationKey = null
+              cachedRewriteTurns = 0
+            }
+            loadedEngine.createConversation(
+              ConversationConfig(
+                systemInstruction = Contents.of(systemInstruction),
+                samplerConfig = SamplerConfig(
+                  topK = samplerConfig.topK,
+                  topP = samplerConfig.topP,
+                  temperature = samplerConfig.temperature,
+                ),
               ),
-            ),
-          )
+            ).also { created ->
+              if (reuseConversationKey != null) {
+                cachedRewriteConversation = created
+                cachedRewriteConversationKey = reuseConversationKey
+                cachedRewriteTurns = 0
+                keepConversationCached = true
+              }
+            }
+          }
           myRequest.conversation.set(conversation)
           if (myRequest.cancelFlag.get()) {
             runCatching { if (conversation.isAlive) conversation.cancelProcess() }
             throw CancellationException("Generation cancelled by user")
           }
 
+          val stripper = if (stripThinking) SparkScriptParser.ThinkingStreamStripper() else null
           conversation.sendMessageAsync(prompt).collect { message ->
             if (myRequest.cancelFlag.get()) {
               runCatching { if (conversation.isAlive) conversation.cancelProcess() }
@@ -377,19 +422,22 @@ class LiteRtLlmEngine @Inject constructor(
               chunkCount += 1
               val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000f).coerceAtLeast(0.05f)
               val tps = chunkCount / elapsedSec
+              lastTps = tps
               _state.update { it.copy(tokensPerSecond = tps) }
 
-              if (stripThinking) {
-                val cleanSoFar = SparkScriptParser.stripThinkingForStreamDelta(rawBuilder.toString())
-                if (cleanSoFar.length > emittedCleanLength) {
-                  val safeDelta = cleanSoFar.substring(emittedCleanLength)
-                  emittedCleanLength = cleanSoFar.length
-                  trySend(LlmTokenEvent.Delta(safeDelta, tps))
+              if (stripper != null) {
+                val cleanDelta = stripper.accept(rawDelta)
+                if (cleanDelta.isNotEmpty()) {
+                  trySend(LlmTokenEvent.Delta(cleanDelta, tps))
                 }
               } else {
                 trySend(LlmTokenEvent.Delta(rawDelta, tps))
               }
             }
+          }
+          if (stripper != null) {
+            val tail = stripper.finish()
+            if (tail.isNotEmpty()) trySend(LlmTokenEvent.Delta(tail, lastTps))
           }
 
           val rawFull = rawBuilder.toString().trim()
@@ -410,14 +458,44 @@ class LiteRtLlmEngine @Inject constructor(
           conversation?.let { conv ->
             runCatching { if (conv.isAlive) conv.cancelProcess() }
           }
+          // A cancelled process leaves conversation state undefined: never reuse it. The single
+          // close happens in finally (keepConversationCached now false).
+          if (conversation != null && conversation === cachedRewriteConversation) {
+            cachedRewriteConversation = null
+            cachedRewriteConversationKey = null
+            cachedRewriteTurns = 0
+            keepConversationCached = false
+          }
           throw e
         } catch (e: Exception) {
+          // A failed turn leaves the cached conversation's KV state uncertain: never reuse it.
+          if (conversation != null && conversation === cachedRewriteConversation) {
+            cachedRewriteConversation = null
+            cachedRewriteConversationKey = null
+            cachedRewriteTurns = 0
+            keepConversationCached = false
+          }
           _state.update { it.copy(lastError = e.message) }
           trySend(LlmTokenEvent.Failed(e.message ?: "LiteRT-LM inference failed"))
         } finally {
           myRequest.conversation.set(null)
-          conversation?.let { conv ->
-            runCatching { conv.close() }
+          if (keepConversationCached) {
+            conversation?.let { conv ->
+              if (conv === cachedRewriteConversation && conv.isAlive) {
+                // healthy: stays open for the next rewrite of this clip
+              } else {
+                runCatching { conv.close() }
+                if (cachedRewriteConversation === conv) {
+                  cachedRewriteConversation = null
+                  cachedRewriteConversationKey = null
+                  cachedRewriteTurns = 0
+                }
+              }
+            }
+          } else {
+            conversation?.let { conv ->
+              runCatching { conv.close() }
+            }
           }
           activeRequest.compareAndSet(myRequest, null)
           _state.update { it.copy(isGenerating = false) }
@@ -507,6 +585,7 @@ class LiteRtLlmEngine @Inject constructor(
         samplerConfig = LlmSamplerConfig(),
         stripThinking = true,
         sanitizeRewrite = true,
+        reuseConversationKey = beat.clipId,
       )
     }
 
@@ -548,9 +627,13 @@ class LiteRtLlmEngine @Inject constructor(
       current.cancelFlag.set(true)
       current.conversation.getAndSet(null)?.let { conv ->
         runCatching { if (conv.isAlive) conv.cancelProcess() }
-        runCatching { conv.close() }
+        if (conv !== cachedRewriteConversation) runCatching { conv.close() }
       }
     }
+    cachedRewriteConversation?.let { runCatching { it.close() } }
+    cachedRewriteConversation = null
+    cachedRewriteConversationKey = null
+    cachedRewriteTurns = 0
     _state.update { it.copy(isReady = false) }
     runCatching { engine?.close() }
     engine = null
@@ -596,6 +679,131 @@ object SparkScriptParser {
     cleaned = cleaned.replace(PARTIAL_OPEN_THINK_SUFFIX_REGEX, "")
     cleaned = cleaned.replace(CODE_FENCE_REGEX, "")
     return cleaned.trimStart()
+  }
+
+  /**
+   * Incremental equivalent of [stripThinkingForStreamDelta]: feed each raw model delta once and
+   * receive only the newly emittable clean text. Runs in O(delta) per call (vs the O(output)
+   * regex rescan of the whole stream the per-chunk batch call needed), holding back at most a few
+   * characters that might complete a `<think>` / `</think>` tag or code fence in the next delta.
+   * Emission matches the batch version: complete think blocks dropped, fence info strings dropped,
+   * trailing partial tags dropped on [finish], leading whitespace trimmed before the first token.
+   */
+  class ThinkingStreamStripper {
+    private val buf = StringBuilder()
+    private var inThink = false
+    private var strippingFenceInfo = false
+    private var started = false
+
+    fun accept(delta: String): String = process(delta, finalFlush = false)
+
+    /** Flush at end of stream: emit held-back lone backticks, drop any partial tag tail. */
+    fun finish(): String = process("", finalFlush = true)
+
+    private fun process(delta: String, finalFlush: Boolean): String {
+      buf.append(delta)
+      val out = StringBuilder()
+      var pos = 0
+      var hold = 0
+      val len = buf.length
+      while (pos < len - hold) {
+        if (inThink) {
+          val close = indexOfIgnoreCase(buf, CLOSE_THINK, pos)
+          if (close >= 0) {
+            pos = close + CLOSE_THINK.length
+            inThink = false
+            continue
+          }
+          if (!finalFlush) hold = suffixPrefixOverlap(buf, CLOSE_THINK)
+          pos = len - hold
+          break
+        }
+        val c = buf[pos]
+        if (strippingFenceInfo) {
+          if (c.isLetterOrDigit() || c == '_' || c == '-') {
+            pos++
+            continue
+          }
+          strippingFenceInfo = false
+        }
+        if (c == '`') {
+          var run = 0
+          while (pos + run < len - hold && buf[pos + run] == '`') run++
+          when {
+            run >= 3 -> {
+              strippingFenceInfo = true
+              pos += run
+            }
+            pos + run == len && !finalFlush -> {
+              hold += run
+              pos = len - hold
+            }
+            else -> {
+              if (emitChar(out, '`')) repeat(run - 1) { out.append('`') }
+              pos += run
+            }
+          }
+          continue
+        }
+        if (c == '<') {
+          val rest = len - hold - pos
+          when {
+            rest >= OPEN_THINK.length &&
+              buf.regionMatches(pos, OPEN_THINK, 0, OPEN_THINK.length, ignoreCase = true) -> {
+              inThink = true
+              pos += OPEN_THINK.length
+            }
+            !finalFlush && rest < OPEN_THINK.length &&
+              OPEN_THINK.regionMatches(0, buf, pos, rest, ignoreCase = true) -> {
+              hold += rest
+              pos = len - hold
+            }
+            else -> {
+              emitChar(out, c)
+              pos++
+            }
+          }
+          continue
+        }
+        emitChar(out, c)
+        pos++
+      }
+      buf.delete(0, pos)
+      if (finalFlush) buf.clear()
+      return out.toString()
+    }
+
+    /** Leading whitespace is dropped until the first visible character, mirroring trimStart(). */
+    private fun emitChar(out: StringBuilder, c: Char): Boolean {
+      if (!started && c.isWhitespace()) return false
+      started = true
+      out.append(c)
+      return true
+    }
+
+    companion object {
+      private const val OPEN_THINK = "<think>"
+      private const val CLOSE_THINK = "</think>"
+
+      private fun indexOfIgnoreCase(sb: StringBuilder, needle: String, from: Int): Int {
+        val max = sb.length - needle.length
+        var i = from
+        while (i <= max) {
+          if (sb.regionMatches(i, needle, 0, needle.length, ignoreCase = true)) return i
+          i++
+        }
+        return -1
+      }
+
+      /** Length of the longest suffix of [sb] that is a proper prefix of [needle]. */
+      private fun suffixPrefixOverlap(sb: StringBuilder, needle: String): Int {
+        val maxLen = minOf(sb.length, needle.length - 1)
+        for (l in maxLen downTo 1) {
+          if (needle.regionMatches(0, sb, sb.length - l, l, ignoreCase = true)) return l
+        }
+        return 0
+      }
+    }
   }
 
   fun cleanRewriteOutput(raw: String): String {

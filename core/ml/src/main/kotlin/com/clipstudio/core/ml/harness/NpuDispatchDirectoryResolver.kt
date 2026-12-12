@@ -35,6 +35,7 @@ object NpuDispatchDirectoryResolver {
     )
   }
 
+  @Synchronized
   fun resolveFromLibDir(
     sourceLibDir: File,
     stagingRoot: File,

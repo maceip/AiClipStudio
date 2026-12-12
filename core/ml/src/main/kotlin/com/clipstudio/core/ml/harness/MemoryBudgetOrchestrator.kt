@@ -62,22 +62,29 @@ class MemoryBudgetOrchestrator(
         conflictingKeysFor(nextPhase).mapNotNull { key -> registeredEngines[key] }
       }
       var evictionFailure: Throwable? = null
-      withContext(TransitionMarker) {
-        for (engine in enginesToEvict) {
-          try {
-            engine.releaseForMemoryBudget(nextPhase)
-          } catch (c: CancellationException) {
-            throw c
-          } catch (t: Throwable) {
-            if (evictionFailure == null) evictionFailure = t
+      try {
+        withContext(TransitionMarker) {
+          for (engine in enginesToEvict) {
+            try {
+              engine.releaseForMemoryBudget(nextPhase)
+            } catch (c: CancellationException) {
+              throw c
+            } catch (t: Throwable) {
+              if (evictionFailure == null) evictionFailure = t
+            }
           }
         }
+      } catch (c: CancellationException) {
+        _phase.compareAndSet(nextPhase, ActivePipelinePhase.IDLE)
+        throw c
+      }
+      val failure = evictionFailure
+      if (failure != null) {
+        _phase.compareAndSet(nextPhase, ActivePipelinePhase.IDLE)
+        throw failure
       }
       stateMutex.withLock {
         _phase.value = nextPhase
-      }
-      if (evictionFailure != null) {
-        throw evictionFailure
       }
       nextPhase
     }

@@ -12,12 +12,14 @@ import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.ModelDownloadManager
+import com.clipstudio.core.model.ActivePipelinePhase
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.SpeechEnginePreference
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -66,31 +68,63 @@ class ClipStudioApplication : Application(), Configuration.Provider {
       applicationScope.launch {
         preloadStudioModelsOnStartup()
       }
+      applicationScope.launch {
+        rewarmWritingModelWhenPipelineIdle()
+      }
+    }
+  }
+
+  /**
+   * The memory orchestrator evicts the writing LLM whenever voice/avatar phases need the RAM.
+   * Without a re-warm the next rewrite tap pays a cold engine init + GPU shader compile; reload it
+   * in the background once the pipeline returns to IDLE (and stay out of the way while it isn't).
+   */
+  private suspend fun rewarmWritingModelWhenPipelineIdle() {
+    memoryOrchestrator.phase.collectLatest { phase ->
+      if (phase != ActivePipelinePhase.IDLE) return@collectLatest
+      // Debounce: let the finishing engine fully release before probing state.
+      kotlinx.coroutines.delay(1_500)
+      if (memoryOrchestrator.phase.value != ActivePipelinePhase.IDLE) return@collectLatest
+      val s = llmEngine.state.value
+      if (s.isReady || s.isLoading || s.isGenerating) return@collectLatest
+      val backend = runCatching { settingsRepository.settings.first() }
+        .getOrNull()?.preferredBackend ?: LlmBackend.GPU
+      val result = runCatching { loadSelectedOrAutoLlm(backend) }
+      Log.i(
+        TAG,
+        "Idle writing-LLM re-warm ${if (result.isSuccess && result.getOrNull()?.isSuccess == true) "ready" else "skipped/failed: ${result.exceptionOrNull()?.message ?: result.getOrNull()?.exceptionOrNull()?.message}"}",
+      )
+    }
+  }
+
+  private suspend fun loadSelectedOrAutoLlm(preferredBackend: LlmBackend): Result<Unit> {
+    val selectedModel = runCatching {
+      modelRepository.observeModels().first().firstOrNull { it.isSelected }
+    }.getOrNull()
+    val selectedFile = selectedModel?.localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+      ?: selectedModel?.fileName?.let { harnessRegistry.resolveSingleFileModel(it) }
+    return if (selectedModel != null && selectedFile != null) {
+      llmEngine.loadModel(
+        modelId = selectedModel.id,
+        displayName = selectedModel.displayName,
+        modelPath = selectedFile.absolutePath,
+        backend = preferredBackend,
+      )
+    } else {
+      llmEngine.autoLoadInstalledModel(preferredBackend)
     }
   }
 
   private suspend fun preloadStudioModelsOnStartup() {
     val startMs = System.currentTimeMillis()
+    runCatching { modelRepository.ensureSeeded() }
+    runCatching { modelDownloadManager.syncInstalledSingleModelsFromDisk() }
     val settings = runCatching { settingsRepository.settings.first() }.getOrNull()
     val preferredBackend = settings?.preferredBackend ?: LlmBackend.GPU
 
     // 1. Preload the writing LLM immediately at app startup (respecting selected model if present on disk).
     if (!llmEngine.state.value.isReady && !llmEngine.state.value.isLoading) {
-      val selectedModel = runCatching {
-        modelRepository.observeModels().first().firstOrNull { it.isSelected }
-      }.getOrNull()
-      val selectedFile = selectedModel?.localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-        ?: selectedModel?.fileName?.let { harnessRegistry.resolveSingleFileModel(it) }
-      val llmResult = if (selectedModel != null && selectedFile != null) {
-        llmEngine.loadModel(
-          modelId = selectedModel.id,
-          displayName = selectedModel.displayName,
-          modelPath = selectedFile.absolutePath,
-          backend = preferredBackend,
-        )
-      } else {
-        llmEngine.autoLoadInstalledModel(preferredBackend)
-      }
+      val llmResult = loadSelectedOrAutoLlm(preferredBackend)
       Log.i(
         TAG,
         "Startup writing LLM preload ${if (llmResult.isSuccess) "ready" else "failed: ${llmResult.exceptionOrNull()?.message}"} in ${System.currentTimeMillis() - startMs}ms",
@@ -115,7 +149,7 @@ class ClipStudioApplication : Application(), Configuration.Provider {
       }
       if (targetBundle != null) {
         val voiceStartMs = System.currentTimeMillis()
-        val voiceResult = audioGenEngine.loadBundle(targetBundle, LlmBackend.GPU)
+        val voiceResult = audioGenEngine.loadBundle(targetBundle, preferredBackend)
         Log.i(
           TAG,
           "Startup voice model ($targetBundle) preload ${if (voiceResult.isSuccess) "ready" else "failed: ${voiceResult.exceptionOrNull()?.message}"} in ${System.currentTimeMillis() - voiceStartMs}ms",

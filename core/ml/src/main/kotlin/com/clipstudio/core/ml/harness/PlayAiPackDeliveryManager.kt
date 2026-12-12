@@ -116,15 +116,20 @@ class PlayAiPackDeliveryManager @Inject constructor(
       runCatching {
         sdk.fetch(ALL_PACK_NAMES)
           .addOnSuccessListener { result ->
-            result.packStates().values.forEach { state -> updateFromSdkState(state) }
-            mergeSplitMingPacksIfReady()
-            cont.resume(Result.success(_packStates.value))
+            runCatching {
+              result.packStates().values.forEach { state -> updateFromSdkState(state) }
+              mergeSplitMingPacksIfReady()
+            }.onSuccess {
+              if (cont.isActive) cont.resume(Result.success(_packStates.value))
+            }.onFailure { err ->
+              if (cont.isActive) cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
+            }
           }
           .addOnFailureListener { err ->
-            cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
+            if (cont.isActive) cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
           }
       }.onFailure { err ->
-        cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
+        if (cont.isActive) cont.resume(Result.failure(IllegalStateException(formatFriendlyPlayError(err), err)))
       }
     }
     statesResult
@@ -286,6 +291,7 @@ class PlayAiPackDeliveryManager @Inject constructor(
      * Merges split AI pack directories into [targetDir] using zero-copy symlinks when possible
      * (falling back to copy only on filesystems without symlink support).
      */
+    @Synchronized
     fun mergeDirectoriesZeroCopy(sourceDirs: List<File>, targetDir: File): Boolean {
       if (sourceDirs.any { !it.isDirectory }) return false
       if (!targetDir.exists() && !targetDir.mkdirs()) return false

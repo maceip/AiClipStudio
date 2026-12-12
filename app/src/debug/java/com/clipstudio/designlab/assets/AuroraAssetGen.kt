@@ -64,15 +64,28 @@ fun AuroraAssetGenScreen(
 ) {
   Box(modifier.fillMaxSize().background(DeepInk)) {
     Canvas(Modifier.fillMaxSize()) {
+      if (size.minDimension <= 0f) return@Canvas
+      val tealRadius = (size.minDimension * 0.7f).coerceAtLeast(1f)
+      val tealCenter = Offset(size.width * 0.85f, size.height * 0.2f)
       drawCircle(
-        brush = Brush.radialGradient(listOf(Teal.copy(alpha = 0.13f), Color.Transparent)),
-        radius = size.minDimension * 0.7f,
-        center = Offset(size.width * 0.85f, size.height * 0.2f),
+        brush = Brush.radialGradient(
+          colors = listOf(Teal.copy(alpha = 0.13f), Color.Transparent),
+          center = tealCenter,
+          radius = tealRadius,
+        ),
+        radius = tealRadius,
+        center = tealCenter,
       )
+      val violetRadius = (size.minDimension * 0.65f).coerceAtLeast(1f)
+      val violetCenter = Offset(size.width * 0.1f, size.height * 0.85f)
       drawCircle(
-        brush = Brush.radialGradient(listOf(Violet.copy(alpha = 0.12f), Color.Transparent)),
-        radius = size.minDimension * 0.65f,
-        center = Offset(size.width * 0.1f, size.height * 0.85f),
+        brush = Brush.radialGradient(
+          colors = listOf(Violet.copy(alpha = 0.12f), Color.Transparent),
+          center = violetCenter,
+          radius = violetRadius,
+        ),
+        radius = violetRadius,
+        center = violetCenter,
       )
     }
 
@@ -207,7 +220,6 @@ private fun AuroraAssetTile(asset: ConceptAsset, onAttach: () -> Unit) {
 @Composable
 fun AuroraAssetGenDemo() {
   val demo = rememberAssetGenDemoState()
-  val attached = demo.currentAssets.count { it.attachedToBeat != null }
   AuroraAssetGenScreen(
     tab = demo.tab,
     prompt = demo.prompt,
@@ -216,6 +228,6 @@ fun AuroraAssetGenDemo() {
     onSelectTab = demo::selectTab,
     onPromptChange = { demo.prompt = it },
     onGenerate = demo::generate,
-    onAttach = { id -> demo.attach(id, attached % 4) },
+    onAttach = demo::cycleAttach,
   )
 }

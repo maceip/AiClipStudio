@@ -124,11 +124,6 @@ fun ObsidianIdeaBeatsScreen(
 
 @Composable
 private fun ObsidianBeatCard(beat: ConceptBeat, onRewrite: (Int, String) -> Unit) {
-  val transition = rememberInfiniteTransition(label = "caret")
-  val caretAlpha by transition.animateFloat(
-    initialValue = 0f, targetValue = 1f,
-    animationSpec = infiniteRepeatable(tween(530), RepeatMode.Reverse), label = "caret-alpha",
-  )
   Column(
     Modifier.fillMaxWidth().border(1.dp, Hairline, RoundedCornerShape(18.dp)).padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -153,6 +148,11 @@ private fun ObsidianBeatCard(beat: ConceptBeat, onRewrite: (Int, String) -> Unit
         modifier = Modifier.weight(1f),
       )
       if (beat.streaming) {
+        val transition = rememberInfiniteTransition(label = "caret")
+        val caretAlpha by transition.animateFloat(
+          initialValue = 0f, targetValue = 1f,
+          animationSpec = infiniteRepeatable(tween(530), RepeatMode.Reverse), label = "caret-alpha",
+        )
         Spacer(Modifier.width(4.dp))
         Box(
           Modifier.width(3.dp).height(18.dp).alpha(caretAlpha).background(Chart)

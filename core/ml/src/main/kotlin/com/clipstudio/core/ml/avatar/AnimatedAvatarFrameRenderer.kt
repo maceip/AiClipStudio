@@ -223,11 +223,20 @@ class LiteRtAnimatedAvatarFrameRenderer @Inject constructor(
             runCatching { if (!bitmaps[j].isRecycled) bitmaps[j].recycle() }
           }
 
-          for (j in 0 until usableCount) {
-            val frameIdx = spanStartFrame + spanFrameOffset + j
-            val frameTimeMs = (frameIdx.toLong() * 1_000L) / fps
-            onFrame(frameIdx, frameTimeMs, bitmaps[j])
-            emittedCount += 1
+          var nextToEmit = 0
+          try {
+            for (j in 0 until usableCount) {
+              val frameIdx = spanStartFrame + spanFrameOffset + j
+              val frameTimeMs = (frameIdx.toLong() * 1_000L) / fps
+              nextToEmit = j + 1
+              onFrame(frameIdx, frameTimeMs, bitmaps[j])
+              emittedCount += 1
+            }
+          } catch (t: Throwable) {
+            for (k in nextToEmit until usableCount) {
+              runCatching { if (!bitmaps[k].isRecycled) bitmaps[k].recycle() }
+            }
+            throw t
           }
 
           spanFrameOffset += windowSlots

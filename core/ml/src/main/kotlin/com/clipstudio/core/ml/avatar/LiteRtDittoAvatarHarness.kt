@@ -160,35 +160,50 @@ class LiteRtDittoAvatarHarness @Inject constructor(
             } else {
               croppedPortraitRgba256.scale(PORTRAIT_SIZE, PORTRAIT_SIZE)
             }
-            val rgbTensor = bitmapToFloatChw(resized)
-
-            val appSession = checkNotNull(enrollmentAppearance)
-            appSession.inputs.first().writeFloat(rgbTensor)
-            appSession.run()
-            val fRef = appSession.outputs.first().readFloat()
-
-            val motSession = checkNotNull(enrollmentMotion)
-            motSession.inputs.first().writeFloat(rgbTensor)
-            motSession.run()
-            val mRef = motSession.outputs.first().readFloat()
-            val kpSource = motSession.outputs.getOrNull(1)?.readFloat()
-            val kpCanonical = motSession.outputs.getOrNull(2)?.readFloat()
-            val cRef = when {
-              kpSource != null && kpCanonical != null -> FloatArray(kpSource.size + kpCanonical.size).apply {
-                System.arraycopy(kpSource, 0, this, 0, kpSource.size)
-                System.arraycopy(kpCanonical, 0, this, kpSource.size, kpCanonical.size)
-              }
-              kpSource != null -> kpSource
-              else -> FloatArray(0)
-            }
-
             val enrollDir = File(context.filesDir, "enrollments/avatar/$profileId").apply { mkdirs() }
             val portraitFile = File(enrollDir, "cropped_256.png")
-            FileOutputStream(portraitFile).use { out ->
-              resized.compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-            if (resized !== croppedPortraitRgba256) {
-              resized.recycle()
+            val fRef: FloatArray
+            val mRef: FloatArray
+            val cRef: FloatArray
+            try {
+              val rgbTensor = bitmapToFloatChw(resized)
+
+              val appSession = checkNotNull(enrollmentAppearance)
+              fRef = appSession.withExecutionLock {
+                appSession.inputs.first().writeFloat(rgbTensor)
+                appSession.model.run(appSession.inputs, appSession.outputs)
+                appSession.outputs.first().readFloat()
+              }
+
+              val motSession = checkNotNull(enrollmentMotion)
+              val motionResult = motSession.withExecutionLock {
+                motSession.inputs.first().writeFloat(rgbTensor)
+                motSession.model.run(motSession.inputs, motSession.outputs)
+                Triple(
+                  motSession.outputs.first().readFloat(),
+                  motSession.outputs.getOrNull(1)?.readFloat(),
+                  motSession.outputs.getOrNull(2)?.readFloat(),
+                )
+              }
+              mRef = motionResult.first
+              val kpSource = motionResult.second
+              val kpCanonical = motionResult.third
+              cRef = when {
+                kpSource != null && kpCanonical != null -> FloatArray(kpSource.size + kpCanonical.size).apply {
+                  System.arraycopy(kpSource, 0, this, 0, kpSource.size)
+                  System.arraycopy(kpCanonical, 0, this, kpSource.size, kpCanonical.size)
+                }
+                kpSource != null -> kpSource
+                else -> FloatArray(0)
+              }
+
+              FileOutputStream(portraitFile).use { out ->
+                resized.compress(Bitmap.CompressFormat.PNG, 100, out)
+              }
+            } finally {
+              if (resized !== croppedPortraitRgba256) {
+                resized.recycle()
+              }
             }
             val fRefFile = File(enrollDir, "f_ref.bin").also { writeFloatBin(it, fRef) }
             val mRefFile = File(enrollDir, "m_ref.bin").also { writeFloatBin(it, mRef) }
@@ -306,13 +321,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           IllegalStateException("Ditto runtime subgraphs not loaded. Call loadRuntimeSubgraphs() first."),
         )
       }
-      require(pcm16kWindow6400.size == PcmAudioResampler.HUBERT_WINDOW_SAMPLES) {
-        "Expected ${PcmAudioResampler.HUBERT_WINDOW_SAMPLES} 16 kHz PCM samples, got ${pcm16kWindow6400.size}"
-      }
-
       val startNs = System.nanoTime()
       val producedBitmaps = mutableListOf<Bitmap>()
       try {
+        require(pcm16kWindow6400.size == PcmAudioResampler.HUBERT_WINDOW_SAMPLES) {
+          "Expected ${PcmAudioResampler.HUBERT_WINDOW_SAMPLES} 16 kHz PCM samples, got ${pcm16kWindow6400.size}"
+        }
         val cached = getOrLoadEnrollmentTensorsLocked(profile)
         val fRef = cached.fRef
         val mRef = cached.mRef
@@ -345,14 +359,23 @@ class LiteRtDittoAvatarHarness @Inject constructor(
 
         // 3 & 4. 2D-Sliced 4D Warp Network + Decoder Stitch -> 256x256 Bitmaps
         val decoderInputSize = decoder.inputSizes.firstOrNull()
+        // fRef / kpSource are constant across frames and TensorBuffer contents persist between
+        // runs: write them once instead of re-uploading ~8 MB of appearance features per frame.
+        warp.withExecutionLock {
+          writeStaticWarpInputs(warp, fRef, kpSource)
+        }
         for (kpDriving in framesToRender) {
-          writeWarpInputs(warp, fRef, kpDriving, kpSource)
-          warp.run()
-          val warpedFeatures = warp.outputs.first().readFloat()
+          val warpedFeatures = warp.withExecutionLock {
+            writeDynamicWarpInputs(warp, kpDriving)
+            warp.model.run(warp.inputs, warp.outputs)
+            warp.outputs.first().readFloat()
+          }
 
-          decoder.inputs.first().writeFloat(fitToSize(warpedFeatures, decoderInputSize ?: warpedFeatures.size))
-          decoder.run()
-          val rgbOut = decoder.outputs.first().readFloat()
+          val rgbOut = decoder.withExecutionLock {
+            decoder.inputs.first().writeFloat(fitToSize(warpedFeatures, decoderInputSize ?: warpedFeatures.size))
+            decoder.model.run(decoder.inputs, decoder.outputs)
+            decoder.outputs.first().readFloat()
+          }
 
           producedBitmaps += floatChwToBitmap(rgbOut, PORTRAIT_SIZE, PORTRAIT_SIZE)
         }
@@ -426,16 +449,20 @@ class LiteRtDittoAvatarHarness @Inject constructor(
 
       // 5-step accelerated DDIM schedule matching LMDM.setup(sampling_timesteps=5)
       val stepPairs = listOf(999 to 799, 799 to 599, 599 to 399, 399 to 199, 199 to -1)
-      lmdm.inputs[cfIdx].writeFloat(condFrame)
-      lmdm.inputs[condIdx].writeFloat(cond)
+      lmdm.withExecutionLock {
+        lmdm.inputs[cfIdx].writeFloat(condFrame)
+        lmdm.inputs[condIdx].writeFloat(cond)
+      }
 
       for ((tCur, tNext) in stepPairs) {
-        lmdm.inputs[xIdx].writeFloat(x)
-        lmdm.inputs[timeIdx].writeFloat(floatArrayOf(tCur.toFloat()))
-        lmdm.run()
-
-        val out0 = lmdm.outputs[0].readFloat()
-        val out1 = lmdm.outputs.getOrNull(1)?.readFloat() ?: out0
+        val (out0, out1) = lmdm.withExecutionLock {
+          lmdm.inputs[xIdx].writeFloat(x)
+          lmdm.inputs[timeIdx].writeFloat(floatArrayOf(tCur.toFloat()))
+          lmdm.model.run(lmdm.inputs, lmdm.outputs)
+          val first = lmdm.outputs[0].readFloat()
+          val second = lmdm.outputs.getOrNull(1)?.readFloat() ?: first
+          first to second
+        }
         // Wrapper exports (x_start, pred_noise)
         xStart = out0
         val predNoise = out1
@@ -463,12 +490,15 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     }
 
     // Fallback for simplified test graphs with 1 or 2 inputs
-    lmdm.inputs[0].writeFloat(fitToSize(audioFeat, lmdm.inputSizes.getOrElse(0) { audioFeat.size }))
-    if (lmdm.inputs.size > 1 && mRef.isNotEmpty()) {
-      lmdm.inputs[1].writeFloat(fitToSize(mRef, lmdm.inputSizes.getOrElse(1) { mRef.size }))
+    val out = lmdm.withExecutionLock {
+      lmdm.inputs[0].writeFloat(fitToSize(audioFeat, lmdm.inputSizes.getOrElse(0) { audioFeat.size }))
+      if (lmdm.inputs.size > 1 && mRef.isNotEmpty()) {
+        lmdm.inputs[1].writeFloat(fitToSize(mRef, lmdm.inputSizes.getOrElse(1) { mRef.size }))
+      }
+      lmdm.model.run(lmdm.inputs, lmdm.outputs)
+      lmdm.outputs.first().readFloat()
     }
-    lmdm.run()
-    return listOf(lmdm.outputs.first().readFloat())
+    return listOf(out)
   }
 
   private fun pushHubertWindowToHistory(audioFeat: FloatArray): Int {
@@ -501,28 +531,40 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     return cond
   }
 
-  private fun writeWarpInputs(
-    warp: SubgraphSession,
-    fRef: FloatArray,
-    kpDriving: FloatArray,
-    kpSource: FloatArray,
-  ) {
+  private data class WarpInputLayout(val fIdx: Int, val dIdx: Int, val sIdx: Int)
+
+  private fun warpInputLayout(warp: SubgraphSession): WarpInputLayout? {
     if (warp.inputs.size >= 3 && warp.inputSizes.any { it == F_REF_FLOATS }) {
       val fIdx = warp.inputSizes.indexOfFirst { it == F_REF_FLOATS }.takeIf { it >= 0 } ?: 0
       val kpIndices = warp.inputSizes.indices.filter { it != fIdx }
-      val dIdx = kpIndices.getOrElse(0) { 1 }
-      val sIdx = kpIndices.getOrElse(1) { 2 }
-      warp.inputs[fIdx].writeFloat(fitToSize(fRef, warp.inputSizes[fIdx]))
-      warp.inputs[dIdx].writeFloat(fitToSize(kpDriving, warp.inputSizes[dIdx]))
-      warp.inputs[sIdx].writeFloat(fitToSize(kpSource, warp.inputSizes[sIdx]))
+      return WarpInputLayout(fIdx, kpIndices.getOrElse(0) { 1 }, kpIndices.getOrElse(1) { 2 })
+    }
+    return null
+  }
+
+  /** Appearance feature + source keypoints: constant across frames; written once per window. */
+  private fun writeStaticWarpInputs(warp: SubgraphSession, fRef: FloatArray, kpSource: FloatArray) {
+    val layout = warpInputLayout(warp)
+    if (layout != null) {
+      warp.inputs[layout.fIdx].writeFloat(fitToSize(fRef, warp.inputSizes[layout.fIdx]))
+      warp.inputs[layout.sIdx].writeFloat(fitToSize(kpSource, warp.inputSizes[layout.sIdx]))
       return
     }
     warp.inputs[0].writeFloat(fitToSize(fRef, warp.inputSizes.getOrElse(0) { fRef.size }))
-    if (warp.inputs.size > 1) {
-      warp.inputs[1].writeFloat(fitToSize(kpDriving, warp.inputSizes.getOrElse(1) { kpDriving.size }))
-    }
     if (warp.inputs.size > 2) {
       warp.inputs[2].writeFloat(fitToSize(kpSource, warp.inputSizes.getOrElse(2) { kpSource.size }))
+    }
+  }
+
+  /** Driving keypoints: the only warp input that changes frame to frame. */
+  private fun writeDynamicWarpInputs(warp: SubgraphSession, kpDriving: FloatArray) {
+    val layout = warpInputLayout(warp)
+    if (layout != null) {
+      warp.inputs[layout.dIdx].writeFloat(fitToSize(kpDriving, warp.inputSizes[layout.dIdx]))
+      return
+    }
+    if (warp.inputs.size > 1) {
+      warp.inputs[1].writeFloat(fitToSize(kpDriving, warp.inputSizes.getOrElse(1) { kpDriving.size }))
     }
   }
 
@@ -671,13 +713,14 @@ class LiteRtDittoAvatarHarness @Inject constructor(
   ): SubgraphSession {
     val cascade = when {
       preferred == AvatarAccelerator.NPU && isAotNpuTflite(file) ->
-        listOf(AvatarAccelerator.NPU, AvatarAccelerator.CPU)
+        listOf(AvatarAccelerator.NPU)
       preferred == AvatarAccelerator.NPU || preferred == AvatarAccelerator.GPU ->
         listOf(AvatarAccelerator.GPU, AvatarAccelerator.CPU)
       else -> listOf(AvatarAccelerator.CPU)
     }
-    val xnnCacheDir = File(context.codeCacheDir, "litert_ditto_xnnpack").apply { mkdirs() }
+    val xnnCacheDir = File(context.noBackupFilesDir, "litert_ditto_xnnpack").apply { mkdirs() }
     val xnnCache = File(xnnCacheDir, "${file.name}-v1.xnnpack_cache")
+    val gpuCacheDir = File(context.noBackupFilesDir, "litert_ditto_gpu_cache").apply { mkdirs() }
     var lastError: Throwable? = null
 
     for (candidate in cascade) {
@@ -694,7 +737,12 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           if (accel == Accelerator.GPU) {
             // Full FP32 on GPU: the default FP16 path overflows in Ditto's normalisation layers on
             // Tensor G6 (decoder collapses to flat gray, motion extractor returns NaN).
-            gpuOptions = CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
+            gpuOptions = CompiledModel.GpuOptions(
+              precision = CompiledModel.GpuOptions.Precision.FP32,
+              serializationDir = gpuCacheDir.absolutePath,
+              modelCacheKey = "${file.name}-${file.length()}-fp32-v1",
+              serializeProgramCache = true,
+            )
           }
           if (accel == Accelerator.CPU || accel == Accelerator.NPU) {
             cpuOptions = CompiledModel.CpuOptions(
@@ -711,9 +759,15 @@ class LiteRtDittoAvatarHarness @Inject constructor(
           // Input buffers start as uninitialised native memory. Warming up on that garbage made the
           // warp graph compute NaN sampling coordinates and abort intermittently with
           // "Embedding Lookup: index out of bounds", so zero them first.
-          inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
-          if (candidate == AvatarAccelerator.CPU) model.run(inputs, outputs)
-          else synchronized(LiteRtGpuGate) { model.run(inputs, outputs) }
+          if (candidate == AvatarAccelerator.CPU) {
+            inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
+            model.run(inputs, outputs)
+          } else {
+            synchronized(LiteRtGpuGate) {
+              inputs.forEach { buf -> buf.writeFloat(FloatArray(buf.readFloat().size)) }
+              model.run(inputs, outputs)
+            }
+          }
         }
         val inputSizes = inputs.map { buf -> runCatching { buf.readFloat().size }.getOrElse { 0 } }
         val outputSizes = outputs.map { buf -> runCatching { buf.readFloat().size }.getOrElse { 0 } }
@@ -838,10 +892,11 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     val resolvedAccelerator: AvatarAccelerator,
   ) : AutoCloseable {
     /** Runs the graph; GPU sessions go through the process-wide [LiteRtGpuGate]. */
-    fun run() {
-      if (resolvedAccelerator == AvatarAccelerator.CPU) model.run(inputs, outputs)
-      else synchronized(LiteRtGpuGate) { model.run(inputs, outputs) }
-    }
+    inline fun <T> withExecutionLock(block: () -> T): T =
+      if (resolvedAccelerator == AvatarAccelerator.CPU) block()
+      else synchronized(LiteRtGpuGate, block)
+
+    fun run() = withExecutionLock { model.run(inputs, outputs) }
 
     override fun close() {
       inputs.forEach { runCatching { it.close() } }

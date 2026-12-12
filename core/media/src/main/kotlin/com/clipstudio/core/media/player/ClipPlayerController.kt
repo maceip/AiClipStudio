@@ -3,12 +3,15 @@ package com.clipstudio.core.media.player
 import android.content.Context
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.clipstudio.core.media.transformer.ClipTransformerEngine
 import com.clipstudio.core.media.transformer.StudioAudioSegmentKind
 import com.clipstudio.core.media.transformer.StudioAudioSegmentPlan
 import com.clipstudio.core.media.transformer.StudioCompositionPlanner
@@ -49,6 +52,10 @@ class ClipPlayerController @Inject constructor(
   private var exoPlayer: ExoPlayer? = null
   private var tickerJob: Job? = null
   private var currentTrimRange = TrimRange()
+  private var currentMediaUri: String? = null
+  private var currentIsImageMedia: Boolean = false
+  private var currentHasBeats: Boolean = false
+  private var currentResolvedDurationMs: Long = 28_000L
 
   private var audioSegments: List<StudioAudioSegmentPlan> = emptyList()
   private var beatAudioPlayer: MediaPlayer? = null
@@ -74,8 +81,11 @@ class ClipPlayerController @Inject constructor(
           }
 
           override fun onPlaybackStateChanged(playbackState: Int) {
-            val dur = player.duration.takeIf { it > 0 } ?: _state.value.durationMs
-            _state.update { it.copy(durationMs = dur) }
+            if (!currentHasBeats && !currentIsImageMedia) {
+              val dur = player.duration.takeIf { it > 0 } ?: return
+              val nextDuration = maxOf(currentResolvedDurationMs, dur)
+              _state.update { it.copy(durationMs = nextDuration) }
+            }
           }
         },
       )
@@ -135,18 +145,25 @@ class ClipPlayerController @Inject constructor(
       maxOf(fallbackDurationMs, timelinePlan?.totalDurationMs ?: 0L).coerceAtLeast(1_000L)
     }
 
+    val effectiveTrimStart = trimRange.startMs.coerceIn(0L, (resolvedDurationMs - 500L).coerceAtLeast(0L))
     val effectiveTrimEnd = if (beats.isNotEmpty() && trimRange.endMs >= rawTotal && resolvedDurationMs > trimRange.endMs) {
       resolvedDurationMs
     } else {
-      trimRange.endMs.coerceIn(trimRange.startMs + 500L, maxOf(resolvedDurationMs, trimRange.endMs))
+      val upperBound = maxOf(resolvedDurationMs, trimRange.endMs, effectiveTrimStart + 500L)
+      trimRange.endMs.coerceIn(effectiveTrimStart + 500L, upperBound)
     }
-    val effectiveTrimStart = trimRange.startMs.coerceIn(0L, (effectiveTrimEnd - 500L).coerceAtLeast(0L))
     currentTrimRange = TrimRange(effectiveStartMs = effectiveTrimStart, effectiveEndMs = effectiveTrimEnd)
+    currentHasBeats = beats.isNotEmpty()
+    currentResolvedDurationMs = resolvedDurationMs
 
     completedSegmentKey = null
     stopBeatAudio(clearCompleted = true)
 
     if (uriString.isNullOrBlank()) {
+      currentMediaUri = null
+      currentIsImageMedia = false
+      tickerJob?.cancel()
+      tickerJob = null
       exoPlayer?.let { player ->
         runCatching {
           player.pause()
@@ -164,27 +181,34 @@ class ClipPlayerController @Inject constructor(
       }
       if (_state.value.isPlaying) {
         syncAudioAtPosition(_state.value.positionMs, isPlaying = true)
+        startVirtualPlaybackTicker()
       }
       return
     }
 
+    val wasPlaying = _state.value.isPlaying
+    val resolvedUri = resolvePreviewUri(uriString)
+    val resolverMime = runCatching { context.contentResolver.getType(resolvedUri) }.getOrNull()
+    val imageMime = ClipTransformerEngine.inferImageMimeType(uriString, resolverMimeType = resolverMime)
+    currentMediaUri = uriString
+    currentIsImageMedia = imageMime != null
+
     val player = getOrCreatePlayer()
-    val clippedItem = MediaItem.Builder()
-      .setUri(uriString.toUri())
-      .setClippingConfiguration(
-        MediaItem.ClippingConfiguration.Builder()
-          .setStartPositionMs(currentTrimRange.startMs.coerceAtLeast(0L))
-          .setEndPositionMs(currentTrimRange.endMs.coerceAtLeast(currentTrimRange.startMs + 500L))
-          .build(),
-      )
-      .build()
-    player.setMediaItem(clippedItem)
+    val mediaItem = buildPreviewMediaItem(resolvedUri, imageMime, currentTrimRange)
+    player.setMediaItem(mediaItem)
     player.volume = if (hasVoiceover) 0f else 1f
     player.setPlaybackSpeed(_state.value.playbackSpeed)
     player.prepare()
+    if (!wasPlaying) {
+      player.pause()
+    } else {
+      player.play()
+    }
+    startPositionTicker(player)
     _state.update {
       it.copy(
         hasMedia = true,
+        isPlaying = wasPlaying && player.isPlaying,
         durationMs = resolvedDurationMs,
         positionMs = currentTrimRange.startMs.coerceIn(0L, resolvedDurationMs),
         hasVoiceoverAudio = hasVoiceover,
@@ -194,6 +218,42 @@ class ClipPlayerController @Inject constructor(
     if (_state.value.isPlaying) {
       syncAudioAtPosition(_state.value.positionMs, isPlaying = true)
     }
+  }
+
+  private fun resolvePreviewUri(pathOrUri: String): Uri =
+    if (
+      pathOrUri.startsWith("content://") ||
+      pathOrUri.startsWith("file://") ||
+      pathOrUri.startsWith("android.resource://") ||
+      pathOrUri.startsWith("http://") ||
+      pathOrUri.startsWith("https://")
+    ) {
+      pathOrUri.toUri()
+    } else {
+      Uri.fromFile(File(pathOrUri))
+    }
+
+  @OptIn(UnstableApi::class)
+  private fun buildPreviewMediaItem(
+    uri: Uri,
+    imageMime: String?,
+    trim: TrimRange,
+  ): MediaItem = if (imageMime != null) {
+    MediaItem.Builder()
+      .setUri(uri)
+      .setMimeType(imageMime)
+      .setImageDurationMs(trim.durationMs.coerceAtLeast(1_000L))
+      .build()
+  } else {
+    MediaItem.Builder()
+      .setUri(uri)
+      .setClippingConfiguration(
+        MediaItem.ClippingConfiguration.Builder()
+          .setStartPositionMs(trim.startMs.coerceAtLeast(0L))
+          .setEndPositionMs(trim.endMs.coerceAtLeast(trim.startMs + 500L))
+          .build(),
+      )
+      .build()
   }
 
   private fun TrimRange(effectiveStartMs: Long, effectiveEndMs: Long): TrimRange =
@@ -246,9 +306,40 @@ class ClipPlayerController @Inject constructor(
     _state.update { it.copy(playbackSpeed = safeSpeed) }
   }
 
+  fun pause() {
+    val player = exoPlayer
+    if (player != null && _state.value.hasMedia) {
+      if (player.isPlaying) {
+        player.pause()
+      }
+    } else {
+      tickerJob?.cancel()
+    }
+    stopBeatAudio(clearCompleted = false)
+    _state.update { it.copy(isPlaying = false) }
+  }
+
+  @OptIn(UnstableApi::class)
   fun updateTrimBounds(trimRange: TrimRange) {
+    val previousTrim = currentTrimRange
     currentTrimRange = trimRange
     val clamped = _state.value.positionMs.coerceIn(trimRange.startMs, trimRange.endMs)
+    val player = exoPlayer
+    val mediaUri = currentMediaUri
+    if (player != null && _state.value.hasMedia && mediaUri != null && previousTrim != trimRange) {
+      val wasPlaying = player.isPlaying
+      val resolvedUri = resolvePreviewUri(mediaUri)
+      val imageMime = if (currentIsImageMedia) {
+        val resolverMime = runCatching { context.contentResolver.getType(resolvedUri) }.getOrNull()
+        ClipTransformerEngine.inferImageMimeType(mediaUri, resolverMimeType = resolverMime)
+      } else {
+        null
+      }
+      player.setMediaItem(buildPreviewMediaItem(resolvedUri, imageMime, trimRange))
+      player.prepare()
+      player.seekTo((clamped - trimRange.startMs).coerceAtLeast(0L))
+      if (wasPlaying) player.play()
+    }
     _state.update { it.copy(positionMs = clamped) }
     if (_state.value.isPlaying) {
       syncAudioAtPosition(clamped, isPlaying = true)
@@ -294,14 +385,19 @@ class ClipPlayerController @Inject constructor(
       var created: MediaPlayer? = null
       val started = runCatching {
         created = MediaPlayer().apply {
+          val self = this
           setDataSource(wavFile.absolutePath)
           setOnCompletionListener {
-            completedSegmentKey = segKey
-            stopBeatAudio(clearCompleted = false)
+            if (beatAudioPlayer === self) {
+              completedSegmentKey = segKey
+              stopBeatAudio(clearCompleted = false)
+            }
           }
           setOnErrorListener { _, _, _ ->
-            completedSegmentKey = segKey
-            stopBeatAudio(clearCompleted = false)
+            if (beatAudioPlayer === self) {
+              completedSegmentKey = segKey
+              stopBeatAudio(clearCompleted = false)
+            }
             true
           }
           prepare()
@@ -382,9 +478,13 @@ class ClipPlayerController @Inject constructor(
   private fun startVirtualPlaybackTicker() {
     tickerJob?.cancel()
     tickerJob = scope.launch {
+      var lastTickMs = SystemClock.elapsedRealtime()
       while (isActive && _state.value.isPlaying) {
         delay(50L)
-        val step = (50L * _state.value.playbackSpeed).toLong().coerceAtLeast(16L)
+        val nowMs = SystemClock.elapsedRealtime()
+        val elapsedMs = (nowMs - lastTickMs).coerceIn(16L, 250L)
+        lastTickMs = nowMs
+        val step = (elapsedMs * _state.value.playbackSpeed).toLong().coerceAtLeast(16L)
         var wrappedToStart = false
         var updatedPos = _state.value.positionMs
         _state.update { current ->

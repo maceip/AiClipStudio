@@ -75,6 +75,7 @@ fun VoiceRecordScreenContent(
   val allSpoken = beats.isNotEmpty() && spoken == beats.size
   val working = uiState.isSynthesizingTts
   val hasClone = uiState.clonedVoicePath != null
+  val needsClone = uiState.selectedVoice == NeuralVoiceOption.MING_3_0 && !hasClone
   var editingBeatId by remember(clip?.id) { mutableStateOf<String?>(null) }
   var editingDraft by remember(clip?.id) { mutableStateOf("") }
 
@@ -119,7 +120,7 @@ fun VoiceRecordScreenContent(
 
       item {
         when {
-          !hasClone -> StudioHairlineCard(modifier = Modifier.fillMaxWidth().testTag("voice_needs_clone")) {
+          needsClone -> StudioHairlineCard(modifier = Modifier.fillMaxWidth().testTag("voice_needs_clone")) {
             Column(Modifier.padding(StudioSpacing.md), verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
               Text("Clone your voice first", style = MaterialTheme.typography.titleMedium)
               Text(
@@ -155,7 +156,14 @@ fun VoiceRecordScreenContent(
             Column(Modifier.padding(StudioSpacing.md), verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
                 Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(28.dp))
-                Text("All ${beats.size} beats are spoken in your voice", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  text = if (hasClone && uiState.selectedVoice == NeuralVoiceOption.MING_3_0) {
+                    "All ${beats.size} beats are spoken in your voice"
+                  } else {
+                    "All ${beats.size} beats are spoken"
+                  },
+                  style = MaterialTheme.typography.titleMedium,
+                )
               }
               if (showAvatarStepAction) {
                 ExpressivePrimaryButton(
@@ -186,7 +194,11 @@ fun VoiceRecordScreenContent(
           }
 
           else -> ExpressivePrimaryButton(
-            text = "Speak all beats in my voice",
+            text = if (uiState.selectedVoice == NeuralVoiceOption.MING_3_0) {
+              "Speak all beats in my voice"
+            } else {
+              "Speak all beats (${uiState.selectedVoice.label})"
+            },
             icon = Icons.Outlined.Mic,
             onClick = onSpeakAll,
             enabled = beats.isNotEmpty(),
@@ -307,14 +319,19 @@ fun VoiceRecordScreenContent(
                 }
               }
               if (showAvatarStepAction && !working) {
+                val isRecordingThisBeat = uiState.recorderState.isRecording && uiState.selectedBeatId == beat.id
                 IconButton(
                   onClick = { onRecordBeat(beat) },
                   modifier = Modifier.size(44.dp).testTag("voice_mic_record_beat_${beat.orderIndex}"),
                 ) {
                   Icon(
-                    Icons.Outlined.Mic,
-                    contentDescription = "Record beat ${index + 1} with mic",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    imageVector = if (isRecordingThisBeat) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                    contentDescription = if (isRecordingThisBeat) {
+                      "Stop recording beat ${index + 1}"
+                    } else {
+                      "Record beat ${index + 1} with mic"
+                    },
+                    tint = if (isRecordingThisBeat) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
               }
@@ -326,7 +343,7 @@ fun VoiceRecordScreenContent(
                   )
                 }
               }
-              if (hasClone && !working) {
+              if (!needsClone && !working) {
                 ExpressiveOutlinedPillButton(
                   text = if (wav != null) "Redo" else "Speak",
                   onClick = { onSpeakBeat(beat) },

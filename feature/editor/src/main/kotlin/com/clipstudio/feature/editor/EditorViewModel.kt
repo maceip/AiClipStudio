@@ -47,6 +47,7 @@ data class TimelineSnapshot(
 
 data class EditorUiState(
   val clip: ClipProject? = null,
+  val isLoaded: Boolean = false,
   val playerState: ClipPlayerState = ClipPlayerState(),
   val trimRange: TrimRange = TrimRange(),
   val attachedAssets: List<BrollAsset> = emptyList(),
@@ -166,7 +167,7 @@ class EditorViewModel @Inject constructor(
   private var filmstripJob: Job? = null
   private var lastExtractedUri: String? = null
   private var lastCloneProfile: CreatorCloneProfile? = null
-  private var lastDecodedPortraitPath: String? = null
+  private var lastDecodedPortraitKey: String? = null
 
   private val undoStack = ArrayDeque<TimelineSnapshot>()
   private val redoStack = ArrayDeque<TimelineSnapshot>()
@@ -307,10 +308,8 @@ class EditorViewModel @Inject constructor(
           ideaPrompt = clip.ideaPrompt,
           deskTag = clip.deskTag,
           beats = sanitized,
+          clearVoiceoverBeatIds = changedNarrationIds,
         )
-        changedNarrationIds.forEach { beatId ->
-          clipRepository.attachBeatVoiceover(clip.id, beatId, null)
-        }
       }
       _uiState.update {
         it.copy(
@@ -595,7 +594,9 @@ class EditorViewModel @Inject constructor(
       ) { clip, assets, playerState, cloneProfile ->
         BoundTuple(clip, assets, playerState, cloneProfile)
       }.collect { (clip, assets, playerState, cloneProfile) ->
-        if (clip != null) {
+        if (clip == null) {
+          _uiState.update { it.copy(clip = null, isLoaded = true, playerState = playerState) }
+        } else {
           val previousClip = _uiState.value.clip
           val savedUnsaved = savedStateHandle.get<Boolean>(KEY_HAS_UNSAVED_TRIM) == true
           val savedStart = savedStateHandle.get<Long>(KEY_TRIM_START_MS)
@@ -632,17 +633,6 @@ class EditorViewModel @Inject constructor(
             }
           }
 
-          val clearedFilmstrip = if (clip.sourceVideoUri.isNullOrBlank()) {
-            lastExtractedUri = null
-            emptyList()
-          } else {
-            if (clip.sourceVideoUri != lastExtractedUri) {
-              lastExtractedUri = clip.sourceVideoUri
-              extractFilmstrip(clip.sourceVideoUri, clip.totalDurationMs)
-            }
-            _uiState.value.filmstripFrames
-          }
-
           val attached = assets.filter {
             it.id in clip.attachedOverlayIds ||
               (!clip.sourceVideoUri.isNullOrBlank() && it.mediaUri == clip.sourceVideoUri)
@@ -673,11 +663,11 @@ class EditorViewModel @Inject constructor(
             } ?: clip.beats.firstOrNull()?.id
             current.copy(
               clip = clip,
+              isLoaded = true,
               playerState = playerState,
               trimRange = resolvedTrim,
               hasUnsavedTrim = current.hasUnsavedTrim || savedUnsaved,
               attachedAssets = attached,
-              filmstripFrames = clearedFilmstrip,
               selectedBeatId = nextSelectedBeat,
               avatarEnrolledOnDisk = metadata?.enrolled ?: current.avatarEnrolledOnDisk,
               avatarPortraitPngPath = if (metadata != null) metadata.portraitPath else current.avatarPortraitPngPath,
@@ -706,18 +696,22 @@ class EditorViewModel @Inject constructor(
     val clonePortrait = cloneProfile.avatarPortraitPngPath?.takeIf { File(it).isFile }
     val enrolled = effectiveProfile != null || cloneProfile.hasVideoClone
     val portraitPath = portraitFile?.absolutePath ?: clonePortrait
+    val portraitCacheKey = portraitPath?.let { path ->
+      val f = File(path)
+      "$path:${f.lastModified()}:${f.length()}"
+    }
     val portraitBitmap = when {
       portraitPath == null -> {
-        lastDecodedPortraitPath = null
+        lastDecodedPortraitKey = null
         null
       }
-      portraitPath == lastDecodedPortraitPath &&
+      portraitCacheKey == lastDecodedPortraitKey &&
         _uiState.value.avatarPortraitBitmap?.let { !it.isRecycled } == true -> {
         _uiState.value.avatarPortraitBitmap
       }
       else -> {
         val decoded = runCatching { BitmapFactory.decodeFile(portraitPath) }.getOrNull()
-        lastDecodedPortraitPath = portraitPath
+        lastDecodedPortraitKey = portraitCacheKey
         decoded
       }
     }
@@ -807,42 +801,56 @@ class EditorViewModel @Inject constructor(
   }
 
   private fun enqueueRender() {
-    val clip = _uiState.value.clip ?: return
-    val speed = _uiState.value.playerState.playbackSpeed.coerceIn(0.5f, 2.0f)
+    val current = _uiState.value
+    val clip = current.clip ?: return
+    if (current.isEnqueuingRender) return
+    val speed = current.playerState.playbackSpeed.coerceIn(0.5f, 2.0f)
+    val burnInLowerThird = current.burnInLowerThird
+    val autoCaptionsEnabled = current.autoCaptionsEnabled
+    val resolution = current.selectedResolution
+    val frameRate = current.selectedFrameRate
+    val trimToCommit = if (current.hasUnsavedTrim) current.trimRange else null
+    _uiState.update { it.copy(isEnqueuingRender = true) }
     viewModelScope.launch {
-      _uiState.update { it.copy(isEnqueuingRender = true) }
-      val settings = withContext(NonCancellable) {
-        if (_uiState.value.hasUnsavedTrim) {
-          clipRepository.updateTrimRange(clip.id, _uiState.value.trimRange)
+      try {
+        withContext(NonCancellable) {
+          if (trimToCommit != null) {
+            clipRepository.updateTrimRange(clip.id, trimToCommit)
+          }
+          if (clip.playbackSpeed != speed) {
+            clipRepository.updatePlaybackSpeed(clip.id, speed)
+          }
+          renderScheduler.enqueueRender(
+            clipId = clip.id,
+            clipTitle = clip.title,
+            resolution = resolution,
+            frameRate = frameRate,
+            burnInLowerThird = burnInLowerThird,
+            playbackSpeed = speed,
+            autoCaptionsEnabled = autoCaptionsEnabled,
+          )
         }
-        if (clip.playbackSpeed != speed) {
-          clipRepository.updatePlaybackSpeed(clip.id, speed)
+        savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
+        _uiState.update {
+          it.copy(
+            isEnqueuingRender = false,
+            hasUnsavedTrim = false,
+            isTrimHandleActive = false,
+            showExportSheet = false,
+            burnInLowerThird = burnInLowerThird,
+            autoCaptionsEnabled = autoCaptionsEnabled,
+            statusMessage = "Render queued in WorkManager",
+          )
         }
-        val currentSettings = settingsRepository.settings.first()
-        renderScheduler.enqueueRender(
-          clipId = clip.id,
-          clipTitle = clip.title,
-          resolution = _uiState.value.selectedResolution,
-          frameRate = _uiState.value.selectedFrameRate,
-          burnInLowerThird = currentSettings.burnInLowerThird,
-          playbackSpeed = speed,
-          autoCaptionsEnabled = currentSettings.autoCaptionsEnabled,
-        )
-        currentSettings
+        _effects.emit(EditorEffect.NavigateToRenderQueue)
+      } catch (t: Throwable) {
+        _uiState.update {
+          it.copy(
+            isEnqueuingRender = false,
+            statusMessage = t.message ?: "Failed to queue render",
+          )
+        }
       }
-      savedStateHandle[KEY_HAS_UNSAVED_TRIM] = false
-      _uiState.update {
-        it.copy(
-          isEnqueuingRender = false,
-          hasUnsavedTrim = false,
-          isTrimHandleActive = false,
-          showExportSheet = false,
-          burnInLowerThird = settings.burnInLowerThird,
-          autoCaptionsEnabled = settings.autoCaptionsEnabled,
-          statusMessage = "Render queued in WorkManager",
-        )
-      }
-      _effects.emit(EditorEffect.NavigateToRenderQueue)
     }
   }
 

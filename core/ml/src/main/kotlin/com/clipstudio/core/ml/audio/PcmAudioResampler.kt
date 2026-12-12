@@ -28,26 +28,40 @@ object PcmAudioResampler {
   fun parsePcm16MonoWav(file: File): DecodedMonoWav {
     val bytes = file.readBytes()
     require(bytes.size > 44) { "WAV file too small (${bytes.size} bytes): ${file.name}" }
+    require(
+      String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+        String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE",
+    ) { "Invalid RIFF/WAVE header: ${file.name}" }
     val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     var sampleRate = 24_000
     var channels = 1
+    var audioFormat = 1
+    var bitsPerSample = 16
     var dataOffset = 44
     var dataLength = bytes.size - 44
 
-    var pos = 12
-    while (pos + 8 <= bytes.size) {
-      val id = String(bytes, pos, 4, Charsets.US_ASCII)
-      val size = buf.getInt(pos + 4).coerceAtLeast(0)
-      val body = pos + 8
-      if (id == "fmt " && body + 16 <= bytes.size) {
-        channels = buf.getShort(body + 2).toInt().coerceIn(1, 2)
-        sampleRate = buf.getInt(body + 4).coerceIn(8_000, 96_000)
-      } else if (id == "data" && body <= bytes.size) {
-        dataOffset = body
-        dataLength = minOf(size, bytes.size - body)
+    var pos = 12L
+    val totalLen = bytes.size.toLong()
+    while (pos + 8L <= totalLen) {
+      val posInt = pos.toInt()
+      val id = String(bytes, posInt, 4, Charsets.US_ASCII)
+      val size = buf.getInt(posInt + 4).toLong() and 0xFFFFFFFFL
+      val body = pos + 8L
+      if (id == "fmt " && size >= 16L && body + 16L <= totalLen) {
+        val bodyInt = body.toInt()
+        audioFormat = buf.getShort(bodyInt).toInt() and 0xFFFF
+        channels = buf.getShort(bodyInt + 2).toInt().coerceIn(1, 2)
+        sampleRate = buf.getInt(bodyInt + 4).coerceIn(8_000, 96_000)
+        bitsPerSample = buf.getShort(bodyInt + 14).toInt() and 0xFFFF
+      } else if (id == "data" && body <= totalLen) {
+        dataOffset = body.toInt()
+        dataLength = minOf(size, totalLen - body).toInt()
         break
       }
-      pos = body + size + (size and 1)
+      pos = body + size + (size and 1L)
+    }
+    require(audioFormat == 1 && bitsPerSample == 16) {
+      "Unsupported WAV encoding (format=$audioFormat, bits=$bitsPerSample); expected 16-bit PCM"
     }
 
     val totalFrames = dataLength / (2 * channels)

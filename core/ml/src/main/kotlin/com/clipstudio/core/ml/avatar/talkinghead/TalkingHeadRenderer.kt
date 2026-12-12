@@ -3,8 +3,10 @@ package com.clipstudio.core.ml.avatar.talkinghead
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.clipstudio.core.ml.harness.DeviceSocFamily
 import com.clipstudio.core.ml.harness.LiteRtGpuGate
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
+import com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver
 import com.clipstudio.core.model.AvatarAccelerator
 import com.clipstudio.core.model.DittoSubgraphSlot
 import com.google.ai.edge.litert.Accelerator
@@ -77,18 +79,30 @@ class TalkingHeadRenderer(
   private val context: Context,
   private val resolveGraph: (DittoSubgraphSlot) -> File?,
   private val preferredAccelerator: AvatarAccelerator = AvatarAccelerator.GPU,
+  private val resolveGenericGraph: ((DittoSubgraphSlot) -> File?)? = null,
+  private val socFamily: DeviceSocFamily = DeviceSocFamily.GENERIC_ARM64,
 ) {
   constructor(
     context: Context,
     harnessRegistry: ModelHarnessRegistry,
     preferredAccelerator: AvatarAccelerator = AvatarAccelerator.GPU,
-  ) : this(context, { slot -> harnessRegistry.resolveDittoSubgraphFile(slot) }, preferredAccelerator)
+  ) : this(
+    context = context,
+    resolveGraph = { slot -> harnessRegistry.resolveDittoSubgraphFile(slot) },
+    preferredAccelerator = preferredAccelerator,
+    resolveGenericGraph = { slot -> harnessRegistry.resolveDittoSubgraphFile(slot, allowSocAot = false) },
+    socFamily = harnessRegistry.detectDeviceSocFamily(),
+  )
 
   constructor(
     context: Context,
     modelDir: File,
     preferredAccelerator: AvatarAccelerator = AvatarAccelerator.GPU,
-  ) : this(context, { slot -> File(modelDir, slot.fileName).takeIf { it.isFile } }, preferredAccelerator)
+  ) : this(
+    context = context,
+    resolveGraph = { slot -> File(modelDir, slot.fileName).takeIf { it.isFile } },
+    preferredAccelerator = preferredAccelerator,
+  )
 
   private val renderMutex = Mutex()
 
@@ -96,16 +110,18 @@ class TalkingHeadRenderer(
    * @param profileDir `filesDir/enrollments/avatar/<profileId>` (holds `f_ref.bin`, `m_ref.bin`, `c_ref.bin`, `cropped_256.png`)
    * @param speechWav integer PCM WAV, any sample rate, mono or multi-channel
    * @param outDir receives the frames; earlier frame files of this renderer in it are removed first
-   * @param samplingSteps diffusion steps per 80-frame window; 50 is the upstream / reference default
+   * @param samplingSteps diffusion steps per 80-frame window; upstream reference default is 50,
+   *   the app default ([DittoHostMath.DEFAULT_SAMPLING_STEPS]) is 25
    * @param seed fixes the diffusion noise and blink timing (null = different every render)
-   * @param onProgress called on the render thread: once with (0, total), then after every finished frame
+   * @param onProgress called once with (0, total), then after every finished frame; may arrive on
+   *   the decoder worker thread, so handlers must be thread-safe
    */
   suspend fun render(
     profileDir: File,
     speechWav: File,
     outDir: File,
     samplingSteps: Int = DittoHostMath.DEFAULT_SAMPLING_STEPS,
-    frameFormat: TalkingHeadFrameFormat = TalkingHeadFrameFormat.PNG,
+    frameFormat: TalkingHeadFrameFormat = TalkingHeadFrameFormat.JPEG,
     seed: Long? = null,
     onStage: (TalkingHeadStage) -> Unit = {},
     onProgress: (framesDone: Int, framesTotal: Int) -> Unit,
@@ -154,7 +170,7 @@ class TalkingHeadRenderer(
       val consts = context.assets.open(DittoConsts.ASSET_BLOB).use { blob ->
         context.assets.open(DittoConsts.ASSET_MANIFEST).use { manifest -> DittoConsts.load(blob, manifest) }
       }
-      val env = Environment.create()
+      val env = NpuDispatchDirectoryResolver.createEnvironment(context, socFamily)
       try {
         // S0
         onStage(TalkingHeadStage.READING_AUDIO)
@@ -179,9 +195,7 @@ class TalkingHeadRenderer(
           listOf(DittoHostMath.HUBERT_TFLITE_IN), listOf(DittoHostMath.HUBERT_ENC_FRAMES * DittoHostMath.HUBERT_DIM)).use { hubert ->
           DittoHostMath.hubertFeatures(pcm16k, n) { chunk ->
             ctx.ensureActive()
-            hubert.input(0).writeFloat(chunk)
-            hubert.run()
-            hubert.readOutput(0)
+            hubert.execute(chunk)[0]
           }
         }
 
@@ -201,13 +215,9 @@ class TalkingHeadRenderer(
             condAll = condAll,
             lmdm = { x, condFrame, cond, t ->
               ctx.ensureActive()
-              lmdm.input(0).writeFloat(x)
-              lmdm.input(1).writeFloat(condFrame)
-              lmdm.input(2).writeFloat(cond)
               tBuf[0] = t
-              lmdm.input(3).writeFloat(tBuf)
-              lmdm.run()
-              LmdmPrediction(lmdm.readOutput(0), lmdm.readOutput(1))
+              val outs = lmdm.execute(x, condFrame, cond, tBuf)
+              LmdmPrediction(outs[0], outs[1])
             },
             consts = consts,
             schedule = schedule,
@@ -227,33 +237,77 @@ class TalkingHeadRenderer(
         onStage(TalkingHeadStage.DRAWING_FRAMES)
         val size = DittoHostMath.NET_SIZE
         val featFloats = 256 * 64 * 64
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        try {
-          open(env, DittoSubgraphSlot.WARP_NETWORK, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator,
-            listOf(F_S_FLOATS, DittoHostMath.KP_FLOATS, DittoHostMath.KP_FLOATS), listOf(featFloats)).use { warp ->
-            open(env, DittoSubgraphSlot.DECODER_STITCH, gpuOrCpu(), listOf(featFloats), listOf(3 * size * size)).use { decoder ->
+        open(env, DittoSubgraphSlot.WARP_NETWORK, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator,
+          listOf(F_S_FLOATS, DittoHostMath.KP_FLOATS, DittoHostMath.KP_FLOATS), listOf(featFloats)).use { warp ->
+          open(env, DittoSubgraphSlot.DECODER_STITCH, gpuOrCpu(), listOf(featFloats), listOf(3 * size * size)).use { decoder ->
+            // fS and xS never change across frames and TensorBuffer contents persist between runs:
+            // uploading both only once removes ~8 MB of host->buffer writes per frame.
+            // NOTE graph argument order: (feature, DRIVING keypoints, SOURCE keypoints)
+            warp.writeInput(0, portrait.fS)
+            warp.writeInput(2, src.xS)
+
+            // Pipeline: warp (CPU XNNPACK) on this render thread, decoder (GPU) + frame encode/IO
+            // on a dedicated worker. Bounded queue gives backpressure at depth 2.
+            val pipeExec = Executors.newSingleThreadExecutor { r ->
+              Thread(r, "clipstudio-talkinghead-decode").apply { isDaemon = true }
+            }
+            val queue = java.util.concurrent.ArrayBlockingQueue<FloatArray?>(2)
+            val workerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val workerBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val worker = pipeExec.submit(
+              Runnable {
+                var frameIndex = 0
+                while (true) {
+                  val feat = queue.take() ?: break // null poison pill ends the worker
+                  try {
+                    val rgb = decoder.execute(feat)[0]
+                    val argb = DittoHostMath.renderToArgb(rgb, size, size)
+                    workerBitmap.setPixels(argb, 0, size, 0, 0, size, size)
+                    synchronized(written) { written += writeFrame(workerBitmap, frameIndex) }
+                    onProgress(frameIndex + 1, n)
+                    frameIndex++
+                  } catch (t: Throwable) {
+                    workerError.compareAndSet(null, t)
+                    break
+                  }
+                }
+              },
+            )
+            try {
               for (i in 0 until n) {
                 ctx.ensureActive()
+                workerError.get()?.let { throw it }
                 val row = blink[i % blink.size]
                 val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
                 val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(motion, i), d0, deltaEye, scaleRatio)
                 for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
-                // NOTE graph argument order: (feature, DRIVING keypoints, SOURCE keypoints)
-                warp.input(0).writeFloat(portrait.fS)
-                warp.input(1).writeFloat(xD)
-                warp.input(2).writeFloat(src.xS)
-                warp.run()
-                decoder.input(0).writeFloat(warp.readOutput(0))
-                decoder.run()
-                val argb = DittoHostMath.renderToArgb(decoder.readOutput(0), size, size)
-                bitmap.setPixels(argb, 0, size, 0, 0, size, size)
-                written += writeFrame(bitmap, i)
-                onProgress(i + 1, n)
+                val feat = warp.executeSingleInput(1, xD)[0]
+                // Bounded queue: if the decoder worker died, never block forever on a full queue.
+                while (!queue.offer(feat, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                  workerError.get()?.let { throw it }
+                  ctx.ensureActive()
+                }
               }
+            } finally {
+              // Never deadlock on a full queue if the decoder worker already exited with an error or cancellation.
+              if (workerError.get() == null) {
+                if (!queue.offer(null, 5, java.util.concurrent.TimeUnit.SECONDS)) {
+                  worker.cancel(true)
+                }
+              } else {
+                queue.clear()
+                worker.cancel(true)
+              }
+              pipeExec.shutdown()
+              val finished = runCatching { worker.get(30, java.util.concurrent.TimeUnit.SECONDS) }.isSuccess
+              if (!finished) {
+                worker.cancel(true)
+                pipeExec.shutdownNow()
+              }
+              workerBitmap.recycle()
             }
+            workerError.get()?.let { throw it }
           }
-        } finally {
-          bitmap.recycle()
         }
 
         return RenderedTalkingHead(
@@ -334,17 +388,14 @@ class TalkingHeadRenderer(
       val netIn = DittoHostMath.argbToNchw01(pixels)
       ctx.ensureActive()
       val fS = open(env, DittoSubgraphSlot.APPEARANCE_EXTRACTOR, gpuOrCpu(), listOf(netIn.size), listOf(F_S_FLOATS)).use { g ->
-        g.input(0).writeFloat(netIn)
-        g.run()
-        g.readOutput(0)
+        g.execute(netIn)[0]
       }
       ctx.ensureActive()
       val kp = DittoHostMath.KP_FLOATS
       val (condFrame, kpSource, kpCanonical) = open(env, DittoSubgraphSlot.MOTION_EXTRACTOR, gpuOrCpu(),
         listOf(netIn.size), listOf(DittoHostMath.MOTION_DIM, kp, kp)).use { g ->
-        g.input(0).writeFloat(netIn)
-        g.run()
-        Triple(g.readOutput(0), g.readOutput(1), g.readOutput(2))
+        val outs = g.execute(netIn)
+        Triple(outs[0], outs[1], outs[2])
       }
       val mismatch = sourceKeypointMismatch(condFrame, kpSource, kpCanonical)
       check(mismatch <= SOURCE_KP_TOLERANCE) {
@@ -402,6 +453,10 @@ class TalkingHeadRenderer(
      * Opens one graph the way `LiteRtDittoAvatarHarness.compileSubgraph` does (GPU FP32 with a CPU/XNNPACK fallback,
      * or CPU only), but binds its tensors by signature name and checks every tensor size against the reference.
      */
+    private fun isAotNpuFile(file: File): Boolean =
+      file.name.contains("_MediaTek_MT6991", ignoreCase = true) ||
+        file.name.contains("_Google_Tensor_G6", ignoreCase = true)
+
     private fun open(
       env: Environment,
       slot: DittoSubgraphSlot,
@@ -409,28 +464,66 @@ class TalkingHeadRenderer(
       inputFloats: List<Int>,
       outputFloats: List<Int>,
     ): Graph {
-      val file = resolveGraph(slot)
+      val primaryFile = resolveGraph(slot)
         ?: throw IllegalStateException("The talking-head model is not installed on this phone yet (${slot.fileName}).")
-      check(ModelHarnessRegistry.hasValidTfliteHeader(file)) { "The talking-head model file is damaged (${slot.fileName})." }
-      val cascade = when (preferred) {
-        AvatarAccelerator.NPU, AvatarAccelerator.GPU -> listOf(AvatarAccelerator.GPU, AvatarAccelerator.CPU)
-        AvatarAccelerator.CPU -> listOf(AvatarAccelerator.CPU)
+      check(ModelHarnessRegistry.hasValidTfliteHeader(primaryFile)) { "The talking-head model file is damaged (${slot.fileName})." }
+
+      val persistentBase = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
+      val xnnCacheDir = File(persistentBase, "litert_ditto_xnnpack").apply { mkdirs() }
+      val gpuCacheDir = File(persistentBase, "litert_ditto_gpu_cache").apply { mkdirs() }
+
+      val attempts: List<Pair<File, AvatarAccelerator>> = buildList {
+        if (isAotNpuFile(primaryFile)) {
+          add(primaryFile to AvatarAccelerator.NPU)
+          val generic = resolveGenericGraph?.invoke(slot)
+          if (generic != null && generic.absolutePath != primaryFile.absolutePath && ModelHarnessRegistry.hasValidTfliteHeader(generic)) {
+            when (preferred) {
+              AvatarAccelerator.NPU, AvatarAccelerator.GPU -> {
+                add(generic to AvatarAccelerator.GPU)
+                add(generic to AvatarAccelerator.CPU)
+              }
+              AvatarAccelerator.CPU -> add(generic to AvatarAccelerator.CPU)
+            }
+          }
+        } else {
+          when (preferred) {
+            AvatarAccelerator.NPU, AvatarAccelerator.GPU -> {
+              add(primaryFile to AvatarAccelerator.GPU)
+              add(primaryFile to AvatarAccelerator.CPU)
+            }
+            AvatarAccelerator.CPU -> add(primaryFile to AvatarAccelerator.CPU)
+          }
+        }
       }
-      val xnnCacheDir = File(context.codeCacheDir, "litert_ditto_xnnpack").apply { mkdirs() }
-      val xnnCache = File(xnnCacheDir, "${file.name}-v1.xnnpack_cache")
+
       var lastError: Throwable? = null
-      for (candidate in cascade) {
+      for ((file, candidate) in attempts) {
         var model: CompiledModel? = null
         val inputs = ArrayList<TensorBuffer>()
         val outputs = ArrayList<TensorBuffer>()
         try {
           val onGpu = candidate == AvatarAccelerator.GPU
-          val options = CompiledModel.Options(if (onGpu) Accelerator.GPU else Accelerator.CPU).apply {
+          val xnnCache = File(xnnCacheDir, "${file.name}-v1.xnnpack_cache")
+          val accel = when (candidate) {
+            AvatarAccelerator.NPU -> Accelerator.NPU
+            AvatarAccelerator.GPU -> Accelerator.GPU
+            AvatarAccelerator.CPU -> Accelerator.CPU
+          }
+          val options = CompiledModel.Options(accel).apply {
             if (onGpu) {
               // FP32: the default FP16 path overflows in Ditto's normalisation layers on Tensor G6
-              gpuOptions = CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
+              gpuOptions = CompiledModel.GpuOptions(
+                precision = CompiledModel.GpuOptions.Precision.FP32,
+                serializationDir = gpuCacheDir.absolutePath,
+                modelCacheKey = "${file.name}_${file.length()}_fp32",
+                serializeProgramCache = true,
+              )
             } else {
-              cpuOptions = CompiledModel.CpuOptions(numThreads = 4, xnnPackFlags = 0x23, xnnPackWeightCachePath = xnnCache.absolutePath)
+              cpuOptions = CompiledModel.CpuOptions(
+                numThreads = 4,
+                xnnPackFlags = 0x23,
+                xnnPackWeightCachePath = xnnCache.absolutePath,
+              )
             }
           }
           val m = CompiledModel.create(file.absolutePath, options, env)
@@ -439,11 +532,9 @@ class TalkingHeadRenderer(
           for (i in outputFloats.indices) outputs += m.createOutputBuffer("output_$i", SIGNATURE)
           val graph = Graph(slot.fileName, m, inputs, outputs, inputFloats, outputFloats, onGpu)
           graph.checkSizes()
-          if (onGpu) {
-            // Same probe the harness does: one run on zeroed inputs, so a GPU delegate that cannot execute the
-            // graph falls back to CPU here instead of failing in the middle of the render.
-            for (i in inputFloats.indices) inputs[i].writeFloat(FloatArray(inputFloats[i]))
-            graph.runRaw()
+          if (onGpu || candidate == AvatarAccelerator.NPU) {
+            // Probe once on zeroed inputs so a delegate that cannot execute the graph falls back cleanly.
+            graph.probeZeroInputs()
           }
           accelerators[slot.fileName] = candidate
           calls.putIfAbsent(slot.fileName, 0)
@@ -472,36 +563,76 @@ class TalkingHeadRenderer(
       private val inputMap = inputs.indices.associate { "args_$it" to inputs[it] }
       private val outputMap = outputs.indices.associate { "output_$it" to outputs[it] }
 
-      fun input(i: Int): TensorBuffer = inputs[i]
-
       fun checkSizes() {
-        for (i in inputs.indices) {
-          val got = inputs[i].readFloat().size
-          if (got != inputFloats[i]) throw TensorSizeMismatch("$name input args_$i holds $got values, expected ${inputFloats[i]}.")
+        val block = {
+          for (i in inputs.indices) {
+            val got = inputs[i].readFloat().size
+            if (got != inputFloats[i]) throw TensorSizeMismatch("$name input args_$i holds $got values, expected ${inputFloats[i]}.")
+          }
+          for (i in outputs.indices) {
+            val got = outputs[i].readFloat().size
+            if (got != outputFloats[i]) throw TensorSizeMismatch("$name output output_$i holds $got values, expected ${outputFloats[i]}.")
+          }
         }
-        for (i in outputs.indices) {
-          val got = outputs[i].readFloat().size
-          if (got != outputFloats[i]) throw TensorSizeMismatch("$name output output_$i holds $got values, expected ${outputFloats[i]}.")
-        }
+        if (onGpu) synchronized(LiteRtGpuGate) { block() } else block()
       }
 
-      fun runRaw() {
-        if (onGpu) synchronized(LiteRtGpuGate) { model.run(inputMap, outputMap, SIGNATURE) }
-        else model.run(inputMap, outputMap, SIGNATURE)
+      fun probeZeroInputs() {
+        val block = {
+          for (i in inputFloats.indices) inputs[i].writeFloat(FloatArray(inputFloats[i]))
+          model.run(inputMap, outputMap, SIGNATURE)
+        }
+        if (onGpu) synchronized(LiteRtGpuGate) { block() } else block()
       }
 
-      fun run() {
+      fun writeInput(i: Int, data: FloatArray) {
+        if (onGpu) synchronized(LiteRtGpuGate) { inputs[i].writeFloat(data) }
+        else inputs[i].writeFloat(data)
+      }
+
+      fun execute(vararg inputArrays: FloatArray): List<FloatArray> {
         val t0 = System.nanoTime()
-        runRaw()
+        val result = if (onGpu) {
+          synchronized(LiteRtGpuGate) { executeUnlocked(inputArrays) }
+        } else {
+          executeUnlocked(inputArrays)
+        }
         nanos[name] = (nanos[name] ?: 0L) + (System.nanoTime() - t0)
         calls[name] = (calls[name] ?: 0) + 1
+        return result
       }
 
-      fun readOutput(i: Int): FloatArray {
+      fun executeSingleInput(inputIndex: Int, data: FloatArray): List<FloatArray> {
+        val t0 = System.nanoTime()
+        val result = if (onGpu) {
+          synchronized(LiteRtGpuGate) {
+            inputs[inputIndex].writeFloat(data)
+            model.run(inputMap, outputMap, SIGNATURE)
+            readAllOutputsUnlocked()
+          }
+        } else {
+          inputs[inputIndex].writeFloat(data)
+          model.run(inputMap, outputMap, SIGNATURE)
+          readAllOutputsUnlocked()
+        }
+        nanos[name] = (nanos[name] ?: 0L) + (System.nanoTime() - t0)
+        calls[name] = (calls[name] ?: 0) + 1
+        return result
+      }
+
+      private fun executeUnlocked(inputArrays: Array<out FloatArray>): List<FloatArray> {
+        for (i in inputArrays.indices) {
+          inputs[i].writeFloat(inputArrays[i])
+        }
+        model.run(inputMap, outputMap, SIGNATURE)
+        return readAllOutputsUnlocked()
+      }
+
+      private fun readAllOutputsUnlocked(): List<FloatArray> = outputs.indices.map { i ->
         val out = outputs[i].readFloat()
         check(out.size == outputFloats[i]) { "$name output output_$i returned ${out.size} values, expected ${outputFloats[i]}." }
         for (v in out) check(v.isFinite()) { "$name produced invalid numbers." }
-        return out
+        out
       }
 
       override fun close() {

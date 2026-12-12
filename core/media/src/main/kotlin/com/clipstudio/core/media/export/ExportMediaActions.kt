@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -78,10 +79,10 @@ object ExportMediaActions {
         put(MediaStore.Video.Media.IS_PENDING, 1)
       }
     }
-    val insertedUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-      ?: return@withContext Result.failure(IllegalStateException("MediaStore rejected video gallery insert"))
-
+    var insertedUri: Uri? = null
     try {
+      insertedUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        ?: return@withContext Result.failure(IllegalStateException("MediaStore rejected video gallery insert"))
       val outStream = resolver.openOutputStream(insertedUri)
         ?: error("Unable to open MediaStore gallery stream")
       outStream.use { out ->
@@ -96,8 +97,11 @@ object ExportMediaActions {
         resolver.update(insertedUri, publishValues, null, null)
       }
       Result.success(insertedUri)
+    } catch (c: CancellationException) {
+      insertedUri?.let { runCatching { resolver.delete(it, null, null) } }
+      throw c
     } catch (t: Throwable) {
-      runCatching { resolver.delete(insertedUri, null, null) }
+      insertedUri?.let { runCatching { resolver.delete(it, null, null) } }
       Result.failure(t)
     }
   }

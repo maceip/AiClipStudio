@@ -31,11 +31,11 @@ private fun sampleBundleStatus(bundleId: String, files: Int): BundleDiskStatus =
 )
 
 private fun sampleCloneProfile(): CreatorCloneProfile = CreatorCloneProfile(
-  voiceRefWavPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/ref_24k.wav",
-  voiceSpeakerBinPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/speaker_xvec.bin",
+  voiceRefWavPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/ref_44k.wav",
+  voiceSpeakerBinPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/ming_voice.bin",
   voiceRefTranscript = CloneStudioUiState.DEFAULT_CALIBRATION_SCRIPT,
   voiceRefDurationMs = 7_800L,
-  voiceUsesNeuralEncoder = false,
+  voiceUsesNeuralEncoder = true,
   avatarPortraitPngPath = "/data/user/0/com.clipstudio/files/enrollments/avatar/creator_default/cropped_256.png",
   avatarFRefPath = "/data/user/0/com.clipstudio/files/enrollments/avatar/creator_default/f_ref.bin",
   avatarMRefPath = "/data/user/0/com.clipstudio/files/enrollments/avatar/creator_default/m_ref.bin",

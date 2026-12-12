@@ -91,8 +91,23 @@ class ModelDownloadQuotaAndManifestTest {
       rows.update { cur -> cur + (model.id to model) }
     }
 
-    override suspend fun selectModel(modelId: String) {
+    override suspend fun setSelectedModelFlag(modelId: String) {
       rows.update { cur -> cur.mapValues { (id, e) -> e.copy(isSelected = id == modelId) } }
+    }
+
+    override suspend fun countSelectedModels(): Int = rows.value.values.count { it.isSelected }
+
+    override suspend fun demoteOtherLoadedModels(activeModelId: String) {
+      rows.update { cur ->
+        cur.mapValues { (id, e) ->
+          if (id != activeModelId && e.status == "LOADED") e.copy(status = "INSTALLED") else e
+        }
+      }
+    }
+
+    override suspend fun selectModel(modelId: String) {
+      if (getModel(modelId) == null) return
+      setSelectedModelFlag(modelId)
     }
 
     override suspend fun updateDownloadState(
@@ -660,7 +675,7 @@ class ModelDownloadQuotaAndManifestTest {
     val baseAppearance = File(dittoBaseDir, "appearance_extractor.tflite").apply { writeBytes(tfl3Header) }
     val mtkAppearance = File(dittoMtkDir, "appearance_extractor_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
     val baseDecoder = File(dittoBaseDir, "decoder_stitch.tflite").apply { writeBytes(tfl3Header) }
-    File(dittoMtkDir, "decoder_stitch_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
+    val mtkDecoder = File(dittoMtkDir, "decoder_stitch_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
     val mtkMingSpk = File(mingMtkDir, "spk_wav44k_fp32_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
 
     val registry = ModelHarnessRegistry(context, PlayAiPackDeliveryManager(context))
@@ -679,10 +694,17 @@ class ModelDownloadQuotaAndManifestTest {
       )?.canonicalPath,
     )
     assertEquals(
-      baseDecoder.canonicalPath,
+      mtkDecoder.canonicalPath,
       registry.resolveDittoSubgraphFile(
         slot = DittoSubgraphSlot.DECODER_STITCH,
         socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,
+      )?.canonicalPath,
+    )
+    assertEquals(
+      baseDecoder.canonicalPath,
+      registry.resolveDittoSubgraphFile(
+        slot = DittoSubgraphSlot.DECODER_STITCH,
+        socFamily = DeviceSocFamily.GENERIC_ARM64,
       )?.canonicalPath,
     )
     assertEquals(

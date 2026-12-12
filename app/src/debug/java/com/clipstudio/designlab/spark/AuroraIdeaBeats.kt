@@ -117,9 +117,10 @@ fun AuroraIdeaBeatsScreen(
 
       // Visible generation stream — plain inline text, no status chrome.
       if (generating || beats.isNotEmpty()) {
+        val currentBeatNum = beats.size.coerceIn(1, 4)
         Text(
           when {
-            generating -> "Drafting beat ${(beats.size + 1).coerceAtMost(4)} of 4 — ${beats.lastOrNull()?.role ?: "warming up"}"
+            generating -> "Drafting beat $currentBeatNum of 4 — ${beats.lastOrNull()?.role ?: "warming up"}"
             else -> "Four beats composed · rewrite any line inline"
           },
           color = Cyan.copy(alpha = 0.75f),
@@ -151,15 +152,28 @@ fun AuroraIdeaBeatsScreen(
 @Composable
 private fun AuroraBackdrop() {
   Canvas(Modifier.fillMaxSize()) {
+    if (size.minDimension <= 0f) return@Canvas
+    val cyanRadius = (size.minDimension * 0.8f).coerceAtLeast(1f)
+    val cyanCenter = Offset(size.width * 0.15f, size.height * 0.2f)
     drawCircle(
-      brush = Brush.radialGradient(listOf(Cyan.copy(alpha = 0.16f), Color.Transparent)),
-      radius = size.minDimension * 0.8f,
-      center = Offset(size.width * 0.15f, size.height * 0.2f),
+      brush = Brush.radialGradient(
+        colors = listOf(Cyan.copy(alpha = 0.16f), Color.Transparent),
+        center = cyanCenter,
+        radius = cyanRadius,
+      ),
+      radius = cyanRadius,
+      center = cyanCenter,
     )
+    val violetRadius = (size.minDimension * 0.7f).coerceAtLeast(1f)
+    val violetCenter = Offset(size.width * 0.9f, size.height * 0.75f)
     drawCircle(
-      brush = Brush.radialGradient(listOf(Violet.copy(alpha = 0.14f), Color.Transparent)),
-      radius = size.minDimension * 0.7f,
-      center = Offset(size.width * 0.9f, size.height * 0.75f),
+      brush = Brush.radialGradient(
+        colors = listOf(Violet.copy(alpha = 0.14f), Color.Transparent),
+        center = violetCenter,
+        radius = violetRadius,
+      ),
+      radius = violetRadius,
+      center = violetCenter,
     )
   }
 }

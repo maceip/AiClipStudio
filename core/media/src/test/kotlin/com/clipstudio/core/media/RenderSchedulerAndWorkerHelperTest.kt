@@ -91,6 +91,10 @@ private class FakeRenderJobDao : RenderJobDao {
   override suspend fun deleteJob(jobId: String) {
     jobs.update { it - jobId }
   }
+
+  override suspend fun deleteJobsForClip(clipId: String) {
+    jobs.update { cur -> cur.filterValues { it.clipId != clipId } }
+  }
 }
 
 private class TestSuspendingWorker(

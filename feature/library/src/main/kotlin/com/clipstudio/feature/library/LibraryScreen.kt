@@ -63,6 +63,7 @@ import com.clipstudio.core.designsystem.components.clipArtworkBrush
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.LocalNavAnimatedVisibilityScope
 import com.clipstudio.core.designsystem.theme.LocalSharedTransitionScope
+import com.clipstudio.core.designsystem.theme.LocalStudioBottomBarClearance
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
@@ -111,7 +112,14 @@ fun LibraryScreenContent(
 ) {
   var sparkPrompt by rememberSaveable(initialSparkPrompt) { mutableStateOf(initialSparkPrompt) }
   val shareContext = androidx.compose.ui.platform.LocalContext.current
-  val filterOptions = listOf<ClipStatus?>(null, ClipStatus.SCRIPTED, ClipStatus.VOICED, ClipStatus.RENDERED)
+  val bottomBarClearance = LocalStudioBottomBarClearance.current
+  val filterOptions = listOf<ClipStatus?>(
+    null,
+    ClipStatus.SCRIPTED,
+    ClipStatus.VOICED,
+    ClipStatus.READY,
+    ClipStatus.RENDERED,
+  )
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -123,7 +131,7 @@ fun LibraryScreenContent(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 112.dp,
+        bottom = maxOf(bottomBarClearance + StudioSpacing.sm, 112.dp),
       ),
       horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
@@ -183,7 +191,13 @@ fun LibraryScreenContent(
             )
             ExpressivePrimaryButton(
               text = "Generate",
-              onClick = { onNewSpark(sparkPrompt.trim()) },
+              onClick = {
+                val prompt = sparkPrompt.trim()
+                if (prompt.isNotBlank()) {
+                  sparkPrompt = ""
+                }
+                onNewSpark(prompt)
+              },
               modifier = Modifier
                 .fillMaxWidth()
                 .testTag("header_new_spark_button"),
@@ -260,7 +274,13 @@ fun LibraryScreenContent(
               )
               ExpressivePrimaryButton(
                 text = "Generate",
-                onClick = { onNewSpark(sparkPrompt.trim()) },
+                onClick = {
+                  val prompt = sparkPrompt.trim()
+                  if (prompt.isNotBlank()) {
+                    sparkPrompt = ""
+                  }
+                  onNewSpark(prompt)
+                },
                 modifier = Modifier.testTag("empty_library_spark_button"),
               )
             }

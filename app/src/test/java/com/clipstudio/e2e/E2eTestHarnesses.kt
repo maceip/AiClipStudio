@@ -401,6 +401,34 @@ class E2eClipProjectDao(
     }
   }
 
+  override suspend fun updateClipTrimRange(clipId: String, startMs: Long, endMs: Long, updatedAt: Long) = synchronized(lock) {
+    clipsFlow.update { current ->
+      val existing = current[clipId] ?: return@update current
+      current + (clipId to existing.copy(trimStartMs = startMs, trimEndMs = endMs, updatedAtEpochMs = updatedAt))
+    }
+  }
+
+  override suspend fun updateClipPlaybackSpeed(clipId: String, playbackSpeed: Float, updatedAt: Long) = synchronized(lock) {
+    clipsFlow.update { current ->
+      val existing = current[clipId] ?: return@update current
+      current + (clipId to existing.copy(playbackSpeed = playbackSpeed, updatedAtEpochMs = updatedAt))
+    }
+  }
+
+  override suspend fun updateClipAvatarStyle(clipId: String, avatarStyle: String, updatedAt: Long) = synchronized(lock) {
+    clipsFlow.update { current ->
+      val existing = current[clipId] ?: return@update current
+      current + (clipId to existing.copy(avatarStyle = avatarStyle, updatedAtEpochMs = updatedAt))
+    }
+  }
+
+  override suspend fun updateClipStatus(clipId: String, status: String, updatedAt: Long) = synchronized(lock) {
+    clipsFlow.update { current ->
+      val existing = current[clipId] ?: return@update current
+      current + (clipId to existing.copy(status = status, updatedAtEpochMs = updatedAt))
+    }
+  }
+
   override suspend fun upsertClipWithBeats(clip: ClipProjectEntity, beats: List<StoryBeatEntity>) {
     synchronized(lock) {
       upsertClipSync(clip)
@@ -483,6 +511,10 @@ class E2eRenderJobDao : RenderJobDao {
   override suspend fun deleteJob(jobId: String) {
     jobsFlow.update { it - jobId }
   }
+
+  override suspend fun deleteJobsForClip(clipId: String) {
+    jobsFlow.update { cur -> cur.filterValues { it.clipId != clipId } }
+  }
 }
 
 class E2eLlmModelDao : LlmModelDao {
@@ -507,10 +539,25 @@ class E2eLlmModelDao : LlmModelDao {
     modelsFlow.update { it + (model.id to model) }
   }
 
-  override suspend fun selectModel(modelId: String) {
+  override suspend fun setSelectedModelFlag(modelId: String) {
     modelsFlow.update { current ->
       current.mapValues { (id, entity) -> entity.copy(isSelected = id == modelId) }
     }
+  }
+
+  override suspend fun countSelectedModels(): Int = modelsFlow.value.values.count { it.isSelected }
+
+  override suspend fun demoteOtherLoadedModels(activeModelId: String) {
+    modelsFlow.update { current ->
+      current.mapValues { (id, entity) ->
+        if (id != activeModelId && entity.status == "LOADED") entity.copy(status = "INSTALLED") else entity
+      }
+    }
+  }
+
+  override suspend fun selectModel(modelId: String) {
+    if (getModel(modelId) == null) return
+    setSelectedModelFlag(modelId)
   }
 
   override suspend fun updateDownloadState(

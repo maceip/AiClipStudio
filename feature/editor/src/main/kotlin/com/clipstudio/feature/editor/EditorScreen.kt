@@ -2,6 +2,7 @@ package com.clipstudio.feature.editor
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,11 +51,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +75,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -90,6 +97,8 @@ import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.StoryBeat
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun EditorScreen(
@@ -103,16 +112,31 @@ fun EditorScreen(
   viewModel: EditorViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val currentOnOpenRenderQueue by rememberUpdatedState(onOpenRenderQueue)
+  val currentOnNavigateBack by rememberUpdatedState(onNavigateBack)
+
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        viewModel.playerController.pause()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   LaunchedEffect(clipId) {
     viewModel.onIntent(EditorIntent.BindClip(clipId))
   }
 
-  LaunchedEffect(Unit) {
+  LaunchedEffect(viewModel) {
     viewModel.effects.collect { effect ->
       when (effect) {
-        EditorEffect.NavigateToRenderQueue -> onOpenRenderQueue()
-        EditorEffect.NavigateBack -> onNavigateBack()
+        EditorEffect.NavigateToRenderQueue -> currentOnOpenRenderQueue()
+        EditorEffect.NavigateBack -> currentOnNavigateBack()
       }
     }
   }
@@ -323,7 +347,11 @@ fun EditorScreenContent(
               }
               Column(modifier = Modifier.weight(1f).padding(end = StudioSpacing.xs)) {
                 Text(
-                  text = clip?.title ?: "Loading clip…",
+                  text = when {
+                    clip != null -> clip.title
+                    uiState.isLoaded -> "Clip not found"
+                    else -> "Loading clip…"
+                  },
                   style = MaterialTheme.typography.titleLarge,
                   fontWeight = FontWeight.Bold,
                   maxLines = 2,
@@ -331,7 +359,11 @@ fun EditorScreenContent(
                   modifier = sharedTitleModifier,
                 )
                 Text(
-                  text = "${formatTimecode(uiState.trimRange.durationMs)} trimmed",
+                  text = if (uiState.isLoaded && clip == null) {
+                    "This clip may have been deleted"
+                  } else {
+                    "${formatTimecode(uiState.trimRange.durationMs)} trimmed"
+                  },
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -375,16 +407,23 @@ fun EditorScreenContent(
               val activeBeatStartMs = remember(clip?.beats, activeBeatId) {
                 clip?.beats.orEmpty().takeWhile { it.id != activeBeatId }.sumOf { it.durationMs }
               }
-              val beatFrameFiles = remember(clipId, activeBeatId, activeBeatOrder, uiState.playerState.isPlaying) {
-                val candidates = listOfNotNull(
-                  activeBeatOrder?.let { File(context.cacheDir, "talkinghead_preview/$clipId/beat_$it") },
-                  activeBeatId?.let { File(context.cacheDir, "talkinghead_preview/$clipId/$it") },
-                )
-                candidates.firstNotNullOfOrNull { dir ->
-                  dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
-                    ?.sortedBy { it.name }
-                    ?.takeIf { it.isNotEmpty() }
-                }.orEmpty()
+              val beatFrameFiles by produceState<List<File>>(
+                initialValue = emptyList(),
+                key1 = clipId,
+                key2 = activeBeatId,
+                key3 = activeBeatOrder to uiState.playerState.isPlaying,
+              ) {
+                value = withContext(Dispatchers.IO) {
+                  val candidates = listOfNotNull(
+                    activeBeatOrder?.let { File(context.cacheDir, "talkinghead_preview/$clipId/beat_$it") },
+                    activeBeatId?.let { File(context.cacheDir, "talkinghead_preview/$clipId/$it") },
+                  )
+                  candidates.firstNotNullOfOrNull { dir ->
+                    dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+                      ?.sortedBy { it.name }
+                      ?.takeIf { it.isNotEmpty() }
+                  }.orEmpty()
+                }
               }
               val frameIdx = if (beatFrameFiles.isNotEmpty()) {
                 val localMs = (uiState.playerState.positionMs - activeBeatStartMs).coerceAtLeast(0L)
@@ -392,11 +431,25 @@ fun EditorScreenContent(
               } else {
                 -1
               }
-              val activeFramePath = if (frameIdx >= 0) beatFrameFiles[frameIdx].absolutePath else uiState.avatarPortraitPngPath
-              val avatarBmp = remember(activeFramePath, uiState.avatarPortraitBitmap) {
-                activeFramePath?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
-                  ?: uiState.avatarPortraitBitmap
+              val activeTalkingFramePath = if (frameIdx >= 0) beatFrameFiles[frameIdx].absolutePath else null
+              val decodedTalkingFrame by produceState<Bitmap?>(
+                initialValue = null,
+                key1 = activeTalkingFramePath,
+              ) {
+                val path = activeTalkingFramePath
+                if (path != null) {
+                  val bmp = withContext(Dispatchers.IO) {
+                    runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                  }
+                  if (bmp != null) {
+                    value = bmp
+                  }
+                } else {
+                  value = null
+                }
               }
+              val avatarBmp = (if (activeTalkingFramePath != null) decodedTalkingFrame else null)
+                ?: uiState.avatarPortraitBitmap
               if (avatarBmp != null) {
                 Image(
                   bitmap = avatarBmp.asImageBitmap(),

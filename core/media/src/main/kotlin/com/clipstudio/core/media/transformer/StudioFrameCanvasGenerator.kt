@@ -113,7 +113,7 @@ object StudioCompositionPlanner {
     val timelineTotalMs = if (effectiveBeats.isNotEmpty()) {
       effectiveBeats.sumOf { it.durationMs }
     } else {
-      clip.trimRange.durationMs.coerceAtLeast(1_000L)
+      maxOf(clip.trimRange.endMs, clip.trimRange.startMs + 500L, 1_000L)
     }
 
     val effectiveTrimStart = clip.trimRange.startMs.coerceIn(0L, (timelineTotalMs - 500L).coerceAtLeast(0L))

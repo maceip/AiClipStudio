@@ -11,8 +11,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
@@ -58,7 +61,10 @@ import com.clipstudio.core.designsystem.components.StudioLiquidGlassRail
 import com.clipstudio.core.designsystem.components.StudioNavDestinationItem
 import com.clipstudio.core.designsystem.theme.LocalNavAnimatedVisibilityScope
 import com.clipstudio.core.designsystem.theme.LocalSharedTransitionScope
+import com.clipstudio.core.designsystem.theme.LocalStudioBottomBarClearance
 import com.clipstudio.core.designsystem.theme.LocalStudioMotion
+import com.clipstudio.core.designsystem.theme.StudioLiquidGlassTokens
+import com.clipstudio.core.designsystem.theme.studioBackdropSource
 import com.clipstudio.core.model.StudioNavKey
 import com.clipstudio.feature.editor.AvatarPreviewScreen
 import com.clipstudio.feature.editor.BrollLibraryScreen
@@ -72,7 +78,6 @@ import com.clipstudio.feature.settings.ModelManagerScreen
 import com.clipstudio.feature.settings.SettingsScreen
 import com.clipstudio.feature.spark.SparkLivePreviewPane
 import com.clipstudio.feature.spark.SparkScreen
-import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 enum class TopLevelDestination(
@@ -190,11 +195,31 @@ class ClipStudioBackStackController(
     if (backStack.lastOrNull() is StudioNavKey.SparkPreview) {
       backStack.removeAt(backStack.lastIndex)
     }
-    if (backStack.lastOrNull() !is StudioNavKey.Spark) {
+    val top = backStack.lastOrNull()
+    if (top !is StudioNavKey.Spark) {
       backStack.add(sparkKey)
+    } else if (initialIdea.isNotBlank() && top.initialIdea != initialIdea) {
+      backStack[backStack.lastIndex] = sparkKey
     }
     if (expandedWindow) {
       push(StudioNavKey.SparkPreview)
+    }
+  }
+
+  /**
+   * Returns to an existing [StudioNavKey.Editor] for [clipId] already on the back stack (popping
+   * intermediate sub-studio steps like VoiceRecord / AvatarPreview) or replaces the top entry with
+   * a fresh Editor destination so duplicate Editor instances never stack.
+   */
+  fun returnToOrOpenEditor(clipId: String) {
+    val target = StudioNavKey.Editor(clipId)
+    val existingIndex = backStack.indexOfLast { it == target }
+    if (existingIndex >= 0) {
+      while (backStack.lastIndex > existingIndex) {
+        backStack.removeAt(backStack.lastIndex)
+      }
+    } else {
+      replaceTop(target)
     }
   }
 
@@ -382,11 +407,22 @@ fun ClipStudioAppShell() {
   }
 
   val contentBackdrop = rememberLayerBackdrop()
+  val navBarBottomDp = with(LocalDensity.current) {
+    WindowInsets.navigationBars.getBottom(this).toDp()
+  }
+  val bottomBarClearance = if (showCompactGlassDock) {
+    StudioLiquidGlassTokens.DockBaseClearance + navBarBottomDp
+  } else {
+    0.dp
+  }
 
   SharedTransitionLayout {
-    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+    CompositionLocalProvider(
+      LocalSharedTransitionScope provides this,
+      LocalStudioBottomBarClearance provides bottomBarClearance,
+    ) {
       val navHostContent: @Composable (Modifier) -> Unit = { hostModifier ->
-        Box(modifier = hostModifier.layerBackdrop(contentBackdrop)) {
+        Box(modifier = hostModifier.studioBackdropSource(contentBackdrop)) {
           NavDisplay(
             backStack = backStack,
             onBack = { navController.popBack() },
@@ -550,7 +586,7 @@ fun ClipStudioAppShell() {
                   onBack = { navController.popBack() },
                   onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
                   onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
-                  onNext = { id -> navController.replaceTop(StudioNavKey.Editor(id)) },
+                  onNext = { id -> navController.returnToOrOpenEditor(id) },
                 )
               }
 
@@ -561,7 +597,7 @@ fun ClipStudioAppShell() {
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
                   onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(1)) },
-                  onOpenEditor = { id -> navController.replaceTop(StudioNavKey.Editor(id)) },
+                  onOpenEditor = { id -> navController.returnToOrOpenEditor(id) },
                 )
               }
 
@@ -593,7 +629,7 @@ fun ClipStudioAppShell() {
                   onOpenModelManager = {
                     navController.openModelManagerFromSettings(windowConfig.isExpandedDesktopOrTablet)
                   },
-                  onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
+                  onBack = if (windowConfig.isExpandedDesktopOrTablet && backStack.size <= 1) null else {
                     { navController.popBack() }
                   },
                 )

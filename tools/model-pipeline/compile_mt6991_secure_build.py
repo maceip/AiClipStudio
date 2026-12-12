@@ -301,6 +301,47 @@ def compile_gemma4_llm(work_root: pathlib.Path) -> int:
     return 0
 
 
+def rewrite_decoder_stitch_no65536(src_path: pathlib.Path, dst_path: pathlib.Path) -> pathlib.Path:
+    """Rewrites PixelShuffle(2) [3,2,2,65536] -> [6,2,256,256] (max_diff == 0.0) so no axis exceeds MDLA uint16 65535."""
+    import flatbuffers
+    import numpy as np
+    from litert_lm_builder import tflite_schema_py_generated as schema
+
+    raw = src_path.read_bytes()
+    model = schema.ModelT.InitFromPackedBuf(memoryview(raw), 0)
+    sg = model.subgraphs[0]
+    op341, op342 = sg.operators[341], sg.operators[342]
+
+    b_shape = schema.BufferT()
+    b_shape.data = np.array([6, 2, 256, 256], dtype=np.int32).tobytes()
+    model.buffers.append(b_shape)
+    t_shape = schema.TensorT()
+    t_shape.shape = [4]
+    t_shape.type = schema.TensorType.INT32
+    t_shape.buffer = len(model.buffers) - 1
+    t_shape.name = b"pixelshuffle_shape_6_2_256_256"
+    sg.tensors.append(t_shape)
+    op341.inputs = [int(op341.inputs[0]), len(sg.tensors) - 1]
+    sg.tensors[int(op341.outputs[0])].shape = [6, 2, 256, 256]
+
+    b_perm = schema.BufferT()
+    b_perm.data = np.array([0, 2, 3, 1], dtype=np.int32).tobytes()
+    model.buffers.append(b_perm)
+    t_perm = schema.TensorT()
+    t_perm.shape = [4]
+    t_perm.type = schema.TensorType.INT32
+    t_perm.buffer = len(model.buffers) - 1
+    t_perm.name = b"pixelshuffle_perm_0_2_3_1"
+    sg.tensors.append(t_perm)
+    op342.inputs = [int(op342.inputs[0]), len(sg.tensors) - 1]
+    sg.tensors[int(op342.outputs[0])].shape = [6, 256, 256, 2]
+
+    fbb = flatbuffers.Builder(len(raw) + 65536)
+    fbb.Finish(model.Pack(fbb), b"TFL3")
+    dst_path.write_bytes(bytes(fbb.Output()))
+    return dst_path
+
+
 def compile_subgraphs(work_root: pathlib.Path) -> int:
     from ai_edge_litert.aot import aot_compile as aot_lib
     from ai_edge_litert.aot.vendors.mediatek import target as mtk_target
@@ -312,7 +353,14 @@ def compile_subgraphs(work_root: pathlib.Path) -> int:
         ("ditto", "appearance_extractor", work_root / "src/appearance_extractor.tflite"),
         ("ditto", "motion_extractor", work_root / "src/motion_extractor.tflite"),
         ("ditto", "lmdm_step", work_root / "src/lmdm_step.tflite"),
-        ("ditto", "decoder_stitch", work_root / "src/decoder_stitch.tflite"),
+        (
+            "ditto",
+            "decoder_stitch",
+            rewrite_decoder_stitch_no65536(
+                work_root / "src/decoder_stitch.tflite",
+                work_root / "src/decoder_stitch_no65536.tflite",
+            ),
+        ),
         ("ming", "agg_r4b_wfp16", work_root / "src/agg_r4b_wfp16.tflite"),
         ("ming", "flow_r4b_s10_wfp16", work_root / "src/flow_r4b_s10_wfp16.tflite"),
         ("ming", "dec_c16_wfp16", work_root / "src/dec_c16_wfp16.tflite"),

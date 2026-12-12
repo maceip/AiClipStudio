@@ -64,6 +64,7 @@ import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.theme.LocalStudioBottomBarClearance
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
@@ -81,7 +82,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +99,7 @@ data class RenderQueueUiState(
   val latestClip: ClipProject? = null,
   val clipsById: Map<String, ClipProject> = emptyMap(),
   val avatarEnrolledClipIds: Set<String> = emptySet(),
+  val outputFileBytesByJobId: Map<String, Long?> = emptyMap(),
   val burnInLowerThird: Boolean = true,
   val isAnimatedDittoReady: Boolean = false,
   val autoCaptionsEnabled: Boolean = true,
@@ -112,6 +116,44 @@ class RenderQueueViewModel @Inject constructor(
 
   private val actionFeedbackFlow = MutableStateFlow<String?>(null)
   private val readinessRefreshTick = MutableStateFlow(0)
+  private var isEnqueuingLatest = false
+
+  private val clipsFlow = clipRepository.observeClips()
+  private val jobsFlow = renderQueueRepository.observeJobs()
+
+  // Decoupled from 1% WorkManager progress ticks so disk checks only run when clips or resume ticks change.
+  private val readinessFlow: StateFlow<Pair<Set<String>, Boolean>> = combine(
+    clipsFlow.map { clips -> clips.map { it.id } }.distinctUntilChanged(),
+    readinessRefreshTick,
+  ) { clipIds, _ ->
+    withContext(Dispatchers.IO) {
+      val enrolled = clipIds.filter { renderScheduler.isAvatarEnrolled(it) }.toSet()
+      val dittoReady = renderScheduler.isAnimatedDittoReady()
+      enrolled to dittoReady
+    }
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5_000),
+    initialValue = emptySet<String>() to false,
+  )
+
+  private val outputFileSizesFlow: StateFlow<Map<String, Long?>> = combine(
+    jobsFlow.map { jobs ->
+      jobs.filter { it.status == RenderStatus.COMPLETED }.map { it.id to it.outputPath }
+    }.distinctUntilChanged(),
+    readinessRefreshTick,
+  ) { completedEntries, _ ->
+    withContext(Dispatchers.IO) {
+      completedEntries.associate { (id, path) ->
+        val size = path?.let(::File)?.takeIf { it.isFile && it.length() > 0L }?.length()
+        id to size
+      }
+    }
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5_000),
+    initialValue = emptyMap(),
+  )
 
   private data class QueueSnapshot(
     val jobs: List<RenderJob>,
@@ -122,27 +164,24 @@ class RenderQueueViewModel @Inject constructor(
 
   val uiState: StateFlow<RenderQueueUiState> = combine(
     combine(
-      renderQueueRepository.observeJobs(),
+      jobsFlow,
       renderScheduler.observeWorkProgressByJobId(),
-      clipRepository.observeClips(),
+      clipsFlow,
       settingsRepository.settings,
     ) { jobs, workProgress, clips, settings ->
       QueueSnapshot(jobs, workProgress, clips, settings)
     },
+    readinessFlow,
+    outputFileSizesFlow,
     actionFeedbackFlow,
-    readinessRefreshTick,
-  ) { snapshot, feedback, _ ->
-    val (enrolledIds, animatedDittoReady) = withContext(Dispatchers.IO) {
-      val enrolled = snapshot.clips.filter { renderScheduler.isAvatarEnrolled(it.id) }.map { it.id }.toSet()
-      val dittoReady = renderScheduler.isAnimatedDittoReady()
-      enrolled to dittoReady
-    }
+  ) { snapshot, (enrolledIds, animatedDittoReady), fileSizes, feedback ->
     RenderQueueUiState(
       jobs = snapshot.jobs,
       workProgressByJobId = snapshot.workProgress,
       latestClip = snapshot.clips.firstOrNull(),
       clipsById = snapshot.clips.associateBy { it.id },
       avatarEnrolledClipIds = enrolledIds,
+      outputFileBytesByJobId = fileSizes,
       burnInLowerThird = snapshot.settings.burnInLowerThird,
       isAnimatedDittoReady = animatedDittoReady,
       autoCaptionsEnabled = snapshot.settings.autoCaptionsEnabled,
@@ -160,17 +199,23 @@ class RenderQueueViewModel @Inject constructor(
 
   fun enqueueLatestClip() {
     val clip = uiState.value.latestClip ?: return
+    if (isEnqueuingLatest) return
+    isEnqueuingLatest = true
     viewModelScope.launch {
-      val settings = settingsRepository.settings.first()
-      renderScheduler.enqueueRender(
-        clipId = clip.id,
-        clipTitle = clip.title,
-        resolution = settings.defaultResolution,
-        frameRate = settings.defaultFrameRate,
-        burnInLowerThird = settings.burnInLowerThird,
-        playbackSpeed = clip.playbackSpeed,
-        autoCaptionsEnabled = settings.autoCaptionsEnabled,
-      )
+      try {
+        val settings = settingsRepository.settings.first()
+        renderScheduler.enqueueRender(
+          clipId = clip.id,
+          clipTitle = clip.title,
+          resolution = settings.defaultResolution,
+          frameRate = settings.defaultFrameRate,
+          burnInLowerThird = settings.burnInLowerThird,
+          playbackSpeed = clip.playbackSpeed,
+          autoCaptionsEnabled = settings.autoCaptionsEnabled,
+        )
+      } finally {
+        isEnqueuingLatest = false
+      }
     }
   }
 
@@ -275,18 +320,6 @@ fun RenderQueueScreen(
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
 
-  DisposableEffect(lifecycleOwner, viewModel) {
-    val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        viewModel.refreshReadiness()
-      }
-    }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose {
-      lifecycleOwner.lifecycle.removeObserver(observer)
-    }
-  }
-
   var notificationsGranted by remember {
     mutableStateOf(
       ContextCompat.checkSelfPermission(
@@ -294,6 +327,22 @@ fun RenderQueueScreen(
         Manifest.permission.POST_NOTIFICATIONS,
       ) == PackageManager.PERMISSION_GRANTED,
     )
+  }
+
+  DisposableEffect(lifecycleOwner, viewModel, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        notificationsGranted = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.refreshReadiness()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
   }
   var pendingEnqueueAfterPermission by remember { mutableStateOf(false) }
 
@@ -352,6 +401,8 @@ fun RenderQueueScreenContent(
   compactHeaderAndActions: Boolean = false,
 ) {
 
+  val bottomBarClearance = LocalStudioBottomBarClearance.current
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -361,7 +412,7 @@ fun RenderQueueScreenContent(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 112.dp,
+        bottom = maxOf(bottomBarClearance + StudioSpacing.sm, 112.dp),
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       modifier = Modifier
@@ -573,11 +624,13 @@ fun RenderQueueScreenContent(
         }
       } else {
         items(uiState.jobs, key = { it.id }) { job ->
+          val hasKnownFileSize = uiState.outputFileBytesByJobId.containsKey(job.id)
           RenderJobCard(
             job = job,
             clip = uiState.clipsById[job.clipId],
             hasAvatarEnrollment = job.clipId in uiState.avatarEnrolledClipIds,
             isAnimatedDittoReady = uiState.isAnimatedDittoReady,
+            outputFileBytes = if (hasKnownFileSize) uiState.outputFileBytesByJobId[job.id] else -1L,
             liveProgress = uiState.workProgressByJobId[job.id],
             compactActionLabels = compactHeaderAndActions,
             onOpenClip = { onOpenClip(job.clipId) },
@@ -601,6 +654,7 @@ private fun RenderJobCard(
   clip: ClipProject?,
   hasAvatarEnrollment: Boolean,
   isAnimatedDittoReady: Boolean,
+  outputFileBytes: Long?,
   liveProgress: WorkRenderProgress?,
   compactActionLabels: Boolean = false,
   onOpenClip: () -> Unit,
@@ -688,9 +742,23 @@ private fun RenderJobCard(
         }
       }
 
+      val resolvedOutputSizeBytes: Long? = if (job.status == RenderStatus.COMPLETED) {
+        if (outputFileBytes != null && outputFileBytes >= 0L) {
+          outputFileBytes
+        } else if (outputFileBytes == null) {
+          null
+        } else {
+          // Direct ScreenContent preview/test without ViewModel map populated
+          remember(job.outputPath) {
+            job.outputPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }?.length()
+          }
+        }
+      } else {
+        null
+      }
+
       if (job.status == RenderStatus.COMPLETED) {
-        val file = remember(job.outputPath) { job.outputPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } }
-        if (file == null) {
+        if (resolvedOutputSizeBytes == null) {
           Text(
             text = "The video file is no longer on this phone. Export it again.",
             style = MaterialTheme.typography.bodySmall,
@@ -699,7 +767,7 @@ private fun RenderJobCard(
           )
         } else {
           Text(
-            text = "Video ready · ${String.format(Locale.US, "%.1f", file.length() / 1_048_576.0)} MB",
+            text = "Video ready · ${String.format(Locale.US, "%.1f", resolvedOutputSizeBytes / 1_048_576.0)} MB",
             style = MaterialTheme.typography.labelMedium,
             color = StudioSuccess,
           )
@@ -736,24 +804,32 @@ private fun RenderJobCard(
             )
           }
           RenderStatus.COMPLETED -> {
-            ExpressivePrimaryButton(
-              text = if (compactActionLabels) "Watch" else "Watch MP4",
-              icon = Icons.Rounded.PlayArrow,
-              onClick = onWatch,
-              modifier = Modifier.testTag("render_play_mp4_${job.id}"),
-            )
-            ExpressiveOutlinedPillButton(
-              text = if (compactActionLabels) "Save" else "Save to Gallery",
-              icon = Icons.Outlined.SaveAlt,
-              onClick = onSaveToGallery,
-              modifier = Modifier.testTag("render_save_gallery_${job.id}"),
-            )
-            ExpressiveOutlinedPillButton(
-              text = "Share",
-              icon = Icons.Outlined.Share,
-              onClick = onShare,
-              modifier = Modifier.testTag("render_share_mp4_${job.id}"),
-            )
+            if (resolvedOutputSizeBytes == null) {
+              ExpressiveOutlinedPillButton(
+                text = "Export Again",
+                icon = Icons.Outlined.Refresh,
+                onClick = onRetry,
+              )
+            } else {
+              ExpressivePrimaryButton(
+                text = if (compactActionLabels) "Watch" else "Watch MP4",
+                icon = Icons.Rounded.PlayArrow,
+                onClick = onWatch,
+                modifier = Modifier.testTag("render_play_mp4_${job.id}"),
+              )
+              ExpressiveOutlinedPillButton(
+                text = if (compactActionLabels) "Save" else "Save to Gallery",
+                icon = Icons.Outlined.SaveAlt,
+                onClick = onSaveToGallery,
+                modifier = Modifier.testTag("render_save_gallery_${job.id}"),
+              )
+              ExpressiveOutlinedPillButton(
+                text = "Share",
+                icon = Icons.Outlined.Share,
+                onClick = onShare,
+                modifier = Modifier.testTag("render_share_mp4_${job.id}"),
+              )
+            }
           }
         }
         IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {

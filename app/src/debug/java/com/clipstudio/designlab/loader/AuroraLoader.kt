@@ -69,23 +69,28 @@ fun AuroraConceptLoader(
     // Aurora mesh — the transparency layer: content stays visible underneath.
     Canvas(Modifier.fillMaxSize()) {
       drawRect(AuroraInk.copy(alpha = 0.38f))
+      if (size.minDimension <= 0f) return@Canvas
+      val cyanRadius = (size.minDimension * 0.7f * breathe).coerceAtLeast(1f)
+      val cyanCenter = Offset(size.width * 0.2f, size.height * 0.25f)
       drawCircle(
         brush = Brush.radialGradient(
           colors = listOf(AuroraCyan.copy(alpha = 0.30f), Color.Transparent),
-          center = Offset(size.width * 0.2f, size.height * 0.25f),
-          radius = size.minDimension * 0.7f * breathe,
+          center = cyanCenter,
+          radius = cyanRadius,
         ),
-        radius = size.minDimension * 0.7f * breathe,
-        center = Offset(size.width * 0.2f, size.height * 0.25f),
+        radius = cyanRadius,
+        center = cyanCenter,
       )
+      val violetRadius = (size.minDimension * 0.65f).coerceAtLeast(1f)
+      val violetCenter = Offset(size.width * 0.85f, size.height * 0.7f)
       drawCircle(
         brush = Brush.radialGradient(
           colors = listOf(AuroraViolet.copy(alpha = 0.26f), Color.Transparent),
-          center = Offset(size.width * 0.85f, size.height * 0.7f),
-          radius = size.minDimension * 0.65f,
+          center = violetCenter,
+          radius = violetRadius,
         ),
-        radius = size.minDimension * 0.65f,
-        center = Offset(size.width * 0.85f, size.height * 0.7f),
+        radius = violetRadius,
+        center = violetCenter,
       )
     }
 
@@ -96,7 +101,7 @@ fun AuroraConceptLoader(
     ) {
       Box(Modifier.size(148.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(148.dp)) {
-          val radius = size.minDimension / 2f - 6f
+          val radius = (size.minDimension / 2f - 6f).coerceAtLeast(1f)
           val c = Offset(size.width / 2f, size.height / 2f)
           // Glass disc fill + rim.
           drawCircle(Color.White.copy(alpha = 0.07f), radius = radius, center = c)
@@ -124,9 +129,14 @@ fun AuroraConceptLoader(
             )
           }
           // Inner glow core.
+          val glowRadius = (radius * 0.45f * breathe).coerceAtLeast(1f)
           drawCircle(
-            brush = Brush.radialGradient(listOf(AuroraViolet.copy(alpha = 0.5f), Color.Transparent)),
-            radius = radius * 0.45f * breathe,
+            brush = Brush.radialGradient(
+              colors = listOf(AuroraViolet.copy(alpha = 0.5f), Color.Transparent),
+              center = c,
+              radius = glowRadius,
+            ),
+            radius = glowRadius,
             center = c,
           )
         }

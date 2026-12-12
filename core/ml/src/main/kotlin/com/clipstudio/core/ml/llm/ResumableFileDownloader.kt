@@ -93,7 +93,10 @@ class ResumableFileDownloader(private val client: OkHttpClient) {
             return@coroutineScope Outcome.Failed(message, retryable = transient, partBytes = existingBytes)
           }
 
-          wasResumed = response.code == 206 && existingBytes > 0L
+          val contentRange = response.header("Content-Range")
+          wasResumed = response.code == 206 &&
+            existingBytes > 0L &&
+            (contentRange == null || contentRange.startsWith("bytes $existingBytes-"))
           val body = response.body
           val contentLen = body.contentLength()
           val totalBytes = when {
@@ -151,9 +154,21 @@ class ResumableFileDownloader(private val client: OkHttpClient) {
     val partBytes = partFile.length()
     listener.onProgress(partBytes, partBytes.coerceAtLeast(1L), 0L, STAGE_VERIFYING)
 
-    if (expectedSha256 == null && expectedSize > 0L && partBytes != expectedSize) {
+    if (expectedSize > 0L && partBytes < expectedSize) {
+      // Truncated stream (premature EOF): preserve .part so the next retry resumes via HTTP Range.
+      return Outcome.Failed(
+        "Download truncated ($partBytes / $expectedSize bytes)",
+        retryable = true,
+        partBytes = partBytes,
+      )
+    }
+    if (expectedSize > 0L && partBytes > expectedSize) {
       partFile.delete()
-      return Outcome.Failed("Size check failed (expected $expectedSize bytes, got $partBytes)", retryable = wasResumed, partBytes = 0L)
+      return Outcome.Failed(
+        "Size check failed (expected $expectedSize bytes, got $partBytes)",
+        retryable = true,
+        partBytes = 0L,
+      )
     }
     val actualSha256 = computeSha256(partFile)
     if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {

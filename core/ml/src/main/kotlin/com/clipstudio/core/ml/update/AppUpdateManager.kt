@@ -8,15 +8,22 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -109,6 +116,7 @@ class AppUpdateManager @Inject constructor(
 
   private val activeCall = AtomicReference<Call?>(null)
   private val activeDownloadJob = AtomicReference<Job?>(null)
+  private val downloadMutex = Mutex()
 
   fun installedCommitSha(): String {
     val raw = runCatching {
@@ -165,46 +173,54 @@ class AppUpdateManager @Inject constructor(
       .build()
 
     val call = okHttpClient.newCall(req)
-    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-      if (cause is CancellationException) {
-        call.cancel()
-      }
-    }
     try {
-      call.execute().use { response ->
-        if (!response.isSuccessful) {
-          error(
-            if (response.code == 404) {
-              "No published direct APK found yet (HTTP 404)."
-            } else {
-              "Update check failed (HTTP ${response.code})."
-            },
-          )
+      coroutineScope {
+        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+          try {
+            awaitCancellation()
+          } finally {
+            call.cancel()
+          }
         }
-        val body = response.body.string()
-        val release = parseManifestJson(body)
-          ?: error("Invalid update manifest received from CDN.")
-        val installedSha = installedCommitSha()
-        val installedVersion = installedVersionName()
-        val installedCode = installedVersionCode()
-        val installedTimestamp = installedBuildTimestampIso()
-        _state.value = when (
-          evaluateRelease(
-            installedVersionName = installedVersion,
-            installedVersionCode = installedCode,
-            installedCommit = installedSha,
-            installedPublishedAtIso = installedTimestamp,
-            release = release,
-          )
-        ) {
-          UpdateCheckVerdict.UPDATE_AVAILABLE ->
-            AppUpdateState.UpdateAvailable(installedCommit = installedSha, release = release)
-          UpdateCheckVerdict.UP_TO_DATE ->
-            AppUpdateState.UpToDate(installedCommit = installedSha, release = release)
-          UpdateCheckVerdict.DEV_AHEAD ->
-            AppUpdateState.DevAhead(installedCommit = installedSha, release = release)
+        try {
+          call.execute().use { response ->
+            if (!response.isSuccessful) {
+              error(
+                if (response.code == 404) {
+                  "No published direct APK found yet (HTTP 404)."
+                } else {
+                  "Update check failed (HTTP ${response.code})."
+                },
+              )
+            }
+            val body = response.body.string()
+            val release = parseManifestJson(body)
+              ?: error("Invalid update manifest received from CDN.")
+            val installedSha = installedCommitSha()
+            val installedVersion = installedVersionName()
+            val installedCode = installedVersionCode()
+            val installedTimestamp = installedBuildTimestampIso()
+            _state.value = when (
+              evaluateRelease(
+                installedVersionName = installedVersion,
+                installedVersionCode = installedCode,
+                installedCommit = installedSha,
+                installedPublishedAtIso = installedTimestamp,
+                release = release,
+              )
+            ) {
+              UpdateCheckVerdict.UPDATE_AVAILABLE ->
+                AppUpdateState.UpdateAvailable(installedCommit = installedSha, release = release)
+              UpdateCheckVerdict.UP_TO_DATE ->
+                AppUpdateState.UpToDate(installedCommit = installedSha, release = release)
+              UpdateCheckVerdict.DEV_AHEAD ->
+                AppUpdateState.DevAhead(installedCommit = installedSha, release = release)
+            }
+            Result.success(release)
+          }
+        } finally {
+          cancelWatcher.cancel()
         }
-        Result.success(release)
       }
     } catch (c: CancellationException) {
       call.cancel()
@@ -215,174 +231,200 @@ class AppUpdateManager @Inject constructor(
     } catch (err: Throwable) {
       _state.value = AppUpdateState.Error(err.message ?: "Unable to check for direct APK updates.")
       Result.failure(err)
-    } finally {
-      cancelHandle?.dispose()
     }
   }
 
   suspend fun downloadAndPrepareInstall(release: AppUpdateReleaseInfo): Result<File> =
     withContext(Dispatchers.IO) {
-      val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-      val targetFile = File(updatesDir, release.assetName)
-      val commitKey = release.commitSha.trim().removePrefix("sha-")
-        .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        .take(12)
-        .ifBlank { "latest" }
-      val partFile = File(updatesDir, "${release.assetName}.$commitKey.part")
+      downloadMutex.withLock {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val safeAssetName = File(release.assetName).name.ifBlank { "AiClipStudio-debug.apk" }
+        val targetFile = File(updatesDir, safeAssetName)
+        val commitKey = release.commitSha.trim().removePrefix("sha-")
+          .replace(Regex("[^A-Za-z0-9._-]"), "_")
+          .take(12)
+          .ifBlank { "latest" }
+        val partFile = File(updatesDir, "$safeAssetName.$commitKey.part")
 
-      // Remove stale .part files from other releases so partial blobs never mix across commits
-      updatesDir.listFiles()?.forEach { file ->
-        if (file.isFile && file.name.endsWith(".part") && file.name != partFile.name) {
-          file.delete()
-        }
-      }
-
-      if (partFile.isFile && release.sizeBytes > 0L && partFile.length() > release.sizeBytes) {
-        partFile.delete()
-      }
-
-      val existingBytes = if (partFile.isFile) partFile.length() else 0L
-      val expectedTotal = release.sizeBytes.coerceAtLeast(1L)
-      val initialPct = if (existingBytes > 0L && release.sizeBytes > 0L) {
-        ((existingBytes * 100L) / expectedTotal).toInt().coerceIn(0, 100)
-      } else {
-        0
-      }
-
-      _state.value = AppUpdateState.Downloading(
-        downloadedBytes = existingBytes,
-        totalBytes = expectedTotal,
-        progressPercent = initialPct,
-      )
-
-      val currentJob = currentCoroutineContext()[Job]
-      activeDownloadJob.set(currentJob)
-      val reqBuilder = Request.Builder()
-        .url(release.downloadUrl)
-        .header("Cache-Control", "no-cache")
-        .header("User-Agent", USER_AGENT)
-      if (existingBytes > 0L) {
-        reqBuilder.header("Range", "bytes=$existingBytes-")
-      }
-      val call = okHttpClient.newCall(reqBuilder.get().build())
-      activeCall.set(call)
-      val cancelHandle = currentJob?.invokeOnCompletion { cause ->
-        if (cause is CancellationException) {
-          call.cancel()
-        }
-      }
-
-      try {
-        // Fast-path promote if a keyed .part file already holds the full verified APK
-        if (release.sizeBytes > 0L && existingBytes == release.sizeBytes && hasValidApkZipHeader(partFile)) {
-          val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
-          if (expectedSha == null || computeFileSha256(partFile).equals(expectedSha, ignoreCase = true)) {
-            call.cancel()
-            promoteApkPart(partFile, targetFile)
-            emitReadyOrPermissionState(targetFile, release)
-            return@withContext Result.success(targetFile)
+        // Remove stale .part files from other releases so partial blobs never mix across commits
+        updatesDir.listFiles()?.forEach { file ->
+          if (file.isFile && file.name.endsWith(".part") && file.name != partFile.name) {
+            file.delete()
           }
+        }
+
+        if (partFile.isFile && release.sizeBytes > 0L && partFile.length() > release.sizeBytes) {
           partFile.delete()
         }
 
-        call.execute().use { response ->
-          if (response.code == 416) {
-            if (release.sizeBytes > 0L && partFile.isFile && partFile.length() == release.sizeBytes && hasValidApkZipHeader(partFile)) {
-              val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
-              if (expectedSha == null || computeFileSha256(partFile).equals(expectedSha, ignoreCase = true)) {
-                promoteApkPart(partFile, targetFile)
-                emitReadyOrPermissionState(targetFile, release)
-                return@withContext Result.success(targetFile)
+        var existingBytes = if (partFile.isFile) partFile.length() else 0L
+        val expectedTotal = release.sizeBytes.coerceAtLeast(1L)
+        val initialPct = if (existingBytes > 0L && release.sizeBytes > 0L) {
+          ((existingBytes * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+        } else {
+          0
+        }
+
+        _state.value = AppUpdateState.Downloading(
+          downloadedBytes = existingBytes,
+          totalBytes = expectedTotal,
+          progressPercent = initialPct,
+        )
+
+        val currentJob = currentCoroutineContext()[Job]
+        activeDownloadJob.set(currentJob)
+        var activeNetCall: Call? = null
+
+        try {
+          // Fast-path promote if a keyed .part file already holds the full verified APK
+          if (release.sizeBytes > 0L && existingBytes == release.sizeBytes && hasValidApkZipHeader(partFile)) {
+            val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
+            if (expectedSha == null || computeFileSha256(partFile).equals(expectedSha, ignoreCase = true)) {
+              promoteApkPart(partFile, targetFile)
+              val certMismatch = checkSigningCertificateCompatibility(targetFile, release)
+              if (certMismatch != null) {
+                error(certMismatch)
               }
+              emitReadyOrPermissionState(targetFile, release)
+              return@withLock Result.success(targetFile)
             }
             partFile.delete()
-            error("Update resume offset expired (HTTP 416). Retry download.")
+            existingBytes = 0L
           }
 
-          if (!response.isSuccessful) {
-            error("APK download failed (HTTP ${response.code}).")
+          val reqBuilder = Request.Builder()
+            .url(release.downloadUrl)
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", USER_AGENT)
+          if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
           }
-          val isPartialResume = response.code == 206 && existingBytes > 0L
-          val body = response.body
-          val contentLen = body.contentLength()
-          val totalBytes = when {
-            isPartialResume && contentLen > 0L -> existingBytes + contentLen
-            contentLen > 0L -> contentLen
-            else -> release.sizeBytes.coerceAtLeast(1L)
-          }
-          val buffer = ByteArray(64 * 1024)
-          var downloaded = if (isPartialResume) existingBytes else 0L
-          var lastEmit = downloaded
+          val call = okHttpClient.newCall(reqBuilder.get().build())
+          activeNetCall = call
+          activeCall.set(call)
 
-          body.byteStream().use { input ->
-            FileOutputStream(partFile, isPartialResume).use { output ->
-              while (true) {
-                currentCoroutineContext().ensureActive()
-                val read = input.read(buffer)
-                if (read == -1) break
-                output.write(buffer, 0, read)
-                downloaded += read
-                if (downloaded - lastEmit >= 256 * 1024L || downloaded >= totalBytes) {
-                  lastEmit = downloaded
-                  val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
-                  _state.value = AppUpdateState.Downloading(
-                    downloadedBytes = downloaded,
-                    totalBytes = totalBytes,
-                    progressPercent = pct,
-                  )
+          val earlyResult: Result<File>? = coroutineScope {
+            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+              try {
+                awaitCancellation()
+              } finally {
+                call.cancel()
+              }
+            }
+            try {
+              call.execute().use { response ->
+                if (response.code == 416) {
+                  if (release.sizeBytes > 0L && partFile.isFile && partFile.length() == release.sizeBytes && hasValidApkZipHeader(partFile)) {
+                    val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
+                    if (expectedSha == null || computeFileSha256(partFile).equals(expectedSha, ignoreCase = true)) {
+                      promoteApkPart(partFile, targetFile)
+                      val certMismatch = checkSigningCertificateCompatibility(targetFile, release)
+                      if (certMismatch != null) {
+                        error(certMismatch)
+                      }
+                      emitReadyOrPermissionState(targetFile, release)
+                      return@coroutineScope Result.success(targetFile)
+                    }
+                  }
+                  partFile.delete()
+                  error("Update resume offset expired (HTTP 416). Retry download.")
+                }
+
+                if (!response.isSuccessful) {
+                  error("APK download failed (HTTP ${response.code}).")
+                }
+                val contentRange = response.header("Content-Range")
+                val isPartialResume = response.code == 206 &&
+                  existingBytes > 0L &&
+                  (contentRange == null || contentRange.startsWith("bytes $existingBytes-"))
+                val body = response.body
+                val contentLen = body.contentLength()
+                val totalBytes = when {
+                  isPartialResume && contentLen > 0L -> existingBytes + contentLen
+                  contentLen > 0L -> contentLen
+                  else -> release.sizeBytes.coerceAtLeast(1L)
+                }
+                val buffer = ByteArray(64 * 1024)
+                var downloaded = if (isPartialResume) existingBytes else 0L
+                var lastEmit = downloaded
+
+                body.byteStream().use { input ->
+                  FileOutputStream(partFile, isPartialResume).use { output ->
+                    while (true) {
+                      currentCoroutineContext().ensureActive()
+                      val read = input.read(buffer)
+                      if (read == -1) break
+                      output.write(buffer, 0, read)
+                      downloaded += read
+                      if (downloaded - lastEmit >= 256 * 1024L || downloaded >= totalBytes) {
+                        lastEmit = downloaded
+                        val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                        _state.value = AppUpdateState.Downloading(
+                          downloadedBytes = downloaded,
+                          totalBytes = totalBytes,
+                          progressPercent = pct,
+                        )
+                      }
+                    }
+                  }
                 }
               }
+              null
+            } finally {
+              cancelWatcher.cancel()
             }
           }
-        }
+          if (earlyResult != null) return@withLock earlyResult
 
-        if (!hasValidApkZipHeader(partFile)) {
-          partFile.delete()
-          error("Downloaded update failed ZIP/APK magic header check.")
-        }
-        if (release.sizeBytes > 0L && partFile.length() != release.sizeBytes) {
-          val got = partFile.length()
-          partFile.delete()
-          error("Incomplete APK download ($got / ${release.sizeBytes} bytes).")
-        }
-        val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
-        if (expectedSha != null) {
-          val actualSha = computeFileSha256(partFile)
-          if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+          if (!hasValidApkZipHeader(partFile)) {
             partFile.delete()
-            error("APK SHA-256 checksum mismatch (expected ${expectedSha.take(12)}…, got ${actualSha.take(12)}…).")
+            error("Downloaded update failed ZIP/APK magic header check.")
           }
-        }
+          if (release.sizeBytes > 0L && partFile.length() != release.sizeBytes) {
+            val got = partFile.length()
+            if (got > release.sizeBytes) partFile.delete()
+            error("Incomplete APK download ($got / ${release.sizeBytes} bytes).")
+          }
+          val expectedSha = release.sha256?.trim()?.takeIf { it.isNotBlank() }
+          if (expectedSha != null) {
+            val actualSha = computeFileSha256(partFile)
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+              partFile.delete()
+              error("APK SHA-256 checksum mismatch (expected ${expectedSha.take(12)}…, got ${actualSha.take(12)}…).")
+            }
+          }
 
-        promoteApkPart(partFile, targetFile)
-        val certMismatch = checkSigningCertificateCompatibility(targetFile, release)
-        if (certMismatch != null) {
-          error(certMismatch)
-        }
-        emitReadyOrPermissionState(targetFile, release)
-        Result.success(targetFile)
-      } catch (c: CancellationException) {
-        call.cancel()
-        _state.value = AppUpdateState.UpdateAvailable(
-          installedCommit = installedCommitSha(),
-          release = release,
-        )
-        throw c
-      } catch (err: Throwable) {
-        if (call.isCanceled() || !currentCoroutineContext().isActive) {
+          promoteApkPart(partFile, targetFile)
+          val certMismatch = checkSigningCertificateCompatibility(targetFile, release)
+          if (certMismatch != null) {
+            error(certMismatch)
+          }
+          emitReadyOrPermissionState(targetFile, release)
+          Result.success(targetFile)
+        } catch (c: CancellationException) {
+          activeNetCall?.cancel()
           _state.value = AppUpdateState.UpdateAvailable(
             installedCommit = installedCommitSha(),
             release = release,
           )
-          throw CancellationException("Direct APK download cancelled", err)
+          throw c
+        } catch (err: Throwable) {
+          if (activeNetCall?.isCanceled() == true || !currentCoroutineContext().isActive) {
+            _state.value = AppUpdateState.UpdateAvailable(
+              installedCommit = installedCommitSha(),
+              release = release,
+            )
+            throw CancellationException("Direct APK download cancelled", err)
+          }
+          if (err !is IOException && partFile.exists() && release.sizeBytes > 0L && partFile.length() >= release.sizeBytes) {
+            partFile.delete()
+          }
+          _state.value = AppUpdateState.Error(err.message ?: "Failed to download direct APK update.")
+          Result.failure(err)
+        } finally {
+          activeNetCall?.let { activeCall.compareAndSet(it, null) }
+          activeDownloadJob.compareAndSet(currentJob, null)
         }
-        if (partFile.exists()) partFile.delete()
-        _state.value = AppUpdateState.Error(err.message ?: "Failed to download direct APK update.")
-        Result.failure(err)
-      } finally {
-        activeCall.compareAndSet(call, null)
-        activeDownloadJob.compareAndSet(currentJob, null)
-        cancelHandle?.dispose()
       }
     }
 

@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -34,6 +35,7 @@ fun rememberLoopingProgress(cycleMs: Int = 5200, holdEndMs: Int = 900): State<Fl
 
 /** Stage verbs rotate with progress so transparent loaders can show real state changes. */
 fun stageForProgress(progress: Float, stages: List<String>): String {
+  if (stages.isEmpty()) return ""
   val idx = (progress * stages.size).toInt().coerceIn(0, stages.size - 1)
   return stages[idx]
 }
@@ -53,16 +55,19 @@ class IdeaBeatsDemoState(private val scope: CoroutineScope) {
 
   fun generate() {
     if (generating) return
+    generating = true
     scope.launch {
-      generating = true
-      beats = emptyList()
-      val src = sampleBeats()
-      for (i in src.indices) {
-        beats = beats + src[i].copy(streaming = true)
-        delay(650)
-        beats = beats.mapIndexed { j, b -> if (j == i) b.copy(streaming = false) else b }
+      try {
+        beats = emptyList()
+        val src = sampleBeats()
+        for (i in src.indices) {
+          beats = beats + src[i].copy(streaming = true)
+          delay(650)
+          beats = beats.mapIndexed { j, b -> if (j == i) b.copy(streaming = false) else b }
+        }
+      } finally {
+        generating = false
       }
-      generating = false
     }
   }
 
@@ -90,6 +95,7 @@ class EditorDemoState(private val scope: CoroutineScope) {
   var selectedClipId by mutableStateOf<String?>(null)
   var playing by mutableStateOf(false)
   var playheadMs by mutableLongStateOf(0L)
+  private var playJob: Job? = null
 
   val totalMs: Long get() = (clips.sumOf { it.seconds.toDouble() } * 1000).toLong()
 
@@ -97,15 +103,20 @@ class EditorDemoState(private val scope: CoroutineScope) {
   fun selectClip(id: String) { selectedClipId = if (selectedClipId == id) null else id }
 
   fun togglePlaying() {
+    playJob?.cancel()
+    playJob = null
     playing = !playing
     if (playing) {
       if (playheadMs >= totalMs) playheadMs = 0L
-      scope.launch {
-        while (playing && playheadMs < totalMs) {
-          delay(120)
-          playheadMs += 120
+      playJob = scope.launch {
+        try {
+          while (playing && playheadMs < totalMs) {
+            delay(120)
+            playheadMs = (playheadMs + 120L).coerceAtMost(totalMs)
+          }
+        } finally {
+          playing = false
         }
-        playing = false
       }
     }
   }
@@ -118,6 +129,7 @@ class EditorDemoState(private val scope: CoroutineScope) {
         it.copy(seconds = snapped, snappedToBeat = true)
       } else it
     }
+    playheadMs = playheadMs.coerceAtMost(totalMs)
   }
 
   /** Replace cycles the clip through its alternate takes. */
@@ -138,6 +150,7 @@ class EditorDemoState(private val scope: CoroutineScope) {
         }
       } else it
     }
+    playheadMs = playheadMs.coerceAtMost(totalMs)
   }
 
   /** Split cuts the clip into two halves at its midpoint. */
@@ -170,10 +183,13 @@ fun rememberEditorDemoState(): EditorDemoState {
 }
 
 fun formatConceptTimecode(ms: Long): String {
-  val totalSec = ms / 1000f
-  val sec = totalSec.toInt()
-  val tenths = ((totalSec - sec) * 10).toInt()
-  return "%02d:%02d.%d".format(sec / 60, sec % 60, tenths)
+  val safeMs = ms.coerceAtLeast(0L)
+  val totalTenths = safeMs / 100L
+  val tenths = (totalTenths % 10L).toInt()
+  val totalSec = totalTenths / 10L
+  val sec = (totalSec % 60L).toInt()
+  val min = (totalSec / 60L).toInt()
+  return "%02d:%02d.%d".format(min, sec, tenths)
 }
 
 /**
@@ -196,6 +212,29 @@ class AssetGenDemoState(private val scope: CoroutineScope) {
   var generating by mutableStateOf(false)
   private var nextId = 100
 
+  init {
+    val initialInFlight = (broll + overlays + outfits).filter { it.progress != null }
+    if (initialInFlight.isNotEmpty()) {
+      scope.launch {
+        while (true) {
+          delay(180)
+          var any = false
+          val stepFn: (ConceptAsset) -> ConceptAsset = { a ->
+            val p = a.progress
+            if (p == null) a else {
+              val next = p + 0.04f
+              if (next >= 1f) a.copy(progress = null) else { any = true; a.copy(progress = next) }
+            }
+          }
+          broll = broll.map(stepFn)
+          overlays = overlays.map(stepFn)
+          outfits = outfits.map(stepFn)
+          if (!any) break
+        }
+      }
+    }
+  }
+
   val currentAssets: List<ConceptAsset>
     get() = when (tab) { 0 -> broll; 1 -> overlays; else -> outfits }
 
@@ -212,19 +251,29 @@ class AssetGenDemoState(private val scope: CoroutineScope) {
       else -> outfits = listOf(fresh) + outfits
     }
     scope.launch {
-      var p = 0f
-      while (p < 1f) {
-        delay(140)
-        p = (p + 0.06f).coerceAtMost(1f)
-        updateAsset(id) { it.copy(progress = p) }
+      try {
+        var p = 0f
+        while (p < 1f) {
+          delay(140)
+          p = (p + 0.06f).coerceAtMost(1f)
+          updateAsset(id) { it.copy(progress = p) }
+        }
+        updateAsset(id) { it.copy(progress = null) } // null = finished rendering
+      } finally {
+        generating = false
       }
-      updateAsset(id) { it.copy(progress = null) } // null = finished rendering
-      generating = false
     }
   }
 
   fun attach(assetId: String, beatIndex: Int) {
     updateAsset(assetId) { it.copy(attachedToBeat = beatIndex.coerceIn(0, 3)) }
+  }
+
+  fun cycleAttach(assetId: String) {
+    updateAsset(assetId) { asset ->
+      val nextBeat = ((asset.attachedToBeat ?: -1) + 1) % 4
+      asset.copy(attachedToBeat = nextBeat)
+    }
   }
 
   private fun updateAsset(id: String, f: (ConceptAsset) -> ConceptAsset) {
@@ -282,6 +331,8 @@ class CutawayDemoState(private val scope: CoroutineScope) {
   var playheadMs by mutableLongStateOf(0L)
   /** false = PiP anchored bottom-start (the default answer), true = bottom-end. */
   var pipAtEnd by mutableStateOf(false)
+  private var nextCutawayId = 1
+  private var playJob: Job? = null
 
   val totalMs: Long get() = (beats.sumOf { it.seconds.toDouble() } * 1000).toLong()
 
@@ -316,12 +367,25 @@ class CutawayDemoState(private val scope: CoroutineScope) {
    *  clamped so in < out with a 500 ms minimum window inside the beat. */
   fun nudgeCut(id: String, atIn: Boolean, deltaMs: Long) {
     cutaways = cutaways.map { c ->
-      if (c.id != id) return@map c
-      val maxEnd = beatMs(c.beatIndex)
-      val raw = (if (atIn) c.cutInMs else c.cutOutMs) + deltaMs
-      val snapped = snapToWord(c.beatIndex, raw)
-      if (atIn) c.copy(cutInMs = snapped.coerceIn(0L, c.cutOutMs - 500))
-      else c.copy(cutOutMs = snapped.coerceIn(c.cutInMs + 500, maxEnd))
+      if (c.id != id || c.beatIndex !in beats.indices) return@map c
+      val maxEnd = beatMs(c.beatIndex).coerceAtLeast(0L)
+      val current = if (atIn) c.cutInMs else c.cutOutMs
+      val raw = current + deltaMs
+      val bounds = wordBoundariesMs(c.beatIndex).distinct().sorted()
+      val nearest = bounds.minByOrNull { kotlin.math.abs(it - raw) } ?: raw
+      // Avoid deadlock when word spacing exceeds |deltaMs|: step to the next distinct boundary in direction.
+      val snapped = when {
+        nearest != current || deltaMs == 0L -> nearest
+        deltaMs > 0L -> bounds.firstOrNull { it > current } ?: raw
+        else -> bounds.lastOrNull { it < current } ?: raw
+      }
+      if (atIn) {
+        val maxIn = (c.cutOutMs - 500L).coerceAtLeast(0L)
+        c.copy(cutInMs = snapped.coerceIn(0L, maxIn))
+      } else {
+        val minOut = (c.cutInMs + 500L).coerceAtMost(maxEnd)
+        c.copy(cutOutMs = snapped.coerceIn(minOut, maxEnd))
+      }
     }
   }
 
@@ -353,13 +417,15 @@ class CutawayDemoState(private val scope: CoroutineScope) {
 
   /** Queue a new b-roll reservation on a beat: it renders live from 0f. */
   fun addCutaway(beatIndex: Int) {
-    val id = "cwn${cutaways.size}"
-    val span = beatMs(beatIndex)
-    val cin = snapToWord(beatIndex, span / 4)
-    val cout = snapToWord(beatIndex, (span * 3) / 4)
+    if (beatIndex !in beats.indices) return
+    val id = "cwn${nextCutawayId++}"
+    val span = beatMs(beatIndex).coerceAtLeast(500L)
+    val cin = snapToWord(beatIndex, span / 4).coerceIn(0L, (span - 500L).coerceAtLeast(0L))
+    val coutTarget = snapToWord(beatIndex, (span * 3) / 4)
+    val cout = maxOf(coutTarget, cin + 500L).coerceAtMost(span)
     cutaways = cutaways + ConceptCutaway(
       id, beatIndex, "Night platform wide", "Commuters boarding under platform lights",
-      cin, (cout - cin).coerceAtLeast(1500) + cin, ConceptTransition.CUT, ConceptTransition.CUT, 0.02f,
+      cin, cout, ConceptTransition.CUT, ConceptTransition.CUT, 0.02f,
     )
     selectedCutawayId = id
     pumpRendering()
@@ -372,19 +438,22 @@ class CutawayDemoState(private val scope: CoroutineScope) {
     if (cutaways.none { it.progress != null }) return
     renderingJobActive = true
     scope.launch {
-      while (true) {
-        delay(140)
-        var anyActive = false
-        cutaways = cutaways.map { c ->
-          val p = c.progress
-          if (p == null) c else {
-            val next = (p + 0.018f)
-            if (next >= 1f) c.copy(progress = null) else { anyActive = true; c.copy(progress = next) }
+      try {
+        while (true) {
+          delay(140)
+          var anyActive = false
+          cutaways = cutaways.map { c ->
+            val p = c.progress
+            if (p == null) c else {
+              val next = (p + 0.018f)
+              if (next >= 1f) c.copy(progress = null) else { anyActive = true; c.copy(progress = next) }
+            }
           }
+          if (!anyActive && cutaways.none { it.progress != null }) break
         }
-        if (!anyActive && cutaways.none { it.progress != null }) break
+      } finally {
+        renderingJobActive = false
       }
-      renderingJobActive = false
     }
   }
 
@@ -396,19 +465,27 @@ class CutawayDemoState(private val scope: CoroutineScope) {
 
   /** ±0.5 s re-time; cutaways clamp inside the new beat length. */
   fun retimeBeat(index: Int, deltaSeconds: Float) {
+    if (index !in beats.indices) return
     beats = beats.mapIndexed { i, b ->
       if (i == index) b.copy(seconds = (b.seconds + deltaSeconds).coerceIn(2f, 12f)) else b
     }
     val maxEnd = beatMs(index)
     cutaways = cutaways.map { c ->
       if (c.beatIndex != index) c
-      else c.copy(cutOutMs = c.cutOutMs.coerceAtMost(maxEnd), cutInMs = c.cutInMs.coerceAtMost(maxEnd - 500).coerceAtLeast(0))
+      else {
+        val clampedOut = c.cutOutMs.coerceAtMost(maxEnd)
+        val clampedIn = c.cutInMs.coerceAtMost((clampedOut - 500L).coerceAtLeast(0L)).coerceAtLeast(0L)
+        c.copy(cutInMs = clampedIn, cutOutMs = clampedOut)
+      }
     }
+    playheadMs = playheadMs.coerceAtMost(totalMs)
   }
 
   /** Split a beat at its midpoint word; the second half inherits the remainder. */
   fun splitBeat(index: Int) {
+    if (index !in beats.indices) return
     val b = beats[index]
+    if (b.seconds < 2f) return
     val words = b.script.split(Regex("\\s+")).filter { it.isNotBlank() }
     if (words.size < 4) return
     val mid = words.size / 2
@@ -419,7 +496,7 @@ class CutawayDemoState(private val scope: CoroutineScope) {
     val newBeats = beats.toMutableList()
     newBeats[index] = b.copy(script = first, seconds = secA, role = b.role + " · A")
     newBeats.add(index + 1, b.copy(script = second, seconds = secB, role = b.role + " · B"))
-    beats = newBeats
+    beats = newBeats.mapIndexed { idx, beat -> beat.copy(index = idx) }
     // Cutaways: drop ones that no longer fit their beat; keep indices consistent.
     cutaways = cutaways.mapNotNull { c ->
       when {
@@ -427,6 +504,9 @@ class CutawayDemoState(private val scope: CoroutineScope) {
         c.beatIndex == index -> if (c.cutOutMs <= (secA * 1000).toLong()) c else null
         else -> c.copy(beatIndex = c.beatIndex + 1)
       }
+    }
+    if (selectedCutawayId != null && cutaways.none { it.id == selectedCutawayId }) {
+      selectedCutawayId = null
     }
     if (selectedBeatIndex == index) selectedBeatIndex = null
   }
@@ -456,15 +536,20 @@ class CutawayDemoState(private val scope: CoroutineScope) {
   fun togglePipCorner() { pipAtEnd = !pipAtEnd }
 
   fun togglePlaying() {
+    playJob?.cancel()
+    playJob = null
     playing = !playing
     if (playing) {
       if (playheadMs >= totalMs) playheadMs = 0L
-      scope.launch {
-        while (playing && playheadMs < totalMs) {
-          delay(120)
-          playheadMs += 120
+      playJob = scope.launch {
+        try {
+          while (playing && playheadMs < totalMs) {
+            delay(120)
+            playheadMs = (playheadMs + 120L).coerceAtMost(totalMs)
+          }
+        } finally {
+          playing = false
         }
-        playing = false
       }
     }
   }

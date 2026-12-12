@@ -52,7 +52,7 @@ import com.clipstudio.designlab.spark.KineticIdeaBeatsDemo
 import com.clipstudio.designlab.spark.ObsidianIdeaBeatsDemo
 
 /**
- * Design-lab gallery: all sixteen concept variants (4 directions × 4 concepts) in
+ * Design-lab gallery: all twenty concept variants (4 directions × 5 concepts) in
  * one launchable debug activity. Everything here is interactive prototype wiring —
  * component state is real, but no engines are connected. Plain text index, zero chips.
  */
@@ -136,7 +136,7 @@ fun DesignLabIndex(onOpen: (Pair<ConceptDirection, ConceptKind>) -> Unit) {
     Spacer(Modifier.height(26.dp))
     Text("Design Lab", color = Color(0xFFEFF2EE), fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
     Text(
-      "4 directions × 4 concepts · prototypes with real component state, engines not wired",
+      "4 directions × 5 concepts · prototypes with real component state, engines not wired",
       color = Color(0xFF8D9386), fontSize = 12.sp, lineHeight = 17.sp,
     )
     Spacer(Modifier.height(18.dp))

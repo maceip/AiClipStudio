@@ -63,15 +63,21 @@ class Accelerators private constructor(
   val npu: Boolean,
   val npuNote: String,
   val xnnPackCacheDir: File?,
+  val gpuCacheDir: File?,
   private val ownsEnv: Boolean,
+  gpuLockOverride: Any? = null,
 ) : Closeable {
 
   /**
    * Serializes every GPU graph call made through this environment. The engine drives the LM/flow
    * graphs and the decoder graph from two threads; on Tensor G6 two concurrent OpenCL calls on the
    * shared environment deadlocked both threads inside TensorBuffer.writeFloat (0% CPU, forever).
+   *
+   * The VAE decoder therefore runs in its own dedicated [Environment] (see
+   * [isolatedDecoderEnvironment]): two separate environments never share native OpenCL state, so
+   * decoder GPU calls overlap LM/flow GPU calls safely, each serialized by its own lock.
    */
-  val gpuLock: Any = com.clipstudio.core.ml.harness.LiteRtGpuGate
+  val gpuLock: Any = gpuLockOverride ?: com.clipstudio.core.ml.harness.LiteRtGpuGate
 
   override fun close() {
     if (ownsEnv) {
@@ -97,6 +103,7 @@ class Accelerators private constructor(
     fun fromSharedEnvironment(
       env: Environment,
       xnnPackCacheDir: File? = null,
+      gpuCacheDir: File? = null,
       npuAvailable: Boolean = runCatching { Accelerator.NPU in env.getAvailableAccelerators() }.getOrDefault(false),
     ): Accelerators = Accelerators(
       env = env,
@@ -107,7 +114,25 @@ class Accelerators private constructor(
         "Using shared LiteRT Environment (GPU/CPU XNNPACK; JIT NPU disabled)"
       },
       xnnPackCacheDir = xnnPackCacheDir?.apply { mkdirs() },
+      gpuCacheDir = gpuCacheDir?.apply { mkdirs() },
       ownsEnv = false,
+    )
+
+    /**
+     * A privately owned [Environment] with a private GPU lock, for the VAE decoder graph only.
+     * JIT NPU is never enabled here; the decoder cascades GPU -> CPU XNNPACK inside this env.
+     */
+    fun isolatedDecoderEnvironment(
+      xnnPackCacheDir: File? = null,
+      gpuCacheDir: File? = null,
+    ): Accelerators = Accelerators(
+      env = Environment.create(),
+      npu = false,
+      npuNote = "Dedicated decoder Environment (GPU/CPU overlap with LM/flow; JIT NPU disabled)",
+      xnnPackCacheDir = xnnPackCacheDir?.apply { mkdirs() },
+      gpuCacheDir = gpuCacheDir?.apply { mkdirs() },
+      ownsEnv = true,
+      gpuLockOverride = Object(),
     )
 
     fun create(context: Context, allowQualcommNpu: Boolean = false): Accelerators {
@@ -134,9 +159,11 @@ class Accelerators private constructor(
         !npu -> "LiteRT could not register NPU"
         else -> "NPU ready"
       }
-      val xnnDir = File(context.codeCacheDir, "litert_xnnpack").apply { mkdirs() }
+      val persistentBase = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
+      val xnnDir = File(persistentBase, "litert_xnnpack").apply { mkdirs() }
+      val gpuDir = File(persistentBase, "litert_gpu_cache").apply { mkdirs() }
       safeLogInfo(Graph.TAG, "accelerators: $available, npu=$npu ($note)")
-      return Accelerators(env, npu, note, xnnDir, ownsEnv = true)
+      return Accelerators(env, npu, note, xnnDir, gpuDir, ownsEnv = true)
     }
   }
 }
@@ -161,6 +188,7 @@ class Graph(
   val backend: Backend,
   signatures: Map<String, Pair<Int, Int>>,
   shareConstants: Boolean = false,
+  constantInputs: Map<String, Set<Int>> = emptyMap(),
 ) : GraphCall {
   val model: CompiledModel
   override val compileMs: Double
@@ -171,6 +199,11 @@ class Graph(
   private val inMaps = HashMap<String, Map<String, TensorBuffer>>()
   private val outMaps = HashMap<String, Map<String, TensorBuffer>>()
 
+  // Inputs declared immutable by the caller (e.g. the flow time-embedding table) are uploaded once;
+  // TensorBuffer contents persist natively between runs, so per-call rewrites are pure waste.
+  private val constantInputs = constantInputs
+  private val writtenConstants = HashMap<String, BooleanArray>()
+
   /** Wall times of the last call: inputs written, run() returned, outputs read (ms). */
   override var lastWriteMs = 0.0
   var lastRunMs = 0.0
@@ -178,8 +211,14 @@ class Graph(
 
   init {
     require(hasValidTfliteHeader(file)) { "Invalid LiteRT flatbuffer header for ${file.name}" }
+    val isAotNpuFile = file.name.contains("_MediaTek_MT6991", ignoreCase = true) ||
+      file.name.contains("_Google_Tensor_G6", ignoreCase = true)
     val attempts = when (backend) {
-      Backend.NPU -> if (acc.npu) listOf(Backend.NPU, Backend.GPU, Backend.CPU) else listOf(Backend.GPU, Backend.CPU)
+      Backend.NPU -> when {
+        isAotNpuFile -> if (acc.npu) listOf(Backend.NPU) else emptyList()
+        acc.npu -> listOf(Backend.NPU, Backend.GPU, Backend.CPU)
+        else -> listOf(Backend.GPU, Backend.CPU)
+      }
       Backend.GPU32 -> listOf(Backend.GPU32, Backend.GPU, Backend.CPU)
       Backend.GPU16A32 -> listOf(Backend.GPU16A32, Backend.GPU, Backend.CPU)
       Backend.GPU -> listOf(Backend.GPU, Backend.CPU)
@@ -195,12 +234,17 @@ class Graph(
       var candidateModel: CompiledModel? = null
       val createdIns = HashMap<String, Array<TensorBuffer>>()
       val createdOuts = HashMap<String, Array<TensorBuffer>>()
+      val allocatedBuffers = ArrayList<TensorBuffer>()
       try {
         val opts = buildOptions(candidate, acc, file, shareConstants)
         candidateModel = CompiledModel.create(file.absolutePath, opts, acc.env)
         for ((sig, io) in signatures) {
-          val i = Array(io.first) { candidateModel.createInputBuffer("args_$it", sig) }
-          val o = Array(io.second) { candidateModel.createOutputBuffer("output_$it", sig) }
+          val i = Array(io.first) { idx ->
+            candidateModel.createInputBuffer("args_$idx", sig).also { allocatedBuffers += it }
+          }
+          val o = Array(io.second) { idx ->
+            candidateModel.createOutputBuffer("output_$idx", sig).also { allocatedBuffers += it }
+          }
           createdIns[sig] = i
           createdOuts[sig] = o
         }
@@ -216,8 +260,7 @@ class Graph(
         }
         break
       } catch (t: Throwable) {
-        createdIns.values.forEach { arr -> arr.forEach { runCatching { it.close() } } }
-        createdOuts.values.forEach { arr -> arr.forEach { runCatching { it.close() } } }
+        allocatedBuffers.forEach { runCatching { it.close() } }
         runCatching { candidateModel?.close() }
         lastError = t
       }
@@ -248,7 +291,22 @@ class Graph(
     val i = ins.getValue(sig)
     require(inputs.size == i.size) { "$sig takes ${i.size} inputs, got ${inputs.size}" }
     val t0 = System.nanoTime()
-    for (k in i.indices) i[k].writeFloat(inputs[k])
+    val constIdx = constantInputs[sig]
+    if (constIdx == null) {
+      for (k in i.indices) i[k].writeFloat(inputs[k])
+    } else {
+      val written = writtenConstants.getOrPut(sig) { BooleanArray(i.size) }
+      for (k in i.indices) {
+        if (k in constIdx) {
+          if (!written[k]) {
+            i[k].writeFloat(inputs[k])
+            written[k] = true
+          }
+        } else {
+          i[k].writeFloat(inputs[k])
+        }
+      }
+    }
     val t1 = System.nanoTime()
     model.run(inMaps.getValue(sig), outMaps.getValue(sig), sig)
     val t2 = System.nanoTime()
@@ -326,10 +384,19 @@ class Graph(
             Backend.GPU16A32 -> CompiledModel.GpuOptions.Precision.FP16_WITH_FP32_ACCUM
             else -> null
           }
-          if (precision != null || shareConstants) {
+          val gpuCachePath = acc.gpuCacheDir?.apply { mkdirs() }?.absolutePath
+          val cacheKey = if (gpuCachePath != null) {
+            "${file.name}_${file.length()}_${precision?.name ?: "default"}_${if (shareConstants) "sc" else "nsc"}"
+          } else {
+            null
+          }
+          if (precision != null || shareConstants || gpuCachePath != null) {
             it.gpuOptions = CompiledModel.GpuOptions(
               precision = precision,
               constantTensorSharing = if (shareConstants) true else null,
+              serializationDir = gpuCachePath,
+              modelCacheKey = cacheKey,
+              serializeProgramCache = if (gpuCachePath != null) true else null,
             )
           }
         }

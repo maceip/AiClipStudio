@@ -56,6 +56,7 @@ object MingVoiceEncoder {
     transcript: String,
     outBin: File,
     outTxt: File,
+    xnnPackCacheDir: File? = null,
     onProgress: (Float) -> Unit = {},
   ) {
     require(wave.size in MIN_SAMPLES..MAX_SAMPLES) { "The recording must be 1 to 10 seconds long." }
@@ -63,7 +64,7 @@ object MingVoiceEncoder {
     val steps = numSteps(wave.size)
     onProgress(0.02f)
 
-    val meanStd = run1(env, File(dir, ENCODER_FILE), "enc", mapOf("wave" to layoutEncoder(wave)), 2)
+    val meanStd = run1(env, File(dir, ENCODER_FILE), "enc", mapOf("wave" to layoutEncoder(wave)), 2, xnnPackCacheDir)
     val mean = meanStd[0]
     val std = meanStd[1]
     check(mean.size == MAX_STEPS * LATENT && std.size == MAX_STEPS * LATENT) { "Unexpected encoder output size ${mean.size}" }
@@ -76,26 +77,28 @@ object MingVoiceEncoder {
     val speakerIn = FloatArray(MAX_SAMPLES).also { wave.copyInto(it, 0) }
     val frames = fbankFrames(wave.size)
     val mask = FloatArray(MAX_FBANK_FRAMES) { if (it < frames) 1f else 0f }
-    val speakerRow = run1(env, File(dir, SPEAKER_FILE), "spk_wav", mapOf("wave" to speakerIn, "mask" to mask), 2)[1]
+    val speakerRow = run1(env, File(dir, SPEAKER_FILE), "spk_wav", mapOf("wave" to speakerIn, "mask" to mask), 2, xnnPackCacheDir)[1]
     check(speakerRow.size == HIDDEN) { "Unexpected speaker row size ${speakerRow.size}" }
     onProgress(0.55f)
 
     val latentRows = FloatArray(steps * HIDDEN)
-    open(env, File(dir, AGGREGATOR_FILE)).use { agg ->
-      val input = agg.createInputBuffer("args_0", "agg")
-      val output = agg.createOutputBuffer("output_0", "agg")
+    open(env, File(dir, AGGREGATOR_FILE), xnnPackCacheDir).use { agg ->
+      var input: com.google.ai.edge.litert.TensorBuffer? = null
+      var output: com.google.ai.edge.litert.TensorBuffer? = null
       try {
+        val inBuf = agg.createInputBuffer("args_0", "agg").also { input = it }
+        val outBuf = agg.createOutputBuffer("output_0", "agg").also { output = it }
         for (i in 0 until steps) {
-          input.writeFloat(promptLatent.copyOfRange(i * LATENT, (i + 1) * LATENT))
-          agg.run(mapOf("args_0" to input), mapOf("output_0" to output), "agg")
-          val row = output.readFloat()
+          inBuf.writeFloat(promptLatent.copyOfRange(i * LATENT, (i + 1) * LATENT))
+          agg.run(mapOf("args_0" to inBuf), mapOf("output_0" to outBuf), "agg")
+          val row = outBuf.readFloat()
           check(row.size == HIDDEN) { "Unexpected aggregator output size ${row.size}" }
           row.copyInto(latentRows, i * HIDDEN)
           onProgress(0.55f + 0.43f * (i + 1) / steps)
         }
       } finally {
-        input.close()
-        output.close()
+        runCatching { input?.close() }
+        runCatching { output?.close() }
       }
     }
 
@@ -124,25 +127,41 @@ object MingVoiceEncoder {
     return try { speakerEmbedding(env, dir, wave) } finally { runCatching { env.close() } }
   }
 
-  private fun open(env: Environment, file: File): CompiledModel {
+  private fun open(env: Environment, file: File, xnnPackCacheDir: File? = null): CompiledModel {
     require(hasValidTfliteHeader(file)) { "The voice cloning model is not installed on this phone yet (${file.name})." }
+    val cachePath = xnnPackCacheDir?.apply { mkdirs() }?.let { dir ->
+      File(dir, "${file.name}-v1.xnnpack_cache").absolutePath
+    }
     val opts = CompiledModel.Options(Accelerator.CPU).also {
-      it.cpuOptions = CompiledModel.CpuOptions(numThreads = 4, xnnPackFlags = 0x23, xnnPackWeightCachePath = null)
+      it.cpuOptions = CompiledModel.CpuOptions(numThreads = 4, xnnPackFlags = 0x23, xnnPackWeightCachePath = cachePath)
     }
     return CompiledModel.create(file.absolutePath, opts, env)
   }
 
-  private fun run1(env: Environment, file: File, sig: String, inputs: Map<String, FloatArray>, outputs: Int): List<FloatArray> =
-    open(env, file).use { model ->
-      val ins = inputs.mapValues { (name, _) -> model.createInputBuffer(name, sig) }
-      val outs = (0 until outputs).associate { "output_$it" to model.createOutputBuffer("output_$it", sig) }
+  private fun run1(
+    env: Environment,
+    file: File,
+    sig: String,
+    inputs: Map<String, FloatArray>,
+    outputs: Int,
+    xnnPackCacheDir: File? = null,
+  ): List<FloatArray> =
+    open(env, file, xnnPackCacheDir).use { model ->
+      val allocated = ArrayList<com.google.ai.edge.litert.TensorBuffer>()
       try {
+        val ins = LinkedHashMap<String, com.google.ai.edge.litert.TensorBuffer>()
+        for (name in inputs.keys) {
+          ins[name] = model.createInputBuffer(name, sig).also { allocated += it }
+        }
+        val outs = LinkedHashMap<String, com.google.ai.edge.litert.TensorBuffer>()
+        for (idx in 0 until outputs) {
+          outs["output_$idx"] = model.createOutputBuffer("output_$idx", sig).also { allocated += it }
+        }
         for ((name, data) in inputs) ins.getValue(name).writeFloat(data)
         model.run(ins, outs, sig)
         (0 until outputs).map { outs.getValue("output_$it").readFloat() }
       } finally {
-        ins.values.forEach { it.close() }
-        outs.values.forEach { it.close() }
+        allocated.forEach { runCatching { it.close() } }
       }
     }
 }

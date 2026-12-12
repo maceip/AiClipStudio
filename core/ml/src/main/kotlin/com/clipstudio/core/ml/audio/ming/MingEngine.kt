@@ -243,6 +243,9 @@ class MingEngine(
 
   val graphs = LinkedHashMap<String, GraphCall>()
 
+  /** Dedicated decoder-only LiteRT environment so GPU decode overlaps LM/flow GPU work. */
+  private var decoderAccelerators: Accelerators? = null
+
   /** Released when a flow call starts; a gated decoder chunk waits for it. */
   private val flowWindow = Semaphore(0)
 
@@ -256,7 +259,16 @@ class MingEngine(
       for ((role, r) in order) {
         val file = File(dir, r.file)
         graphs[role] = graphFactory?.invoke(role, file, r.backend)
-          ?: Graph(acc!!, file, r.backend, Graph.signaturesOf(role), shareConstants)
+          ?: run {
+            // The decoder runs on its own thread; giving it its own Environment + GPU lock lets
+            // decode overlap the next LM/flow frame instead of serializing behind them.
+            val graphAcc = if (role == "dec" && decoderThread && r.backend != Backend.CPU) {
+              Accelerators.isolatedDecoderEnvironment(acc!!.xnnPackCacheDir, acc.gpuCacheDir).also { decoderAccelerators = it }
+            } else {
+              acc!!
+            }
+            Graph(graphAcc, file, r.backend, Graph.signaturesOf(role), shareConstants, constantInputsForRole(role))
+          }
       }
     } catch (t: Throwable) {
       close()
@@ -602,10 +614,19 @@ class MingEngine(
     decExec?.shutdown()
     graphs.values.forEach { runCatching { it.close() } }
     graphs.clear()
+    runCatching { decoderAccelerators?.close() }
+    decoderAccelerators = null
     runCatching { embedChannel.close() }
   }
 
   companion object {
+    /** `temb` (the 10-step time-embedding table) never changes: upload it to each graph once. */
+    private fun constantInputsForRole(role: String): Map<String, Set<Int>> = when (role) {
+      "frame" -> mapOf("frame" to setOf(3))
+      "flow" -> mapOf("flow" to setOf(3))
+      else -> emptyMap()
+    }
+
     fun median(a: List<Double>): Double {
       if (a.isEmpty()) return Double.NaN
       val s = a.sorted()

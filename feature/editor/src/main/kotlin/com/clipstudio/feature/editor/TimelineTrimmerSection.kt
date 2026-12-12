@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +99,9 @@ internal fun MultiTrackTimelineCard(
 
   var activeTarget by remember { mutableStateOf<TimelineDragTarget?>(null) }
   var lastHapticFrameTick by remember { mutableLongStateOf(-1L) }
+  val latestTrimRange by rememberUpdatedState(trimRange)
+  val latestOnTrimChange by rememberUpdatedState(onTrimChange)
+  val latestOnSeek by rememberUpdatedState(onSeek)
 
   val brollAssets = remember(attachedAssets) {
     attachedAssets.filter { it.kind == BrollKind.CAMERA_CAPTURE || it.kind == BrollKind.MEDIA_PICKER }
@@ -180,41 +184,45 @@ internal fun MultiTrackTimelineCard(
         modifier = Modifier
           .fillMaxWidth()
           .height(64.dp)
-          .pointerInput(safeTotal, trimRange) {
+          .pointerInput(safeTotal) {
             detectTapGestures { offset ->
               val fraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-              onSeek((fraction * safeTotal).toLong())
+              latestOnSeek((fraction * safeTotal).toLong())
             }
           }
-          .pointerInput(safeTotal, trimRange, frameStepMs) {
+          .pointerInput(safeTotal, frameStepMs) {
             detectHorizontalDragGestures(
               onDragStart = { offset ->
+                val currentTrim = latestTrimRange
                 val w = size.width.toFloat().coerceAtLeast(1f)
-                val startX = (trimRange.startMs.toFloat() / safeTotal.toFloat()) * w
-                val endX = (trimRange.endMs.toFloat() / safeTotal.toFloat()) * w
+                val startX = (currentTrim.startMs.toFloat() / safeTotal.toFloat()) * w
+                val endX = (currentTrim.endMs.toFloat() / safeTotal.toFloat()) * w
                 val hitSlop = 32.dp.toPx()
-                activeTarget = when {
+                val target = when {
                   abs(offset.x - startX) <= hitSlop -> TimelineDragTarget.START_HANDLE
                   abs(offset.x - endX) <= hitSlop -> TimelineDragTarget.END_HANDLE
                   else -> TimelineDragTarget.PLAYHEAD
+                }
+                activeTarget = target
+                if (target == TimelineDragTarget.START_HANDLE || target == TimelineDragTarget.END_HANDLE) {
+                  // Snapshot pre-drag state once for Undo before mutating trim bounds
+                  latestOnTrimChange(currentTrim.startMs, currentTrim.endMs, true)
                 }
                 lastHapticFrameTick = -1L
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               },
               onDragEnd = {
-                if (activeTarget == TimelineDragTarget.START_HANDLE || activeTarget == TimelineDragTarget.END_HANDLE) {
-                  onTrimChange(trimRange.startMs, trimRange.endMs, true)
-                }
                 activeTarget = null
               },
               onDragCancel = { activeTarget = null },
               onHorizontalDrag = { change, _ ->
                 change.consume()
+                val currentTrim = latestTrimRange
                 val w = size.width.toFloat().coerceAtLeast(1f)
                 val frac = (change.position.x / w).coerceIn(0f, 1f)
                 val rawMs = (frac * safeTotal).toLong()
-                val snappedMs = ((rawMs / frameStepMs.coerceAtLeast(16L)) * frameStepMs.coerceAtLeast(16L))
-                  .coerceIn(0L, safeTotal)
+                val step = frameStepMs.coerceAtLeast(16L)
+                val snappedMs = ((rawMs / step) * step).coerceIn(0L, safeTotal)
                 val tick = snappedMs / 250L
                 if (tick != lastHapticFrameTick) {
                   lastHapticFrameTick = tick
@@ -222,15 +230,15 @@ internal fun MultiTrackTimelineCard(
                 }
                 when (activeTarget) {
                   TimelineDragTarget.START_HANDLE -> {
-                    val newStart = snappedMs.coerceIn(0L, (trimRange.endMs - 1_000L).coerceAtLeast(0L))
-                    onTrimChange(newStart, trimRange.endMs, false)
+                    val newStart = snappedMs.coerceIn(0L, (currentTrim.endMs - 1_000L).coerceAtLeast(0L))
+                    latestOnTrimChange(newStart, currentTrim.endMs, false)
                   }
                   TimelineDragTarget.END_HANDLE -> {
-                    val newEnd = snappedMs.coerceIn((trimRange.startMs + 1_000L).coerceAtMost(safeTotal), safeTotal)
-                    onTrimChange(trimRange.startMs, newEnd, false)
+                    val newEnd = snappedMs.coerceIn((currentTrim.startMs + 1_000L).coerceAtMost(safeTotal), safeTotal)
+                    latestOnTrimChange(currentTrim.startMs, newEnd, false)
                   }
                   TimelineDragTarget.PLAYHEAD, null -> {
-                    onSeek(snappedMs)
+                    latestOnSeek(snappedMs)
                   }
                 }
               },

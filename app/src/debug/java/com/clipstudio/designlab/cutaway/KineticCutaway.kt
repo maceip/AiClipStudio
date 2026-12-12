@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -51,11 +52,14 @@ private fun mono() = FontFamily.Monospace
 @Composable
 private fun KineticHatch(color: Color, modifier: Modifier = Modifier) {
   Canvas(modifier) {
-    val step = 12.dp.toPx()
-    var x = -size.height
-    while (x < size.width) {
-      drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 2f)
-      x += step
+    if (size.width <= 0f || size.height <= 0f) return@Canvas
+    clipRect {
+      val step = 12.dp.toPx()
+      var x = -size.height
+      while (x < size.width) {
+        drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 2f)
+        x += step
+      }
     }
   }
 }
@@ -67,6 +71,7 @@ private fun KineticHatch(color: Color, modifier: Modifier = Modifier) {
  */
 @Composable
 fun KineticCutawayStudio(state: CutawayDemoState) {
+  if (state.beats.isEmpty()) return
   val activeBeatIndex = run {
     var acc = 0L
     var idx = 0
@@ -116,7 +121,6 @@ fun KineticCutawayStudio(state: CutawayDemoState) {
           color = kineticWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold,
           modifier = Modifier.padding(10.dp),
         )
-        var dragX = 0f
         Box(
           Modifier
             .align(if (state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
@@ -124,7 +128,10 @@ fun KineticCutawayStudio(state: CutawayDemoState) {
             .width(92.dp)
             .height(64.dp)
             .pointerInput(Unit) {
+              var dragX = 0f
               detectDragGestures(
+                onDragStart = { dragX = 0f },
+                onDragCancel = { dragX = 0f },
                 onDragEnd = { state.pipAtEnd = dragX > 0f; dragX = 0f },
               ) { _, amount -> dragX += amount.x }
             }
@@ -159,7 +166,9 @@ fun KineticCutawayStudio(state: CutawayDemoState) {
       Text(
         formatConceptTimecode(state.playheadMs),
         color = kineticWhite, fontSize = 13.sp, fontFamily = mono(), fontWeight = FontWeight.Bold,
-        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
+        modifier = Modifier
+          .align(if (activeCutaway != null && !state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
+          .padding(10.dp),
       )
       Text(
         if (state.playing) "❚❚" else "▶",
@@ -203,7 +212,7 @@ fun KineticCutawayStudio(state: CutawayDemoState) {
 
     Text("TIMELINE", color = kineticGrey, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    val total = state.totalMs.toFloat()
+    val total = state.totalMs.toFloat().coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth().height(46.dp)) {
       val trackW = maxWidth
       state.cutaways.forEach { c ->
@@ -263,7 +272,7 @@ fun KineticCutawayStudio(state: CutawayDemoState) {
     Spacer(Modifier.height(4.dp))
     Row(Modifier.fillMaxWidth().height(42.dp)) {
       state.beats.forEachIndexed { i, b ->
-        val w = (b.seconds * 1000f) / total
+        val w = ((b.seconds * 1000f) / total).coerceAtLeast(0.001f)
         val sel = state.selectedBeatIndex == i
         Column(
           Modifier

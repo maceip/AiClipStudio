@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -54,11 +55,14 @@ private fun mono() = FontFamily.Monospace
 @Composable
 private fun HatchFill(color: Color, modifier: Modifier = Modifier) {
   Canvas(modifier) {
-    val step = 10.dp.toPx()
-    var x = -size.height
-    while (x < size.width) {
-      drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 1.5f)
-      x += step
+    if (size.width <= 0f || size.height <= 0f) return@Canvas
+    clipRect {
+      val step = 10.dp.toPx()
+      var x = -size.height
+      while (x < size.width) {
+        drawLine(color, Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = 1.5f)
+        x += step
+      }
     }
   }
 }
@@ -88,6 +92,7 @@ private fun TalkingHeadPlate(role: String, modifier: Modifier = Modifier) {
  */
 @Composable
 fun ObsidianCutawayStudio(state: CutawayDemoState) {
+  if (state.beats.isEmpty()) return
   val activeBeatIndex = run {
     var acc = 0L
     var idx = 0
@@ -139,7 +144,6 @@ fun ObsidianCutawayStudio(state: CutawayDemoState) {
           modifier = Modifier.padding(10.dp),
         )
         // Minimized talking head — draggable PiP, bottom corner.
-        var dragX = 0f
         Box(
           Modifier
             .align(if (state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
@@ -147,7 +151,10 @@ fun ObsidianCutawayStudio(state: CutawayDemoState) {
             .width(92.dp)
             .height(64.dp)
             .pointerInput(Unit) {
+              var dragX = 0f
               detectDragGestures(
+                onDragStart = { dragX = 0f },
+                onDragCancel = { dragX = 0f },
                 onDragEnd = { state.pipAtEnd = dragX > 0f; dragX = 0f },
               ) { _, amount -> dragX += amount.x }
             }
@@ -175,7 +182,9 @@ fun ObsidianCutawayStudio(state: CutawayDemoState) {
       Text(
         formatConceptTimecode(state.playheadMs),
         color = obsidianSignal, fontSize = 12.sp, fontFamily = mono(),
-        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
+        modifier = Modifier
+          .align(if (activeCutaway != null && !state.pipAtEnd) Alignment.BottomEnd else Alignment.BottomStart)
+          .padding(10.dp),
       )
       Text(
         if (state.playing) "❚❚" else "▶",
@@ -220,7 +229,7 @@ fun ObsidianCutawayStudio(state: CutawayDemoState) {
     // ---- Dual-track timeline: b-roll insertions above, beats below ----
     Text("TIMELINE", color = obsidianDim, fontSize = 10.sp, fontFamily = mono())
     Spacer(Modifier.height(6.dp))
-    val total = state.totalMs.toFloat()
+    val total = state.totalMs.toFloat().coerceAtLeast(1f)
     // B-roll track
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp)) {
       val trackW = maxWidth
@@ -284,7 +293,7 @@ fun ObsidianCutawayStudio(state: CutawayDemoState) {
     // A-roll beat track
     Row(Modifier.fillMaxWidth().height(40.dp)) {
       state.beats.forEachIndexed { i, b ->
-        val w = (b.seconds * 1000f) / total
+        val w = ((b.seconds * 1000f) / total).coerceAtLeast(0.001f)
         val sel = state.selectedBeatIndex == i
         Column(
           Modifier

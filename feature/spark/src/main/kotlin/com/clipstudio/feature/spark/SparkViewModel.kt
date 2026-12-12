@@ -4,8 +4,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.ModelRepository
+import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
+import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmTokenEvent
 import com.clipstudio.core.model.RewriteTone
@@ -23,12 +26,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -81,17 +86,18 @@ private data class QueuedRewriteRequest(
 )
 
 @HiltViewModel
-class SparkViewModel @Inject constructor(
-  private val llmEngine: LlmEngine,
-  private val clipRepository: ClipRepository,
-  private val savedStateHandle: SavedStateHandle,
-  private val draftStore: SparkDraftStore,
-) : ViewModel() {
+class SparkViewModel : ViewModel {
+  private val llmEngine: LlmEngine
+  private val clipRepository: ClipRepository
+  private val savedStateHandle: SavedStateHandle
+  private val draftStore: SparkDraftStore
+  private val modelRepository: ModelRepository?
+  private val settingsRepository: SettingsRepository?
 
   private val json = Json { ignoreUnknownKeys = true }
 
-  private val _uiState = MutableStateFlow(restoreState(savedStateHandle, draftStore))
-  val uiState: StateFlow<SparkUiState> = _uiState.asStateFlow()
+  private val _uiState: MutableStateFlow<SparkUiState>
+  val uiState: StateFlow<SparkUiState>
 
   private val _effects = MutableSharedFlow<SparkEffect>()
   val effects: SharedFlow<SparkEffect> = _effects.asSharedFlow()
@@ -106,8 +112,46 @@ class SparkViewModel @Inject constructor(
   private val rewriteChannel = Channel<QueuedRewriteRequest>(Channel.UNLIMITED)
   private val latestQueuedTokenByBeat = ConcurrentHashMap<String, String>()
   private val cancelledBeatIds = ConcurrentHashMap.newKeySet<String>()
+  private val narrationModifiedBeatIds = ConcurrentHashMap.newKeySet<String>()
 
-  init {
+  @Inject
+  constructor(
+    llmEngine: LlmEngine,
+    clipRepository: ClipRepository,
+    savedStateHandle: SavedStateHandle,
+    draftStore: SparkDraftStore,
+    modelRepository: ModelRepository,
+    settingsRepository: SettingsRepository,
+  ) : super() {
+    this.llmEngine = llmEngine
+    this.clipRepository = clipRepository
+    this.savedStateHandle = savedStateHandle
+    this.draftStore = draftStore
+    this.modelRepository = modelRepository
+    this.settingsRepository = settingsRepository
+    this._uiState = MutableStateFlow(restoreState(savedStateHandle, draftStore))
+    this.uiState = _uiState.asStateFlow()
+    initializeViewModel()
+  }
+
+  constructor(
+    llmEngine: LlmEngine,
+    clipRepository: ClipRepository,
+    savedStateHandle: SavedStateHandle,
+    draftStore: SparkDraftStore,
+  ) : super() {
+    this.llmEngine = llmEngine
+    this.clipRepository = clipRepository
+    this.savedStateHandle = savedStateHandle
+    this.draftStore = draftStore
+    this.modelRepository = null
+    this.settingsRepository = null
+    this._uiState = MutableStateFlow(restoreState(savedStateHandle, draftStore))
+    this.uiState = _uiState.asStateFlow()
+    initializeViewModel()
+  }
+
+  private fun initializeViewModel() {
     draftStore.publish(_uiState.value)
     viewModelScope.launch {
       llmEngine.state.collect { engine ->
@@ -115,8 +159,25 @@ class SparkViewModel @Inject constructor(
       }
     }
     viewModelScope.launch {
-      if (!llmEngine.state.value.isReady) {
-        llmEngine.autoLoadInstalledModel()
+      if (!llmEngine.state.value.isReady && !llmEngine.state.value.isLoading) {
+        val preferredBackend = runCatching {
+          settingsRepository?.settings?.first()?.preferredBackend
+        }.getOrNull() ?: LlmBackend.GPU
+        val selectedModel = runCatching {
+          modelRepository?.observeModels()?.first()?.firstOrNull { it.isSelected }
+        }.getOrNull()
+        val selectedFile = selectedModel?.localPath?.takeIf { it.isNotBlank() }?.let(::File)
+          ?.takeIf { it.isFile && it.length() > 0L }
+        if (selectedModel != null && selectedFile != null) {
+          llmEngine.loadModel(
+            modelId = selectedModel.id,
+            displayName = selectedModel.displayName,
+            modelPath = selectedFile.absolutePath,
+            backend = preferredBackend,
+          )
+        } else {
+          llmEngine.autoLoadInstalledModel(preferredBackend)
+        }
       }
     }
     observeRoomVoiceoverSync()
@@ -227,7 +288,15 @@ class SparkViewModel @Inject constructor(
                     event.fullText.ifBlank { streamed.toString() },
                   ).ifBlank { originalNarration }
                   succeeded = true
-                  updateBeat(request.beatId, persist = true) { it.copy(narration = cleaned) }
+                  if (cleaned != originalNarration) {
+                    narrationModifiedBeatIds.add(request.beatId)
+                  }
+                  updateBeat(request.beatId, persist = true) { beat ->
+                    beat.copy(
+                      narration = cleaned,
+                      voiceoverPath = if (cleaned != originalNarration) null else beat.voiceoverPath,
+                    )
+                  }
                 }
                 is LlmTokenEvent.Failed -> {
                   failed = true
@@ -284,9 +353,23 @@ class SparkViewModel @Inject constructor(
         isDraftClearedOnExit = false
         val trimmed = intent.idea.trim()
         val current = _uiState.value
-        if (trimmed.isNotBlank() && (current.ideaInput.isBlank() || (current.beats.isEmpty() && !current.isGeneratingBeats && current.ideaInput.trim() != trimmed))) {
-          updateState { it.copy(ideaInput = trimmed, error = null) }
-          if (_uiState.value.beats.isEmpty() && !_uiState.value.isGeneratingBeats) {
+        if (trimmed.isNotBlank()) {
+          if (current.ideaInput.trim() != trimmed) {
+            if (current.beats.isNotEmpty() || current.isGeneratingBeats) {
+              cancelAllGenerationAndRewrites()
+              narrationModifiedBeatIds.clear()
+              draftStore.clear()
+              updateState {
+                SparkUiState(
+                  ideaInput = trimmed,
+                  engineState = it.engineState,
+                )
+              }
+            } else {
+              updateState { it.copy(ideaInput = trimmed, error = null) }
+            }
+            generateFourBeats()
+          } else if (current.beats.isEmpty() && !current.isGeneratingBeats) {
             generateFourBeats()
           }
         }
@@ -294,6 +377,7 @@ class SparkViewModel @Inject constructor(
       SparkIntent.StartNewStory -> {
         isDraftClearedOnExit = false
         cancelAllGenerationAndRewrites()
+        narrationModifiedBeatIds.clear()
         draftStore.clear()
         updateState { SparkUiState(engineState = it.engineState) }
       }
@@ -319,7 +403,17 @@ class SparkViewModel @Inject constructor(
       }
       is SparkIntent.EditBeatNarration -> {
         isDraftClearedOnExit = false
-        updateBeat(intent.beatId) { it.copy(narration = intent.narration) }
+        val prev = _uiState.value.beats.firstOrNull { it.id == intent.beatId }?.narration
+        val changed = prev != null && prev != intent.narration
+        if (changed) {
+          narrationModifiedBeatIds.add(intent.beatId)
+        }
+        updateBeat(intent.beatId) { beat ->
+          beat.copy(
+            narration = intent.narration,
+            voiceoverPath = if (changed) null else beat.voiceoverPath,
+          )
+        }
       }
       is SparkIntent.EditBeatVisualCue -> {
         isDraftClearedOnExit = false
@@ -516,11 +610,17 @@ class SparkViewModel @Inject constructor(
 
   private fun persistAndNavigate(toVoice: Boolean) {
     val state = _uiState.value
-    if (state.beats.isEmpty() || isPersisting) return
+    if (state.beats.isEmpty() || state.isGeneratingBeats || isPersisting) return
+    if (state.rewritingBeatIds.isNotEmpty() || state.queuedRewriteBeatIds.isNotEmpty()) {
+      cancelAllGenerationAndRewrites()
+    }
+    val settledState = _uiState.value
+    if (settledState.beats.isEmpty()) return
     isPersisting = true
+    val modifiedBeatIdsSnapshot = narrationModifiedBeatIds.toSet()
     viewModelScope.launch {
       try {
-        val safeBeats = state.beats.map { beat ->
+        val safeBeats = settledState.beats.map { beat ->
           val safeHeadline = beat.headline.trim().ifBlank {
             beat.narration.trim()
               .split(Regex("\\s+"))
@@ -536,13 +636,15 @@ class SparkViewModel @Inject constructor(
         }
         val saved = withContext(NonCancellable) {
           clipRepository.updateClipScriptPreservingMedia(
-            clipId = state.draftClipId,
-            title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
-            ideaPrompt = state.ideaInput.trim(),
-            deskTag = state.deskTag.ifBlank { "BREAKING" },
+            clipId = settledState.draftClipId,
+            title = settledState.clipTitle.ifBlank { settledState.ideaInput.take(48) },
+            ideaPrompt = settledState.ideaInput.trim(),
+            deskTag = settledState.deskTag.ifBlank { "BREAKING" },
             beats = safeBeats,
+            clearVoiceoverBeatIds = modifiedBeatIdsSnapshot,
           )
         }
+        narrationModifiedBeatIds.removeAll(modifiedBeatIdsSnapshot)
         if (toVoice) {
           _effects.emit(SparkEffect.NavigateToVoice(saved.id))
         } else {
@@ -666,5 +768,5 @@ class SparkViewModel @Inject constructor(
   }
 
   private fun incompleteScriptError(beatCount: Int): String? =
-    if (beatCount >= 4) null else "The model wrote $beatCount of 4 beats. Tap Regenerate to try again."
+    if (beatCount >= 4) null else "The model wrote $beatCount of 4 beats. Tap Generate to try again."
 }

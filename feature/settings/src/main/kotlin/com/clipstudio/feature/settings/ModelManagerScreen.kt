@@ -63,13 +63,15 @@ import com.clipstudio.core.model.PlayAiPackStatus
 import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StorageQuotaInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.util.UUID
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class ModelManagerUiState(
@@ -98,10 +100,13 @@ class ModelManagerViewModel @Inject constructor(
 ) : ViewModel() {
 
   private val messageFlow = MutableStateFlow<String?>(null)
-  private val quotaFlow = MutableStateFlow(downloadManager.getStorageQuota())
+  private val quotaFlow = MutableStateFlow(StorageQuotaInfo(0L, 0L))
   private val stageMapFlow = MutableStateFlow<Map<String, String>>(emptyMap())
   private val bundleProgressFlow = MutableStateFlow<Map<String, Float>>(emptyMap())
   private val bundlesFlow = MutableStateFlow<List<Pair<ModelBundleSpec, BundleDiskStatus>>>(emptyList())
+  private val effectivePacksFlow = MutableStateFlow<List<EffectivePackReadiness>>(emptyList())
+  private val activeSingleDownloadJobs = mutableMapOf<String, Job>()
+  private val activeBundleDownloadJobs = mutableMapOf<String, Job>()
   private val deviceSocFamily: DeviceSocFamily = harnessRegistry.detectDeviceSocFamily()
 
   val uiState: StateFlow<ModelManagerUiState> = combine(
@@ -114,9 +119,11 @@ class ModelManagerViewModel @Inject constructor(
       bundleProgressFlow,
       messageFlow,
       bundlesFlow,
-      playAiPackDeliveryManager.packStates,
-    ) { stages, bundleProgress, msg, bundles, packs ->
-      listOf(stages, bundleProgress, msg, bundles, packs.values.toList())
+      combine(playAiPackDeliveryManager.packStates, effectivePacksFlow) { packs, eff ->
+        packs.values.toList() to eff
+      },
+    ) { stages, bundleProgress, msg, bundles, packsPair ->
+      listOf(stages, bundleProgress, msg, bundles, packsPair)
     },
   ) { models, settings, engineState, quota, meta ->
     @Suppress("UNCHECKED_CAST")
@@ -127,8 +134,9 @@ class ModelManagerViewModel @Inject constructor(
     @Suppress("UNCHECKED_CAST")
     val bundles = meta[3] as List<Pair<ModelBundleSpec, BundleDiskStatus>>
     @Suppress("UNCHECKED_CAST")
-    val packs = meta[4] as List<PlayAiPackState>
-    val effective = packs.map { harnessRegistry.inspectEffectivePackReadiness(it) }
+    val packsPair = meta[4] as Pair<List<PlayAiPackState>, List<EffectivePackReadiness>>
+    val packs = packsPair.first
+    val effective = packsPair.second
     val visibleModels = models.filter { spec ->
       val isTensorG6Only = spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
         spec.fileName.contains("Tensor_G6", ignoreCase = true)
@@ -162,13 +170,7 @@ class ModelManagerViewModel @Inject constructor(
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5_000),
-    initialValue = ModelManagerUiState(
-      storageQuota = downloadManager.getStorageQuota(),
-      playPacks = playAiPackDeliveryManager.packStates.value.values.toList(),
-      effectivePacks = playAiPackDeliveryManager.packStates.value.values.map {
-        harnessRegistry.inspectEffectivePackReadiness(it)
-      },
-    ),
+    initialValue = ModelManagerUiState(),
   )
 
   init {
@@ -181,7 +183,10 @@ class ModelManagerViewModel @Inject constructor(
       refreshBundleStatuses()
     }
     viewModelScope.launch {
-      playAiPackDeliveryManager.packStates.collect {
+      playAiPackDeliveryManager.packStates.collect { states ->
+        effectivePacksFlow.value = withContext(Dispatchers.IO) {
+          states.values.map { harnessRegistry.inspectEffectivePackReadiness(it) }
+        }
         refreshBundleStatuses()
         refreshStorageQuota()
       }
@@ -254,14 +259,20 @@ class ModelManagerViewModel @Inject constructor(
   }
 
   private fun refreshStorageQuota() {
-    quotaFlow.value = downloadManager.getStorageQuota()
+    viewModelScope.launch {
+      quotaFlow.value = withContext(Dispatchers.IO) { downloadManager.getStorageQuota() }
+    }
   }
 
   fun refreshBundleStatuses() {
-    bundlesFlow.value = harnessRegistry.bundles()
-      .filter { it.modality != ModelModality.TEXT_LLM }
-      .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
-      .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
+    viewModelScope.launch {
+      bundlesFlow.value = withContext(Dispatchers.IO) {
+        harnessRegistry.bundles()
+          .filter { it.modality != ModelModality.TEXT_LLM }
+          .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
+          .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
+      }
+    }
   }
 
   fun syncPlayPacks() {
@@ -288,12 +299,25 @@ class ModelManagerViewModel @Inject constructor(
   }
 
   fun verifyDiskNow() {
-    refreshBundleStatuses()
-    refreshStorageQuota()
-    val bundles = bundlesFlow.value
-    val readyBundles = bundles.count { it.second.ready }
-    val readyPacks = uiState.value.effectivePacks.count { it.effectiveReady }
-    messageFlow.value = "Verified disk storage: $readyBundles/${bundles.size} harnesses · $readyPacks/4 packs ready"
+    viewModelScope.launch {
+      val (bundles, quota, effective) = withContext(Dispatchers.IO) {
+        val inspectedBundles = harnessRegistry.bundles()
+          .filter { it.modality != ModelModality.TEXT_LLM }
+          .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
+          .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
+        val q = downloadManager.getStorageQuota()
+        val eff = playAiPackDeliveryManager.packStates.value.values.map {
+          harnessRegistry.inspectEffectivePackReadiness(it)
+        }
+        Triple(inspectedBundles, q, eff)
+      }
+      bundlesFlow.value = bundles
+      quotaFlow.value = quota
+      effectivePacksFlow.value = effective
+      val readyBundles = bundles.count { it.second.ready }
+      val readyPacks = effective.count { it.effectiveReady }
+      messageFlow.value = "Verified disk storage: $readyBundles/${bundles.size} harnesses · $readyPacks/4 packs ready"
+    }
   }
 
   fun launchPlayConfirmation(launcher: ActivityResultLauncher<IntentSenderRequest>) {
@@ -324,7 +348,8 @@ class ModelManagerViewModel @Inject constructor(
   }
 
   fun downloadBundle(spec: ModelBundleSpec) {
-    viewModelScope.launch {
+    activeBundleDownloadJobs.remove(spec.id)?.cancel()
+    activeBundleDownloadJobs[spec.id] = viewModelScope.launch {
       messageFlow.value = "Enqueuing ${spec.displayName} via LiteRT WorkManager downloader…"
       downloadManager.enqueueBundleDownload(spec).collect { states ->
         applyBundleDownloadStates(spec, states, emitCompletionBanner = true)
@@ -372,7 +397,8 @@ class ModelManagerViewModel @Inject constructor(
   }
 
   fun startDownload(spec: LlmModelSpec) {
-    viewModelScope.launch {
+    activeSingleDownloadJobs.remove(spec.id)?.cancel()
+    activeSingleDownloadJobs[spec.id] = viewModelScope.launch {
       messageFlow.value = "Starting resumable WorkManager download for ${spec.displayName}…"
       downloadManager.enqueueResumableDownload(spec).collect { state ->
         when (state) {
@@ -407,10 +433,12 @@ class ModelManagerViewModel @Inject constructor(
   }
 
   fun cancelDownload(modelId: String) {
+    activeSingleDownloadJobs.remove(modelId)?.cancel()
     downloadManager.cancelDownload(modelId)
   }
 
   fun loadModel(spec: LlmModelSpec) {
+    if (llmEngine.state.value.isLoading) return
     val path = spec.localPath ?: harnessRegistry.resolveSingleFileModel(spec.fileName)?.absolutePath ?: return
     val effectiveBackend = if (
       spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
@@ -465,9 +493,8 @@ class ModelManagerViewModel @Inject constructor(
 
   fun importLocalWeights(uri: Uri) {
     viewModelScope.launch {
-      val fileName = "local_${UUID.randomUUID().toString().take(6)}.litertlm"
-      messageFlow.value = "Importing & computing SHA-256 for local .litertlm weights…"
-      downloadManager.importLocalModel(uri, fileName)
+      messageFlow.value = "Importing & computing SHA-256 for local model weights…"
+      downloadManager.importLocalModel(uri)
         .onSuccess { (file, sha256) ->
           val spec = LlmModelSpec(
             id = "custom_${file.nameWithoutExtension}",
@@ -616,7 +643,9 @@ fun ModelManagerScreenContent(
             Text("Script Model", style = MaterialTheme.typography.titleMedium)
             uiState.models.forEach { spec ->
               val isLoaded = uiState.engineState.activeModelId == spec.id && uiState.engineState.isReady
-              val isSelected = isLoaded || uiState.engineState.activeModelId == spec.id
+              val isSelected = isLoaded ||
+                uiState.engineState.activeModelId == spec.id ||
+                (uiState.engineState.activeModelId == null && spec.isSelected)
               val stageLabel = uiState.downloadStages[spec.id]
               val friendlyTitle = if (cleanFriendlyLabels) {
                 spec.displayName.substringBefore(" (")
@@ -705,7 +734,11 @@ fun ModelManagerScreenContent(
                   },
                   selected = uiState.selectedVoiceBundleId == spec.id,
                   onClick = { onVoiceBundleClick(spec, status, canDownload) },
-                  trailingActionText = if (canDownload) "Retry" else null,
+                  trailingActionText = if (canDownload) {
+                    if (status.presentFiles > 0) "Retry" else "Get"
+                  } else {
+                    null
+                  },
                   onTrailingActionClick = if (canDownload) ({ onDownloadBundle(spec) }) else null,
                   modifier = Modifier.testTag("voice_model_option_${spec.id}"),
                 )
@@ -750,7 +783,11 @@ fun ModelManagerScreenContent(
                   onClick = {
                     if (canDownload) onDownloadBundle(spec)
                   },
-                  trailingActionText = if (canDownload) "Retry" else null,
+                  trailingActionText = if (canDownload) {
+                    if (status.presentFiles > 0) "Retry" else "Get"
+                  } else {
+                    null
+                  },
                   onTrailingActionClick = if (canDownload) ({ onDownloadBundle(spec) }) else null,
                 )
                 if (progressFrac != null) {
