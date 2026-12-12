@@ -195,6 +195,8 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if saved_rt is not None:
+            rt_file.write_text(saved_rt, encoding="utf-8")
 
 
 def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> None:
@@ -204,6 +206,8 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
     launcher = Path(os.path.expanduser("~/.gemini/config/plugins/human-review-panel/sidecars/panel/launch.mjs"))
     assert launcher.is_file(), f"Expected installed plugin sidecar launcher at {launcher}"
 
+    rt_file = Path(os.path.expanduser("~/.gemini/config/plugins/human-review-panel/runtime.json"))
+    saved_rt = rt_file.read_text(encoding="utf-8") if rt_file.is_file() else None
     env = os.environ.copy()
     env["ANTIGRAVITY_SIDECAR_WEB_PORT"] = str(port)
     proc = subprocess.Popen(
@@ -267,38 +271,84 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             assert light_theme["bg"] == "rgb(245, 247, 250)", f"Expected Antigravity light background: {light_theme}"
             assert light_theme["btnBg"] == "rgb(37, 99, 235)", f"Expected Antigravity primary button accent: {light_theme}"
 
-            # Switch back to a custom Antigravity Dark theme
+            # Switch to Everforest Dark WITH Antigravity's exact --muted: rgb(255 255 255 / 0.068) collision token!
             page.evaluate(
                 """() => {
                     window.postMessage({
                       type: 'theme-change',
                       payload: {
                         cssVariables: {
-                          '--background': '#0b0d0f',
-                          '--foreground': '#eef2f5',
-                          '--card': '#151a1e',
-                          '--vscode-widget-border': '#28313a',
-                          '--primary': '#c4f82a',
-                          '--primary-foreground': '#101800',
+                          '--background': '#2d353b',
+                          '--foreground': '#d3c6aa',
+                          '--card': 'color-mix(in srgb, #ffffff 6.6%, #2d353b)',
+                          '--muted': 'rgb(255 255 255 / 0.068)',
+                          '--muted-foreground': 'color-mix(in srgb, #d3c6aa 65%, #2d353b)',
+                          '--vscode-widget-border': 'rgb(255 255 255 / 0.11)',
+                          '--primary': '#a7c080',
+                          '--primary-foreground': '#232a2e',
                         }
                       }
                     }, '*');
                 }"""
             )
-            page.wait_for_timeout(120)
+            page.wait_for_timeout(140)
             assert page.evaluate("document.documentElement.dataset.theme") == "dark"
 
-            # 3. Verify 3-tab Liquid Glass bottom bar (VIEWS · DRAW · REMOTE) & vendored @limrun/ui core module
+            # Verify --muted surface token never turns muted text 6.8% transparent, AND sidecar preview images hydrate cleanly!
+            page.wait_for_function(
+                """() => {
+                    const imgs = Array.from(document.querySelectorAll('#viewsPane img.preview-img'));
+                    return imgs.length >= 2 && imgs.every(i => i.complete && i.naturalWidth > 200);
+                }""",
+                timeout=10_000,
+            )
+            views_sidecar_check = page.evaluate(
+                """() => {
+                    const drawTabColor = getComputedStyle(document.querySelector('#bottomGlassDock button[data-main-tab="draw"]')).color;
+                    const stepPills = document.getElementById('stepJumpTabs');
+                    const pillsCs = getComputedStyle(stepPills);
+                    const firstStepText = stepPills.querySelector('button').textContent.trim();
+                    const rail = document.getElementById('viewsFloatingToolRail');
+                    const railCs = getComputedStyle(rail);
+                    const railRect = rail.getBoundingClientRect();
+                    const imgs = Array.from(document.querySelectorAll('#viewsPane img.preview-img'));
+                    return {
+                      drawTabColor,
+                      pillsBlur: pillsCs.backdropFilter || pillsCs.webkitBackdropFilter || '',
+                      firstStepText,
+                      railPos: railCs.position,
+                      railRightGap: window.innerWidth - railRect.right,
+                      hasOldViewsToolbar: Boolean(document.querySelector('#viewsPane .anno-toolbar')),
+                      allImgsLoaded: imgs.every(i => i.complete && i.naturalWidth > 200),
+                      usesDataUrlInSidecar: imgs.every(i => i.src.startsWith('data:image/')),
+                    };
+                }"""
+            )
+            assert "0.068" not in views_sidecar_check["drawTabColor"], f"--muted collision leaked into text color: {views_sidecar_check}"
+            assert "blur" in views_sidecar_check["pillsBlur"], f"Expected Liquid Glass step pill bar: {views_sidecar_check}"
+            assert views_sidecar_check["firstStepText"] == "First Load", f"Step pills must omit '1. ' prefix: {views_sidecar_check}"
+            assert views_sidecar_check["railPos"] == "fixed" and views_sidecar_check["railRightGap"] <= 16, (
+                f"Expected floating right-edge vertical tool rail: {views_sidecar_check}"
+            )
+            assert not views_sidecar_check["hasOldViewsToolbar"], "Horizontal #viewsPane .anno-toolbar must be removed"
+            assert views_sidecar_check["allImgsLoaded"] and views_sidecar_check["usesDataUrlInSidecar"], (
+                f"Sidecar preview images must hydrate via window.sidecar.fetch data URLs without breaking: {views_sidecar_check}"
+            )
+
+            # 3. Verify unified morphing Liquid Glass dock (VIEWS · DRAW · REMOTE + ⌨) & vendored @limrun/ui core
+            assert page.locator("#remoteTextForm").count() == 0, "Detached #remoteTextForm must be merged into #bottomGlassDock"
+            assert page.locator("#drawCommentForm").count() == 0, "Detached #drawCommentForm must be merged into #bottomGlassDock"
             tabs = page.evaluate(
                 "Array.from(document.querySelectorAll('#bottomGlassDock button[data-main-tab]')).map(b => b.textContent.trim())"
             )
             assert tabs == ["VIEWS", "DRAW", "REMOTE"]
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
             has_limrun_fn = page.evaluate(
                 "import('./vendor/limrun-core.mjs').then(m => typeof m.createDeviceStream === 'function')"
             )
             assert has_limrun_fn is True
 
-            # Slide to REMOTE tab & verify real connected USB phone stream (or fallback) + LimRun + Cloud availability
+            # Slide to REMOTE tab & verify expanded zero-pillarbox feed + unified morphing composer enter/exit
             page.locator('#bottomGlassDock button[data-main-tab="remote"]').click()
             page.wait_for_timeout(500)
             assert page.evaluate("document.getElementById('viewportTrack').classList.contains('tab-remote')")
@@ -327,6 +377,79 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
                     page.wait_for_timeout(300)
                 assert got_live_frame, "Expected real live frame rendered from connected physical USB Android phone!"
 
+                stage_metrics = page.evaluate(
+                    """() => {
+                        const st = document.getElementById('remoteStage').getBoundingClientRect();
+                        const rail = document.getElementById('remoteToolbar').getBoundingClientRect();
+                        const dock = document.getElementById('bottomGlassDock').getBoundingClientRect();
+                        const c = document.getElementById('usbMirrorCanvas');
+                        const img = document.getElementById('usbFallbackImg');
+                        const streamAspect = (c.classList.contains('visible') && c.width > 0)
+                          ? (c.width / c.height)
+                          : ((img.naturalWidth || 1344) / (img.naturalHeight || 2992));
+                        return {
+                          stageW: st.width,
+                          stageH: st.height,
+                          stageAspect: st.width / st.height,
+                          streamAspect,
+                          railConsumesVerticalBelow: rail.top >= st.bottom - 4,
+                          dockRestH: dock.height,
+                        };
+                    }"""
+                )
+                if stage_metrics["streamAspect"] <= 1.0:
+                    assert stage_metrics["stageH"] >= 660, f"Portrait REMOTE feed must expand vertically (>=660px): {stage_metrics}"
+                    assert not stage_metrics["railConsumesVerticalBelow"], (
+                        f"Hardware key rail must dock vertically beside/over portrait stage: {stage_metrics}"
+                    )
+                else:
+                    assert stage_metrics["stageW"] >= 455, f"Landscape REMOTE feed must expand horizontally (>=455px): {stage_metrics}"
+                assert abs(stage_metrics["stageAspect"] - stage_metrics["streamAspect"]) < 0.025, (
+                    f"REMOTE stage must match stream aspect 1:1 with zero black pillarbox bars: {stage_metrics}"
+                )
+                assert stage_metrics["dockRestH"] <= 38, f"Dock at rest must be a slim pill (<=38px): {stage_metrics}"
+
+            # Test Morphing Pill -> Antigravity-style Composer Card on Enter (click ⌨) and Exit (Esc + Enter)
+            toggle_btn = page.locator("#dockComposerToggleBtn")
+            assert toggle_btn.is_visible()
+            toggle_btn.click()
+            page.wait_for_timeout(300)
+            open_metrics = page.evaluate(
+                """() => {
+                    const dock = document.getElementById('bottomGlassDock');
+                    const dr = dock.getBoundingClientRect();
+                    const sendBtn = document.getElementById('dockComposerSendBtn');
+                    const sendCs = getComputedStyle(sendBtn);
+                    const sr = sendBtn.getBoundingClientRect();
+                    return {
+                      state: dock.dataset.composer,
+                      width: dr.width,
+                      height: dr.height,
+                      focusedId: document.activeElement ? document.activeElement.id : '',
+                      sendRadius: sendCs.borderRadius,
+                      isCircleBtn: Math.abs(sr.width - sr.height) <= 1 && sr.width >= 24,
+                    };
+                }"""
+            )
+            assert open_metrics["state"] == "open", f"Expected composer morphed open: {open_metrics}"
+            assert open_metrics["width"] >= 400 and open_metrics["height"] >= 68, f"Expected expanded composer card: {open_metrics}"
+            assert open_metrics["focusedId"] == "dockComposerInput", f"Expected auto-focused composer input: {open_metrics}"
+            assert open_metrics["sendRadius"] == "50%" and open_metrics["isCircleBtn"], f"Expected circular send button: {open_metrics}"
+
+            # Exit via Escape collapses back into slim pill
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
+            assert page.evaluate("document.getElementById('bottomGlassDock').getBoundingClientRect().height") <= 38
+
+            # Enter again & submit empty/Enter collapses back cleanly
+            toggle_btn.click()
+            page.wait_for_timeout(260)
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "open"
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(300)
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
+
             ctx.close()
             browser.close()
     finally:
@@ -335,6 +458,8 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if saved_rt is not None:
+            rt_file.write_text(saved_rt, encoding="utf-8")
 
 
 def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None:
@@ -593,3 +718,5 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if saved_rt is not None:
+            rt_file.write_text(saved_rt, encoding="utf-8")

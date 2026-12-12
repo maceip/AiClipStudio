@@ -65,11 +65,17 @@ class ClipStudioApplication : Application(), Configuration.Provider {
       applicationScope.launch {
         runCatching { modelDownloadManager.enqueueRequiredDeviceModelsOnLaunch() }
       }
-      applicationScope.launch {
-        preloadStudioModelsOnStartup()
-      }
-      applicationScope.launch {
-        rewarmWritingModelWhenPipelineIdle()
+      // Instrumented hardware-proof runs render/synthesize inside this process while the
+      // startup preload would otherwise spike multi-GB GPU allocations on top of them,
+      // tripping lmkd on memory-tight devices. Tests drop a marker file to opt out.
+      val preloadSuppressed = java.io.File(filesDir, ".suppress_startup_preload").exists()
+      if (!preloadSuppressed) {
+        applicationScope.launch {
+          preloadStudioModelsOnStartup()
+        }
+        applicationScope.launch {
+          rewarmWritingModelWhenPipelineIdle()
+        }
       }
     }
   }

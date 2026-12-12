@@ -19,7 +19,7 @@
       --accent: var(--primary, var(--vscode-button-background, var(--vscode-focusBorder, var(--color-ring-primary, #c4f82a))));
       --accent-ink: var(--primary-foreground, var(--vscode-button-foreground, #101800));
       --text: var(--foreground, var(--vscode-foreground, var(--vscode-editor-foreground, var(--color-text-primary, #eef2f5))));
-      --muted: var(--muted-foreground, var(--vscode-descriptionForeground, var(--vscode-disabledForeground, var(--color-text-secondary, color-mix(in srgb, var(--text) 62%, var(--bg))))));
+      --fg-muted: var(--muted-foreground, color-mix(in srgb, var(--text) 70%, var(--bg)));
       --danger: var(--error, var(--vscode-errorForeground, var(--color-text-danger, #ff6464)));
       --info: var(--link, var(--vscode-textLink-foreground, var(--color-text-info, #38bdf8)));
       --title-font: "Goldman", sans-serif;
@@ -87,17 +87,20 @@
     }
 
     .brand {
+      flex: 1;
       min-width: 0;
     }
 
     .brand h1 {
       margin: 0;
       font-family: var(--title-font);
-      font-size: 20px;
+      font-size: 21px;
       font-weight: 700;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
       line-height: 1.15;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .global-actions {
@@ -111,17 +114,59 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      border-top: 1px solid rgba(40, 49, 58, 0.55);
-      padding-top: 4px;
+      gap: 8px;
+      border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+      padding: 6px 0 7px;
     }
 
     .step-nav-wrap {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 5px;
       min-width: 0;
       flex: 1;
+    }
+
+    .glass-step-pills {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 32px;
+      padding: 3px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 82%, transparent) 0%, color-mix(in srgb, var(--bg) 88%, transparent) 100%);
+      backdrop-filter: blur(22px) saturate(175%);
+      -webkit-backdrop-filter: blur(22px) saturate(175%);
+      border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 20%, transparent);
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      min-width: 0;
+      flex: 1;
+    }
+    .glass-step-pills::-webkit-scrollbar { display: none; }
+    .glass-step-pills button {
+      height: 100%;
+      border: none;
+      background: transparent;
+      color: var(--fg-muted);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      padding: 0 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: color 150ms ease, background 180ms ease, box-shadow 180ms ease;
+    }
+    .glass-step-pills button:hover { color: var(--text); }
+    .glass-step-pills button.active {
+      color: var(--text);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 21%, transparent) 0%, color-mix(in srgb, var(--text) 10%, transparent) 100%);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 26%, transparent);
     }
 
     .underline-tabs {
@@ -141,7 +186,7 @@
       font: inherit;
       font-size: 13px;
       font-weight: 600;
-      color: var(--muted);
+      color: var(--fg-muted);
       cursor: pointer;
       white-space: nowrap;
     }
@@ -179,7 +224,7 @@
     button.btn-text {
       background: transparent;
       border-color: transparent;
-      color: var(--muted);
+      color: var(--fg-muted);
       padding: 5px 8px;
     }
     button.btn-text:hover { color: var(--text); }
@@ -190,9 +235,88 @@
       padding: 18px 20px 88px;
     }
 
-    #viewsPane .anno-toolbar {
-      margin-top: 26px;
+    /* Floating Right-Edge Vertical Liquid Glass Tool Rail for VIEWS Tab */
+    .views-floating-rail {
+      position: fixed;
+      right: 8px;
+      top: var(--anno-rail-top, 188px);
+      z-index: 88;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding: 7px 4px 6px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 84%, transparent) 0%, color-mix(in srgb, var(--bg) 90%, transparent) 100%);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
+      box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
+        0 10px 26px rgba(0, 0, 0, 0.38);
+      transition: opacity 180ms ease, transform 180ms ease;
     }
+    html[data-main-tab="draw"] .views-floating-rail,
+    html[data-main-tab="remote"] .views-floating-rail {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(14px);
+    }
+    .rail-drag-grip {
+      width: 24px;
+      height: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2.5px;
+      cursor: grab;
+      touch-action: none;
+      opacity: 0.72;
+      padding-bottom: 1px;
+    }
+    .rail-drag-grip:active { cursor: grabbing; }
+    .rail-drag-grip span {
+      display: block;
+      width: 14px;
+      height: 1.5px;
+      border-radius: 2px;
+      background: var(--fg-muted);
+    }
+    .views-floating-rail .icon-tool-tabs {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .views-floating-rail .icon-tool-tabs button {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border-bottom: none;
+    }
+    .views-floating-rail .icon-tool-tabs button.active {
+      background: color-mix(in srgb, var(--accent) 18%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    .views-floating-rail .color-picker-wrap {
+      margin-left: 0;
+      width: 30px;
+      height: 30px;
+      justify-content: center;
+    }
+    .views-floating-rail .color-popover {
+      flex-direction: column;
+      padding: 8px 6px;
+      gap: 7px;
+    }
+    .rail-sep {
+      width: 16px;
+      height: 1px;
+      background: color-mix(in srgb, var(--text) 14%, transparent);
+      margin: 1px 0;
+    }
+
     #drawToolbar {
       justify-content: center;
       margin-top: 12px;
@@ -221,6 +345,7 @@
     .single-side-tabs {
       display: none;
       gap: 10px;
+      margin-bottom: 6px;
     }
     .single-side-tabs button {
       padding: 4px 2px;
@@ -259,7 +384,7 @@
       border: none;
       border-bottom: 2px solid transparent;
       padding: 0;
-      color: var(--muted);
+      color: var(--fg-muted);
       cursor: pointer;
       transition: color 120ms ease, border-color 120ms ease;
     }
@@ -364,13 +489,13 @@
     .step-header p {
       margin: 4px 0 0;
       font-size: 13.5px;
-      color: var(--muted);
+      color: var(--fg-muted);
       max-width: 78ch;
     }
     .step-file-ref {
       font-family: var(--mono);
       font-size: 11.5px;
-      color: var(--muted);
+      color: var(--fg-muted);
     }
 
     /* Strictly Two Side-by-Side Views: Current (Left) vs Proposed (Right) even in narrow side panes */
@@ -402,7 +527,7 @@
       margin-bottom: 8px;
       font-size: 13px;
       font-weight: 700;
-      color: var(--muted);
+      color: var(--fg-muted);
     }
     .proposed-pane .pane-bar .pane-kind {
       color: var(--accent);
@@ -447,7 +572,7 @@
       min-height: 17px;
       font-family: var(--mono);
       font-size: 11px;
-      color: var(--muted);
+      color: var(--fg-muted);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -541,7 +666,7 @@
     .fix-box p {
       margin: 0 0 10px;
       font-size: 13px;
-      color: var(--muted);
+      color: var(--fg-muted);
     }
     .changes-list {
       margin: 0 0 14px;
@@ -560,13 +685,13 @@
       margin: 0 0 6px;
       font-size: 12.5px;
       font-weight: 700;
-      color: var(--muted);
+      color: var(--fg-muted);
     }
     .audit-gaps-list {
       margin: 0 0 10px;
       padding-left: 18px;
       font-size: 12.5px;
-      color: var(--muted);
+      color: var(--fg-muted);
     }
     .audit-gaps-list li {
       margin-bottom: 5px;
@@ -575,7 +700,7 @@
       margin: 8px 0 0;
       font-family: var(--mono);
       font-size: 11px;
-      color: var(--muted);
+      color: var(--fg-muted);
       line-height: 1.45;
     }
 
@@ -656,7 +781,7 @@
       align-items: baseline;
       gap: 8px;
       font-size: 11.5px;
-      color: var(--muted);
+      color: var(--fg-muted);
       font-family: var(--mono);
     }
     .thread-user-text {
@@ -683,7 +808,7 @@
     .agy-thoughts {
       font-family: var(--mono);
       font-size: 11.5px;
-      color: var(--muted);
+      color: var(--fg-muted);
       background: rgba(255, 255, 255, 0.03);
       border-radius: 6px;
       padding: 6px 9px;
@@ -750,7 +875,7 @@
       max-width: 240px;
       background: transparent;
       border: none;
-      color: var(--muted);
+      color: var(--fg-muted);
       font: inherit;
       font-size: 12px;
       font-weight: 500;
@@ -827,7 +952,7 @@
       justify-content: center;
       background: transparent;
       border: none;
-      color: var(--muted);
+      color: var(--fg-muted);
       cursor: pointer;
       padding: 0;
       border-radius: 8px;
@@ -840,6 +965,10 @@
       width: 100%;
       overflow-x: clip;
       overflow-y: visible;
+    }
+    html[data-main-tab="remote"] .viewport-slider {
+      height: calc(100dvh - var(--header-h, 44px));
+      overflow: hidden;
     }
     .viewport-track {
       display: flex;
@@ -904,7 +1033,7 @@
       border-radius: 8px;
       border: none;
       background: transparent;
-      color: var(--muted);
+      color: var(--fg-muted);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -939,79 +1068,93 @@
     .draw-selected {
       filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.75));
     }
-    .draw-note-bar {
-      display: flex;
-      gap: 8px;
-      margin-top: 12px;
-      align-items: center;
-    }
-    .draw-note-bar input {
-      flex: 1;
-      min-width: 0;
-      height: 36px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      color: var(--text);
-      font: inherit;
-      font-size: 13px;
-      padding: 0 14px;
-      outline: none;
-    }
-    .draw-note-bar input:focus { border-color: var(--accent); }
-
     /* REMOTE Tab: Live 60 FPS USB Physical ADB & LimRun Cloud Android Streaming */
+    #remotePane .pane-inner {
+      display: flex;
+      flex-direction: column;
+      height: calc(100dvh - var(--header-h, 48px));
+      max-width: 100%;
+      padding: 4px 12px 52px;
+    }
     .remote-top-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 12px;
+      gap: 6px;
+      margin-bottom: 5px;
       border-bottom: 1px solid var(--border);
-      padding-bottom: 6px;
-      flex-wrap: wrap;
+      padding-bottom: 3px;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
     }
     .remote-sources {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       min-width: 0;
       flex: 1;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .remote-sources::-webkit-scrollbar { display: none; }
+    .remote-top-bar .underline-tabs {
+      gap: 10px;
+      flex-wrap: nowrap;
+    }
+    .remote-top-bar .underline-tabs button {
+      padding: 3px 2px 4px;
+      font-size: 12px;
+      white-space: nowrap;
     }
     .remote-actions {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       flex-shrink: 0;
     }
+    #createLimrunBtn,
+    #deleteLimrunBtn {
+      padding: 3px 9px;
+      font-size: 11px;
+      height: 24px;
+      line-height: 1;
+      border-radius: 999px;
+    }
     .remote-stage-shell {
+      flex: 1;
+      min-height: 0;
+      position: relative;
       display: flex;
-      flex-direction: column;
+      flex-direction: row;
       align-items: center;
       justify-content: center;
+      gap: 6px;
       width: 100%;
     }
     .remote-stage {
       position: relative;
-      width: min(100%, 380px);
-      aspect-ratio: 9 / 19.8;
-      max-height: clamp(360px, 64vh, 720px);
+      height: 100%;
+      width: auto;
+      max-width: 100%;
+      max-height: 100%;
+      aspect-ratio: var(--remote-aspect, 1344 / 2992);
       background: #050709;
       border: 1px solid var(--border);
-      border-radius: 22px;
+      border-radius: 18px;
       overflow: hidden;
       touch-action: none;
       user-select: none;
       display: flex;
       align-items: center;
       justify-content: center;
+      flex-shrink: 0;
     }
     .remote-stage canvas,
     .remote-stage video,
     .remote-stage img {
       width: 100%;
       height: 100%;
-      object-fit: contain;
+      object-fit: cover;
       display: none;
       user-select: none;
       -webkit-user-drag: none;
@@ -1029,46 +1172,167 @@
       justify-content: center;
       text-align: center;
       font-size: 12.5px;
-      color: var(--muted);
+      color: var(--fg-muted);
       pointer-events: none;
     }
-    #remoteToolbar {
+    .remote-hw-rail {
+      display: flex;
+      align-items: center;
       justify-content: center;
-      margin-top: 10px;
-      margin-bottom: 8px;
-      padding-bottom: 4px;
-      border-bottom: none;
+      flex-shrink: 0;
+      z-index: 12;
+    }
+    .remote-hw-rail .icon-tool-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--surface) 82%, transparent);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .remote-hw-rail .icon-tool-tabs button {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+    }
+    .remote-stage-shell[data-rail-overlay="true"] .remote-hw-rail {
+      position: absolute;
+      right: 6px;
+      bottom: 10px;
     }
 
-    /* Thin Floating Liquid Glass 3-Tab Pill Tab Bar */
+    /* Unified Morphing Liquid Glass Pill -> Antigravity Composer Card Dock */
     .liquid-glass-dock {
+      --dock-target-w: 248px;
       position: fixed;
-      bottom: 14px;
+      bottom: 12px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 90;
-      height: 36px;
-      min-width: 248px;
+      width: min(calc(100vw - 16px), var(--dock-target-w));
       padding: 3px;
-      border-radius: 999px;
-      display: inline-grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      align-items: center;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 14%, transparent) 0%, color-mix(in srgb, var(--text) 5%, transparent) 100%);
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 78%, transparent) 0%, color-mix(in srgb, var(--bg) 86%, transparent) 100%);
       backdrop-filter: blur(26px) saturate(180%);
       -webkit-backdrop-filter: blur(26px) saturate(180%);
       border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
       box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
+        0 10px 28px rgba(0, 0, 0, 0.38);
+      transition:
+        width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms ease,
+        border-color 200ms ease;
+    }
+    .liquid-glass-dock[data-active-tab="draw"],
+    .liquid-glass-dock[data-active-tab="remote"] {
+      --dock-target-w: 282px;
+    }
+    .liquid-glass-dock[data-composer="open"] {
+      --dock-target-w: 452px;
+      padding: 8px 8px 5px;
+      border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+      box-shadow:
         inset 0 1px 0 color-mix(in srgb, var(--text) 24%, transparent),
-        0 10px 28px rgba(0, 0, 0, 0.36);
+        0 16px 38px rgba(0, 0, 0, 0.48);
+    }
+    .dock-composer-wrap {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+      transition:
+        grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 180ms ease,
+        transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .liquid-glass-dock[data-composer="open"] .dock-composer-wrap {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+    .dock-composer-inner {
+      overflow: hidden;
+      min-height: 0;
+    }
+    .dock-composer-form {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 2px 2px 7px 6px;
+      border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+      margin-bottom: 4px;
+    }
+    .dock-composer-form input {
+      flex: 1;
+      min-width: 0;
+      height: 30px;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      padding: 0 2px;
+      outline: none;
+    }
+    .dock-composer-form input::placeholder {
+      color: var(--fg-muted);
+    }
+    .dock-send-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: var(--accent);
+      color: var(--accent-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: transform 140ms ease, opacity 140ms ease;
+    }
+    .dock-send-circle:hover {
+      transform: scale(1.05);
+    }
+    .dock-send-circle:active {
+      transform: scale(0.95);
+    }
+    .dock-send-circle svg {
+      width: 15px;
+      height: 15px;
+    }
+    .dock-bar-row {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      height: 30px;
+    }
+    .dock-tabs-track {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      align-items: center;
     }
     .liquid-glass-thumb {
       position: absolute;
-      top: 3px;
-      bottom: 3px;
-      left: 3px;
-      width: calc((100% - 6px) / 3);
-      border-radius: 999px;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: calc(100% / 3);
+      border-radius: 14px;
       background: linear-gradient(180deg, color-mix(in srgb, var(--text) 20%, transparent) 0%, color-mix(in srgb, var(--text) 9%, transparent) 100%);
       box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 26%, transparent);
       transform: translate3d(0%, 0, 0);
@@ -1081,24 +1345,71 @@
     .liquid-glass-dock[data-active-tab="remote"] .liquid-glass-thumb {
       transform: translate3d(200%, 0, 0);
     }
-    .liquid-glass-dock button {
+    .dock-tabs-track button {
       position: relative;
       z-index: 1;
       height: 100%;
       border: none;
       background: transparent;
-      color: var(--muted);
+      color: var(--fg-muted);
       font: inherit;
       font-size: 11.5px;
       font-weight: 700;
       letter-spacing: 0.055em;
-      padding: 0 14px;
+      padding: 0 12px;
       cursor: pointer;
-      border-radius: 999px;
+      border-radius: 14px;
       transition: color 160ms ease;
     }
-    .liquid-glass-dock button.active {
+    .dock-tabs-track button.active {
       color: var(--text);
+    }
+    .dock-compose-slot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 0;
+      opacity: 0;
+      margin-left: 0;
+      overflow: hidden;
+      pointer-events: none;
+      transition:
+        width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 160ms ease;
+    }
+    .liquid-glass-dock[data-active-tab="draw"] .dock-compose-slot,
+    .liquid-glass-dock[data-active-tab="remote"] .dock-compose-slot {
+      width: 30px;
+      opacity: 1;
+      margin-left: 3px;
+      pointer-events: auto;
+    }
+    .dock-compose-trigger {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: color-mix(in srgb, var(--text) 9%, transparent);
+      color: var(--fg-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 150ms ease, color 150ms ease, transform 150ms ease;
+    }
+    .dock-compose-trigger:hover {
+      color: var(--text);
+      background: color-mix(in srgb, var(--text) 16%, transparent);
+    }
+    .liquid-glass-dock[data-composer="open"] .dock-compose-trigger {
+      color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .dock-compose-trigger svg {
+      width: 15px;
+      height: 15px;
     }
     html[data-theme="light"] .fix-box-bottom-band {
       background: linear-gradient(180deg, color-mix(in srgb, var(--text) 7%, transparent) 0%, color-mix(in srgb, var(--text) 3.5%, transparent) 100%);
@@ -1117,19 +1428,17 @@
       padding-bottom: 5px;
     }
     html[data-browser-host="antigravity"] .brand h1 {
-      font-size: clamp(13.5px, 3.25vw, 17px);
-      letter-spacing: 0.03em;
+      font-size: clamp(15px, 4.35vw, 20.5px);
+      letter-spacing: 0.048em;
     }
     html[data-browser-host="antigravity"] .global-actions {
       gap: 4px;
     }
     html[data-browser-host="antigravity"] .cognizance-trigger {
-      max-width: clamp(72px, 24vw, 155px);
-      font-size: 11px;
-      padding: 3px 5px;
-      gap: 5px;
+      padding: 4px;
+      gap: 0;
     }
-    html[data-browser-host="antigravity"][data-pane-tier="micro"] .cognizance-label {
+    html[data-browser-host="antigravity"] .cognizance-label {
       display: none;
     }
     html[data-browser-host="antigravity"] .icon-action-btn {
@@ -1137,34 +1446,39 @@
       height: 28px;
     }
     html[data-browser-host="antigravity"] .nav-row {
-      gap: 6px;
-      padding-top: 2px;
+      gap: 5px;
+      padding: 4px 0 6px;
+    }
+    html[data-browser-host="antigravity"] .glass-step-pills {
+      height: 29px;
+      padding: 2.5px;
+    }
+    html[data-browser-host="antigravity"] .glass-step-pills button {
+      font-size: 11px;
+      padding: 0 10px;
     }
     html[data-browser-host="antigravity"] .step-nav-wrap {
-      gap: 4px;
+      gap: 3px;
     }
     html[data-browser-host="antigravity"] #prevStepBtn,
     html[data-browser-host="antigravity"] #nextStepBtn {
-      padding: 3px 5px;
+      padding: 3px 4px;
       font-size: 12px;
     }
     html[data-browser-host="antigravity"] .underline-tabs {
       gap: 10px;
     }
     html[data-browser-host="antigravity"] .underline-tabs button {
-      padding: 6px 2px;
-      font-size: 12px;
+      padding: 5px 2px;
+      font-size: 11.5px;
     }
     html[data-browser-host="antigravity"] .pane-inner {
       max-width: 100%;
-      padding: 8px 8px 78px;
+      padding: 6px 8px 78px;
     }
-    html[data-browser-host="antigravity"] #viewsPane .anno-toolbar {
-      margin-top: 26px;
-      padding-top: 2px;
-      padding-bottom: 6px;
-      margin-bottom: 10px;
-      gap: 8px;
+    html[data-browser-host="antigravity"] .views-floating-rail {
+      right: 6px;
+      padding: 6px 3.5px 5px;
     }
     html[data-browser-host="antigravity"] .icon-tool-tabs {
       gap: 3px;
@@ -1236,18 +1550,28 @@
       margin-bottom: 8px;
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock {
-      height: 32px;
-      min-width: 214px;
-      bottom: 10px;
+      --dock-target-w: 218px;
+      bottom: 8px;
     }
-    html[data-browser-host="antigravity"] .liquid-glass-dock button {
+    html[data-browser-host="antigravity"] .liquid-glass-dock[data-active-tab="draw"],
+    html[data-browser-host="antigravity"] .liquid-glass-dock[data-active-tab="remote"] {
+      --dock-target-w: 250px;
+    }
+    html[data-browser-host="antigravity"] .liquid-glass-dock[data-composer="open"] {
+      --dock-target-w: 440px;
+    }
+    html[data-browser-host="antigravity"] .dock-bar-row {
+      height: 27px;
+    }
+    html[data-browser-host="antigravity"] .dock-tabs-track button {
       font-size: 10.5px;
-      padding: 0 11px;
+      padding: 0 9px;
+    }
+    html[data-browser-host="antigravity"] #remotePane .pane-inner {
+      padding: 3px 6px 45px;
     }
     html[data-browser-host="antigravity"] .remote-stage {
-      width: min(100%, 296px);
-      max-height: clamp(300px, 56vh, 540px);
-      border-radius: 18px;
+      border-radius: 16px;
     }
 
     /* Fallback narrow external window protection */
@@ -1289,7 +1613,7 @@
       <div class="nav-row" id="viewsNavRow">
         <div class="step-nav-wrap">
           <button id="prevStepBtn" class="btn btn-text" type="button" title="Previous screen">←</button>
-          <nav class="underline-tabs" id="stepJumpTabs"></nav>
+          <nav class="glass-step-pills" id="stepJumpTabs" aria-label="Journey screens"></nav>
           <button id="nextStepBtn" class="btn btn-text" type="button" title="Next screen">→</button>
         </div>
         <div class="underline-tabs">
@@ -1299,64 +1623,66 @@
     </div>
   </header>
 
+  <!-- Floating Right-Edge Vertical Liquid Glass Tool Pill Rail (VIEWS Tab) -->
+  <aside class="views-floating-rail" id="viewsFloatingToolRail" aria-label="Annotation tools">
+    <div class="rail-drag-grip" id="annoRailGrip" title="Drag toolbar">
+      <span></span><span></span>
+    </div>
+    <div class="icon-tool-tabs" id="annoToolTabs">
+      <button type="button" data-tool="arrow" class="active" aria-label="Draw arrow" title="Draw arrow">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 14L14 4" />
+          <path d="M6.5 4H14V11.5" />
+        </svg>
+      </button>
+      <button type="button" data-tool="text" aria-label="Add text" title="Add text">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3.5 4H14.5" />
+          <path d="M9 4V14.5" />
+          <path d="M6.5 14.5H11.5" />
+        </svg>
+      </button>
+      <button type="button" data-tool="move" aria-label="Move or edit" title="Move or edit">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 2V16" />
+          <path d="M2 9H16" />
+          <path d="M6.75 4.25L9 2L11.25 4.25" />
+          <path d="M6.75 13.75L9 16L11.25 13.75" />
+          <path d="M4.25 6.75L2 9L4.25 11.25" />
+          <path d="M13.75 6.75L16 9L13.75 11.25" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="color-picker-wrap" id="colorPickerWrap">
+      <button type="button" id="activeColorTrigger" class="color-trigger" style="background:#C4F82A;" aria-label="Annotation color" title="Color"></button>
+      <div class="color-popover" id="colorPalette">
+        <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
+        <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
+        <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
+        <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
+      </div>
+    </div>
+
+    <div class="rail-sep"></div>
+    <div class="icon-tool-tabs">
+      <button type="button" id="paneModeBtn" aria-label="Toggle 2-up or single screen" title="Toggle 2-up / single screen">
+        <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.2" y="3" width="5.8" height="12" rx="1.4" />
+          <rect x="10" y="3" width="5.8" height="12" rx="1.4" />
+        </svg>
+      </button>
+    </div>
+  </aside>
+
   <div class="viewport-slider" id="viewportSlider">
     <div class="viewport-track" id="viewportTrack">
       <!-- TAB 1: COMPOSE PREVIEW VIEWS -->
       <div class="tab-pane" id="viewsPane">
         <div class="pane-inner">
-          <div class="anno-toolbar">
-            <div class="anno-tools-left">
-              <div class="icon-tool-tabs" id="annoToolTabs">
-                <button type="button" data-tool="arrow" class="active" aria-label="Draw arrow" title="Draw arrow">
-                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M4 14L14 4" />
-                    <path d="M6.5 4H14V11.5" />
-                  </svg>
-                </button>
-                <button type="button" data-tool="text" aria-label="Add text" title="Add text">
-                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3.5 4H14.5" />
-                    <path d="M9 4V14.5" />
-                    <path d="M6.5 14.5H11.5" />
-                  </svg>
-                </button>
-                <button type="button" data-tool="move" aria-label="Move or edit" title="Move or edit">
-                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M9 2V16" />
-                    <path d="M2 9H16" />
-                    <path d="M6.75 4.25L9 2L11.25 4.25" />
-                    <path d="M6.75 13.75L9 16L11.25 13.75" />
-                    <path d="M4.25 6.75L2 9L4.25 11.25" />
-                    <path d="M13.75 6.75L16 9L13.75 11.25" />
-                  </svg>
-                </button>
-              </div>
-
-              <div class="color-picker-wrap" id="colorPickerWrap">
-                <button type="button" id="activeColorTrigger" class="color-trigger" style="background:#C4F82A;" aria-label="Annotation color" title="Color"></button>
-                <div class="color-popover" id="colorPalette">
-                  <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
-                  <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
-                  <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
-                  <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
-                </div>
-              </div>
-            </div>
-
-            <div class="anno-tools-right">
-              <div class="underline-tabs single-side-tabs" id="singleSideTabs">
-                <button type="button" data-view-side="current" class="active">Current</button>
-                <button type="button" data-view-side="proposed">Proposed</button>
-              </div>
-              <div class="icon-tool-tabs">
-                <button type="button" id="paneModeBtn" aria-label="Toggle 2-up or single screen" title="Toggle 2-up / single screen">
-                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2.2" y="3" width="5.8" height="12" rx="1.4" />
-                    <rect x="10" y="3" width="5.8" height="12" rx="1.4" />
-                  </svg>
-                </button>
-              </div>
-            </div>
+          <div class="underline-tabs single-side-tabs" id="singleSideTabs">
+            <button type="button" data-view-side="current" class="active">Current</button>
+            <button type="button" data-view-side="proposed">Proposed</button>
           </div>
 
           <div id="detailSectionsContainer"></div>
@@ -1461,10 +1787,6 @@
             </div>
           </div>
 
-          <form class="draw-note-bar" id="drawCommentForm">
-            <input type="text" name="comment" placeholder="Send sketch note…" autocomplete="off" />
-            <button type="submit" class="btn btn-primary">Send</button>
-          </form>
           <div class="thread-list" data-thread-list="_draw"></div>
         </div>
       </div>
@@ -1488,7 +1810,7 @@
             </div>
           </div>
 
-          <div class="remote-stage-shell">
+          <div class="remote-stage-shell" id="remoteStageShell" data-rail-overlay="false">
             <div class="remote-stage" id="remoteStage">
               <canvas id="usbMirrorCanvas"></canvas>
               <img id="usbFallbackImg" alt="USB device screen" />
@@ -1496,53 +1818,74 @@
               <audio id="limrunAudio" autoplay></audio>
               <div class="remote-overlay-msg" id="remoteOverlayMsg">Select a connected USB phone or launch LimRun Cloud</div>
             </div>
-          </div>
 
-          <div class="anno-toolbar" id="remoteToolbar">
-            <div class="icon-tool-tabs" id="remoteHwTabs">
-              <!-- Back -->
-              <button type="button" data-hw-key="back" aria-label="Back" title="Back">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M11.5 4.2L5.8 9L11.5 13.8V4.2Z" />
-                </svg>
-              </button>
-              <!-- Home -->
-              <button type="button" data-hw-key="home" aria-label="Home" title="Home">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
-                  <circle cx="9" cy="9" r="4.6" />
-                </svg>
-              </button>
-              <!-- Recents -->
-              <button type="button" data-hw-key="recents" aria-label="Recents" title="Recents">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
-                  <rect x="4.5" y="4.5" width="9" height="9" rx="1.8" />
-                </svg>
-              </button>
-              <!-- Wake / Power -->
-              <button type="button" data-hw-key="power" aria-label="Power / Wake" title="Power / Wake">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
-                  <path d="M9 3.2V8.8" />
-                  <path d="M5.4 5.3A5.4 5.4 0 1 0 12.6 5.3" />
-                </svg>
-              </button>
+            <div class="remote-hw-rail" id="remoteToolbar">
+              <div class="icon-tool-tabs" id="remoteHwTabs">
+                <!-- Back -->
+                <button type="button" data-hw-key="back" aria-label="Back" title="Back">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11.5 4.2L5.8 9L11.5 13.8V4.2Z" />
+                  </svg>
+                </button>
+                <!-- Home -->
+                <button type="button" data-hw-key="home" aria-label="Home" title="Home">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
+                    <circle cx="9" cy="9" r="4.6" />
+                  </svg>
+                </button>
+                <!-- Recents -->
+                <button type="button" data-hw-key="recents" aria-label="Recents" title="Recents">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
+                    <rect x="4.5" y="4.5" width="9" height="9" rx="1.8" />
+                  </svg>
+                </button>
+                <!-- Wake / Power -->
+                <button type="button" data-hw-key="power" aria-label="Power / Wake" title="Power / Wake">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
+                    <path d="M9 3.2V8.8" />
+                    <path d="M5.4 5.3A5.4 5.4 0 1 0 12.6 5.3" />
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
-
-          <form class="draw-note-bar" id="remoteTextForm">
-            <input type="text" name="text" placeholder="Type text onto remote device…" autocomplete="off" />
-            <button type="submit" class="btn btn-primary">Type</button>
-          </form>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Thin Floating Liquid Glass 3-Tab Pill Tab Bar -->
-  <nav class="liquid-glass-dock" id="bottomGlassDock" data-active-tab="views" aria-label="View mode">
-    <div class="liquid-glass-thumb"></div>
-    <button type="button" data-main-tab="views" class="active">VIEWS</button>
-    <button type="button" data-main-tab="draw">DRAW</button>
-    <button type="button" data-main-tab="remote">REMOTE</button>
+  <!-- Unified Morphing Liquid Glass Pill -> Antigravity Composer Card Dock -->
+  <nav class="liquid-glass-dock" id="bottomGlassDock" data-active-tab="views" data-composer="closed" aria-label="View mode">
+    <div class="dock-composer-wrap" id="dockComposerWrap">
+      <div class="dock-composer-inner">
+        <form class="dock-composer-form" id="dockComposerForm">
+          <input type="text" id="dockComposerInput" name="composerText" placeholder="Type onto remote device…" autocomplete="off" />
+          <button type="submit" id="dockComposerSendBtn" class="dock-send-circle" aria-label="Submit" title="Submit">
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 14V4" />
+              <path d="M4.8 8.2L9 4L13.2 8.2" />
+            </svg>
+          </button>
+        </form>
+      </div>
+    </div>
+    <div class="dock-bar-row">
+      <div class="dock-tabs-track">
+        <div class="liquid-glass-thumb"></div>
+        <button type="button" data-main-tab="views" class="active">VIEWS</button>
+        <button type="button" data-main-tab="draw">DRAW</button>
+        <button type="button" data-main-tab="remote">REMOTE</button>
+      </div>
+      <div class="dock-compose-slot">
+        <button type="button" id="dockComposerToggleBtn" class="dock-compose-trigger" aria-label="Open composer" title="Type or send note">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.2" y="4.2" width="13.6" height="9.6" rx="2.1" />
+            <path d="M5.2 7.4H5.3M7.7 7.4H7.8M10.2 7.4H10.3M12.7 7.4H12.8" stroke-width="2" />
+            <path d="M5.6 10.8H12.4" />
+          </svg>
+        </button>
+      </div>
+    </div>
   </nav>
 
   <div id="toast" class="toast"></div>
@@ -1930,6 +2273,7 @@
       cognizance: [],
       steps: FALLBACK_STEPS,
       versions: {},
+      imageDataCache: {},
       boundsCache: {},
       annotations: {},
       comments: {}
@@ -1984,6 +2328,14 @@
       return fetch(cleanPath, options);
     }
 
+    const TRANSPARENT_PIXEL = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+
+    function needsAuthenticatedBlobHydration() {
+      const proto = window.location.protocol;
+      return Boolean(window.sidecar && typeof window.sidecar.fetch === "function") ||
+        (proto !== "http:" && proto !== "https:");
+    }
+
     function imageSrcFor(step, side) {
       const fqn = fqnFor(step, side);
       if (appState.liveServer) {
@@ -1992,6 +2344,72 @@
       }
       const suffix = side === "proposed" && step.proposedFqn ? "proposed" : "current";
       return `screens/${step.id}_${suffix}.png`;
+    }
+
+    function fallbackStaticSrcFor(stepId, side, hasProposed) {
+      const suffix = side === "proposed" && hasProposed ? "proposed" : "current";
+      return `screens/${stepId}_${suffix}.png`;
+    }
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function fetchImageAsDataUrl(relUrl) {
+      if (!relUrl) return null;
+      if (appState.imageDataCache[relUrl]) return appState.imageDataCache[relUrl];
+      try {
+        const res = await apiFetch(relUrl, { method: "GET" });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (!blob || !blob.size) return null;
+        const dataUrl = await blobToDataUrl(blob);
+        if (dataUrl) {
+          const keys = Object.keys(appState.imageDataCache);
+          if (keys.length > 48) delete appState.imageDataCache[keys[0]];
+          appState.imageDataCache[relUrl] = dataUrl;
+        }
+        return dataUrl;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function hydrateSinglePreviewImg(img, explicitPrimaryUrl = null) {
+      if (!img) return;
+      const primaryUrl = explicitPrimaryUrl || img.dataset.rawSrc || img.getAttribute("src") || "";
+      const fallbackUrl = img.dataset.fallbackSrc || "";
+      if (explicitPrimaryUrl) img.dataset.rawSrc = explicitPrimaryUrl;
+      let dataUrl = await fetchImageAsDataUrl(primaryUrl);
+      if (!dataUrl && fallbackUrl && fallbackUrl !== primaryUrl) {
+        dataUrl = await fetchImageAsDataUrl(fallbackUrl);
+      }
+      if (dataUrl && img.isConnected) {
+        img.src = dataUrl;
+      } else if (!needsAuthenticatedBlobHydration() && fallbackUrl && img.getAttribute("src") !== fallbackUrl) {
+        img.src = fallbackUrl;
+      }
+    }
+
+    function wireAndHydratePreviewImages(container) {
+      if (!container) return;
+      const forceFetch = needsAuthenticatedBlobHydration();
+      container.querySelectorAll("img.preview-img").forEach((img) => {
+        if (forceFetch) {
+          hydrateSinglePreviewImg(img);
+        } else {
+          img.addEventListener("error", () => {
+            if (img.dataset.hydratedFallback === "1") return;
+            img.dataset.hydratedFallback = "1";
+            hydrateSinglePreviewImg(img);
+          }, { once: true });
+        }
+      });
     }
 
     function getAnnotations(stepId, side) {
@@ -2354,7 +2772,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.dataset.stepTab = step.id;
-        btn.textContent = `${step.step}. ${step.shortTitle}`;
+        btn.textContent = step.shortTitle;
         if (!appState.showAllSteps && idx === appState.selectedIndex) {
           btn.classList.add("active");
         }
@@ -2429,7 +2847,10 @@
               </div>
               <div class="stage-wrap" data-step="${step.id}" data-side="current">
                 <img class="preview-img" data-fqn="${escapeHtml(step.currentFqn)}"
-                  src="${escapeHtml(imageSrcFor(step, "current"))}" alt="${escapeHtml(step.title)} current" crossorigin="anonymous" />
+                  data-raw-src="${escapeHtml(imageSrcFor(step, "current"))}"
+                  data-fallback-src="${escapeHtml(fallbackStaticSrcFor(step.id, "current", Boolean(step.proposedFqn)))}"
+                  src="${escapeHtml(needsAuthenticatedBlobHydration() ? TRANSPARENT_PIXEL : imageSrcFor(step, "current"))}"
+                  alt="${escapeHtml(step.title)} current" />
               </div>
               <div class="composable-readout" data-readout="${step.id}_current"></div>
             </div>
@@ -2444,7 +2865,10 @@
               </div>
               <div class="stage-wrap" data-step="${step.id}" data-side="proposed">
                 <img class="preview-img" data-fqn="${escapeHtml(fqnFor(step, "proposed"))}"
-                  src="${escapeHtml(imageSrcFor(step, "proposed"))}" alt="${escapeHtml(step.title)} proposed" crossorigin="anonymous" />
+                  data-raw-src="${escapeHtml(imageSrcFor(step, "proposed"))}"
+                  data-fallback-src="${escapeHtml(fallbackStaticSrcFor(step.id, "proposed", Boolean(step.proposedFqn)))}"
+                  src="${escapeHtml(needsAuthenticatedBlobHydration() ? TRANSPARENT_PIXEL : imageSrcFor(step, "proposed"))}"
+                  alt="${escapeHtml(step.title)} proposed" />
               </div>
               <div class="composable-readout" data-readout="${step.id}_proposed"></div>
             </div>
@@ -2545,6 +2969,7 @@
         renderAnnotationListForStep(step.id);
         renderThreadForStep(step.id);
       });
+      wireAndHydratePreviewImages(root);
     }
 
     function refreshAnnotationViews(stepId) {
@@ -2795,10 +3220,15 @@
         const imgs = document.querySelectorAll(`img.preview-img[data-fqn="${CSS.escape(fqn)}"]`);
         if (imgs.length > 0) changedCount += imgs.length;
         imgs.forEach((img) => {
-          const preloader = new Image();
-          preloader.crossOrigin = "anonymous";
-          preloader.onload = () => { img.src = nextUrl; };
-          preloader.src = nextUrl;
+          img.dataset.rawSrc = nextUrl;
+          if (needsAuthenticatedBlobHydration()) {
+            hydrateSinglePreviewImg(img, nextUrl);
+          } else {
+            const preloader = new Image();
+            preloader.onload = () => { img.src = nextUrl; };
+            preloader.onerror = () => hydrateSinglePreviewImg(img, nextUrl);
+            preloader.src = nextUrl;
+          }
         });
       }
       if (changedCount > 0) {
@@ -2870,6 +3300,9 @@
             applySyncedServerThemePayload(data);
           } else if (data.type === "remote_devices_changed") {
             refreshRemoteDevices();
+          } else if (data.type === "ui_html_updated") {
+            try { sessionStorage.setItem("human_review_restore_tab", appState.mainTab || "views"); } catch (_) {}
+            window.location.reload();
           }
         } catch (_) {}
       };
@@ -3000,8 +3433,73 @@
     // Bottom Liquid Glass Pill Tab Bar & Sliding DRAW Canvas
     // ========================================================================
 
+    function syncDockComposerPlaceholder() {
+      const inp = document.getElementById("dockComposerInput");
+      if (!inp) return;
+      inp.placeholder = appState.mainTab === "draw"
+        ? "Send sketch note…"
+        : "Type onto remote device…";
+    }
+
+    function setDockComposerOpen(open) {
+      const dock = document.getElementById("bottomGlassDock");
+      const inp = document.getElementById("dockComposerInput");
+      if (!dock) return;
+      const allowOpen = Boolean(open) && (appState.mainTab === "draw" || appState.mainTab === "remote");
+      dock.dataset.composer = allowOpen ? "open" : "closed";
+      syncDockComposerPlaceholder();
+      if (allowOpen && inp) {
+        requestAnimationFrame(() => inp.focus());
+      } else if (inp && document.activeElement === inp) {
+        inp.blur();
+      }
+    }
+
+    function fitRemoteStage() {
+      const header = document.querySelector("header.app-header");
+      if (header) {
+        const hh = Math.round(header.getBoundingClientRect().height);
+        if (hh > 20) document.documentElement.style.setProperty("--header-h", `${hh}px`);
+      }
+      const shell = document.getElementById("remoteStageShell");
+      const stage = document.getElementById("remoteStage");
+      if (!shell || !stage) return;
+      const shellW = shell.clientWidth;
+      const shellH = shell.clientHeight;
+      if (shellW <= 20 || shellH <= 20) return;
+
+      const aspect = appState.remoteAspect || (1344 / 2992);
+      const railReserve = 40;
+      const fullHeightWidth = Math.round(shellH * aspect);
+      const useOverlayRail = (fullHeightWidth + railReserve) > shellW;
+      shell.dataset.railOverlay = useOverlayRail ? "true" : "false";
+
+      const availW = useOverlayRail ? shellW : Math.max(120, shellW - railReserve);
+      let fitH = shellH;
+      let fitW = Math.round(fitH * aspect);
+      if (fitW > availW) {
+        fitW = availW;
+        fitH = Math.round(fitW / aspect);
+      }
+      stage.style.width = `${Math.max(120, fitW)}px`;
+      stage.style.height = `${Math.max(180, fitH)}px`;
+    }
+
+    function updateRemoteStreamAspect(w, h) {
+      if (!w || !h || w <= 0 || h <= 0) return;
+      const ratio = w / h;
+      if (!Number.isFinite(ratio) || ratio < 0.2 || ratio > 3.5) return;
+      if (!appState.remoteAspect || Math.abs(appState.remoteAspect - ratio) > 0.002) {
+        appState.remoteAspect = ratio;
+        const stage = document.getElementById("remoteStage");
+        if (stage) stage.style.setProperty("--remote-aspect", `${w} / ${h}`);
+        fitRemoteStage();
+      }
+    }
+
     function setMainTab(tab) {
       appState.mainTab = (tab === "draw" || tab === "remote") ? tab : "views";
+      document.documentElement.dataset.mainTab = appState.mainTab;
       const track = document.getElementById("viewportTrack");
       const dock = document.getElementById("bottomGlassDock");
       const navRow = document.getElementById("viewsNavRow");
@@ -3012,8 +3510,14 @@
         btn.classList.toggle("active", btn.dataset.mainTab === appState.mainTab);
       });
       navRow.style.display = appState.mainTab === "views" ? "flex" : "none";
+      if (appState.mainTab === "views") {
+        setDockComposerOpen(false);
+      } else {
+        syncDockComposerPlaceholder();
+      }
       window.scrollTo({ top: 0, behavior: "instant" });
       if (appState.mainTab === "remote") {
+        requestAnimationFrame(() => fitRemoteStage());
         refreshRemoteDevices(true);
       } else {
         stopActiveRemoteStreams();
@@ -3023,6 +3527,21 @@
     document.getElementById("bottomGlassDock").querySelectorAll("button[data-main-tab]").forEach(btn => {
       btn.addEventListener("click", () => setMainTab(btn.dataset.mainTab));
     });
+
+    document.getElementById("dockComposerToggleBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const dock = document.getElementById("bottomGlassDock");
+      setDockComposerOpen(dock.dataset.composer !== "open");
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      const remoteResizeObs = new ResizeObserver(() => fitRemoteStage());
+      const shellEl = document.getElementById("remoteStageShell");
+      const headerEl = document.querySelector("header.app-header");
+      if (shellEl) remoteResizeObs.observe(shellEl);
+      if (headerEl) remoteResizeObs.observe(headerEl);
+    }
+    window.addEventListener("resize", fitRemoteStage);
 
     const DRAW_COLORS = ["#C4F82A", "#FF5E5B", "#38BDF8", "#F8FAFC", "#A78BFA", "#F59E0B"];
 
@@ -3307,12 +3826,9 @@
       }
     }
 
-    document.getElementById("drawCommentForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const inp = e.target.querySelector('input[name="comment"]');
-      const text = inp.value.trim();
+    async function submitDrawSketchNote(rawText) {
+      const text = (rawText || "").trim();
       if (!text) return;
-      inp.value = "";
       const annotatedImageDataUrl = await rasterizeDrawCanvasDataUrl();
       if (!appState.liveServer) {
         showToast("Saved sketch note locally");
@@ -3335,7 +3851,7 @@
         appState.comments["_draw"].push(data.comment);
         renderThreadForStep("_draw");
       }
-    });
+    }
 
     const colorTrigger = document.getElementById("activeColorTrigger");
     const colorPopover = document.getElementById("colorPalette");
@@ -3363,6 +3879,11 @@
       if (!drawShapeWrap.contains(e.target)) drawShapePopover.classList.remove("open");
       if (!drawLayerWrap.contains(e.target)) drawLayerPopover.classList.remove("open");
       if (!cogWrap.contains(e.target)) cogDrawer.classList.remove("open");
+      const dock = document.getElementById("bottomGlassDock");
+      const dockInp = document.getElementById("dockComposerInput");
+      if (dock && dock.dataset.composer === "open" && !dock.contains(e.target) && (!dockInp || !dockInp.value.trim())) {
+        setDockComposerOpen(false);
+      }
     });
 
     window.addEventListener("keydown", (e) => {
@@ -3372,6 +3893,7 @@
         drawShapePopover.classList.remove("open");
         drawLayerPopover.classList.remove("open");
         cogDrawer.classList.remove("open");
+        setDockComposerOpen(false);
       }
     });
 
@@ -3642,6 +4164,7 @@
           if (canvasEl.width !== frame.displayWidth || canvasEl.height !== frame.displayHeight) {
             canvasEl.width = frame.displayWidth;
             canvasEl.height = frame.displayHeight;
+            updateRemoteStreamAspect(frame.displayWidth, frame.displayHeight);
           }
           ctx.drawImage(frame, 0, 0, canvasEl.width, canvasEl.height);
           frame.close();
@@ -3800,6 +4323,7 @@
         const nextSrc = `api/remote/usb-screenshot/${encodeURIComponent(serial)}?t=${Date.now()}`;
         const pre = new Image();
         pre.onload = () => {
+          updateRemoteStreamAspect(pre.naturalWidth, pre.naturalHeight);
           img.src = nextSrc;
           img.classList.add("visible");
           setRemoteOverlay("");
@@ -3883,6 +4407,8 @@
           const { createDeviceStream } = await limrunModulePromise;
           const videoEl = document.getElementById("limrunVideo");
           const audioEl = document.getElementById("limrunAudio");
+          videoEl.onloadedmetadata = () => updateRemoteStreamAspect(videoEl.videoWidth, videoEl.videoHeight);
+          videoEl.onresize = () => updateRemoteStreamAspect(videoEl.videoWidth, videoEl.videoHeight);
           const stream = createDeviceStream({
             url: inst.endpointWebSocketUrl,
             token: inst.streamToken,
@@ -4008,12 +4534,8 @@
         });
       });
 
-      document.getElementById("remoteTextForm").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const inp = e.target.querySelector('input[name="text"]');
-        const txt = inp.value;
+      async function submitRemoteDeviceText(txt) {
         if (!txt) return;
-        inp.value = "";
         const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
         if (!target) return;
         if (target.kind === "limrun" && activeLimrunStream) {
@@ -4028,6 +4550,20 @@
               body: JSON.stringify({ kind: "text", text: txt })
             });
           }
+        }
+      }
+
+      document.getElementById("dockComposerForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("dockComposerInput");
+        const raw = inp ? inp.value : "";
+        if (inp) inp.value = "";
+        setDockComposerOpen(false);
+        if (!raw) return;
+        if (appState.mainTab === "remote") {
+          await submitRemoteDeviceText(raw);
+        } else if (appState.mainTab === "draw") {
+          await submitDrawSketchNote(raw);
         }
       });
 
@@ -4150,6 +4686,30 @@
       syncHostLayoutEnvironment();
     });
 
+    (function wireAnnoRailVerticalDrag() {
+      const grip = document.getElementById("annoRailGrip");
+      const rail = document.getElementById("viewsFloatingToolRail");
+      if (!grip || !rail) return;
+      let drag = null;
+      grip.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const rect = rail.getBoundingClientRect();
+        drag = { startY: e.clientY, startTop: rect.top };
+        grip.setPointerCapture(e.pointerId);
+      });
+      grip.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const maxTop = Math.max(96, window.innerHeight - rail.offsetHeight - 54);
+        const nextTop = Math.max(82, Math.min(maxTop, Math.round(drag.startTop + (e.clientY - drag.startY))));
+        document.documentElement.style.setProperty("--anno-rail-top", `${nextTop}px`);
+      });
+      grip.addEventListener("pointerup", (e) => {
+        if (!drag) return;
+        drag = null;
+        try { grip.releasePointerCapture(e.pointerId); } catch (_) {}
+      });
+    })();
+
     document.getElementById("singleSideTabs").querySelectorAll("button[data-view-side]").forEach(btn => {
       btn.addEventListener("click", () => {
         appState.activeViewSide = btn.dataset.viewSide;
@@ -4202,6 +4762,15 @@
       if (appState.liveServer) {
         connectLiveSse();
       }
+      try {
+        const restoredTab = sessionStorage.getItem("human_review_restore_tab");
+        if (restoredTab) {
+          sessionStorage.removeItem("human_review_restore_tab");
+          if (restoredTab === "draw" || restoredTab === "remote") {
+            setMainTab(restoredTab);
+          }
+        }
+      } catch (_) {}
     }
 
     bootstrap();

@@ -129,8 +129,11 @@ async function main() {
   const port = Number(process.env[WEB_PORT_ENV_VAR] || process.env.PORT || 8787);
   for (;;) {
     const res = await runPythonServer(port);
-    if (stopping || res.signal || res.exitCode === 0) {
+    if (stopping) {
       process.exit(0);
+    }
+    if (res.signal || res.exitCode === 0) {
+      continue;
     }
     await showRetryPage(port, res);
   }
