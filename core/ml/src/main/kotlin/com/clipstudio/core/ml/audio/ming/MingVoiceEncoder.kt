@@ -46,6 +46,88 @@ object MingVoiceEncoder {
   }
 
   /**
+   * Validates and conditions a 44.1 kHz mono reference voice clip before encoding:
+   *  - Rejects silent / zeroed mic takes so an audio capture glitch never overwrites a real clone.
+   *  - Leaves studio-level clips (`peak >= 0.25f` and `<= 10 s`) untouched for exact parity with
+   *    reference fixtures (e.g. LJ Speech).
+   *  - For quiet raw-mic recordings (`peak < 0.25f`) or takes longer than 10 s, trims leading and
+   *    trailing dead air and normalizes peak amplitude into Ming-3.0's trained dynamic range.
+   */
+  fun prepareReferenceWaveform(
+    rawSamples: FloatArray,
+    sampleRate: Int = SAMPLE_RATE,
+  ): FloatArray {
+    require(rawSamples.size >= MIN_SAMPLES) { "The recording must be at least 1 second long." }
+    var sumSq = 0.0
+    var peak = 0f
+    for (s in rawSamples) {
+      if (!s.isFinite()) continue
+      val a = kotlin.math.abs(s)
+      if (a > peak) peak = a
+      sumSq += s.toDouble() * s.toDouble()
+    }
+    val rms = kotlin.math.sqrt(sumSq / rawSamples.size)
+    require(rms >= MIN_SPEECH_RMS && peak >= MIN_SPEECH_PEAK) {
+      "Your recording was silent — check microphone access and speak clearly."
+    }
+
+    val needsTrim = rawSamples.size > MAX_SAMPLES || peak < QUIET_PEAK_THRESHOLD
+    var conditioned = if (needsTrim) {
+      trimEdgeSilence(rawSamples, sampleRate)
+    } else {
+      rawSamples
+    }
+    if (conditioned.size > MAX_SAMPLES) {
+      conditioned = conditioned.copyOf(MAX_SAMPLES)
+    }
+
+    var trimmedPeak = 0f
+    for (s in conditioned) {
+      val a = kotlin.math.abs(s)
+      if (a > trimmedPeak) trimmedPeak = a
+    }
+    if (trimmedPeak in MIN_SPEECH_PEAK..QUIET_PEAK_THRESHOLD) {
+      val gain = (TARGET_NORM_PEAK / trimmedPeak).coerceAtMost(MAX_NORM_GAIN)
+      conditioned = FloatArray(conditioned.size) { i ->
+        (conditioned[i] * gain).coerceIn(-0.98f, 0.98f)
+      }
+    }
+    return conditioned
+  }
+
+  private fun trimEdgeSilence(samples: FloatArray, sampleRate: Int): FloatArray {
+    val win = (sampleRate * 0.05).toInt().coerceAtLeast(1)
+    val nWin = samples.size / win
+    if (nWin < 6) return if (samples.size > MAX_SAMPLES) samples.copyOf(MAX_SAMPLES) else samples
+    val winRms = DoubleArray(nWin) { w ->
+      var acc = 0.0
+      val off = w * win
+      for (i in 0 until win) {
+        val v = samples[off + i].toDouble()
+        acc += v * v
+      }
+      kotlin.math.sqrt(acc / win)
+    }
+    val maxRms = winRms.maxOrNull() ?: return samples
+    if (maxRms <= 0.0) return samples
+    val thresh = maxRms * 0.12
+    val firstActive = winRms.indexOfFirst { it >= thresh }
+    val lastActive = winRms.indexOfLast { it >= thresh }
+    if (firstActive < 0 || lastActive < firstActive) return samples
+    val startWin = (firstActive - 3).coerceAtLeast(0)
+    val endWin = (lastActive + 4).coerceAtMost(nWin)
+    val startIdx = (startWin * win).coerceIn(0, (samples.size - MIN_SAMPLES).coerceAtLeast(0))
+    val endIdx = (endWin * win).coerceIn((startIdx + MIN_SAMPLES).coerceAtMost(samples.size), samples.size)
+    return samples.copyOfRange(startIdx, endIdx)
+  }
+
+  private const val MIN_SPEECH_RMS = 0.0005
+  private const val MIN_SPEECH_PEAK = 0.005f
+  private const val QUIET_PEAK_THRESHOLD = 0.25f
+  private const val TARGET_NORM_PEAK = 0.80f
+  private const val MAX_NORM_GAIN = 18f
+
+  /**
    * @param wave mono 44.1 kHz samples in [-1, 1), 1 to 10 seconds
    * @param onProgress fraction of the work done, 0..1
    */

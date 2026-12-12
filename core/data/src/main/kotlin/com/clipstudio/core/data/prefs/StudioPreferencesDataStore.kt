@@ -82,9 +82,13 @@ class StudioPreferencesDataStore @Inject constructor(
       burnInLowerThird = prefs[Keys.BURN_IN_LOWER_THIRD] ?: true,
       speechEngine = prefs[Keys.SPEECH_ENGINE]?.let {
         runCatching { SpeechEnginePreference.valueOf(it) }.getOrNull()
+      }?.let { engine ->
+        // Non-cloning Qwen3-TTS 0.6B is disabled; automatically migrate legacy prefs to Ming-3.0 voice cloning.
+        if (engine == SpeechEnginePreference.QWEN3_TTS) SpeechEnginePreference.MING_3_0 else engine
       } ?: SpeechEnginePreference.MING_3_0,
-      selectedVoiceBundleId = prefs[Keys.SELECTED_VOICE_BUNDLE_ID]?.takeIf { it.isNotBlank() }
-        ?: "audio-tts-ming",
+      selectedVoiceBundleId = prefs[Keys.SELECTED_VOICE_BUNDLE_ID]?.takeIf { it.isNotBlank() }?.let { id ->
+        if (id == "audio-tts-qwen3-0.6b") "audio-tts-ming" else id
+      } ?: "audio-tts-ming",
     )
   }
 
@@ -218,26 +222,30 @@ class StudioPreferencesDataStore @Inject constructor(
   }
 
   suspend fun updateSpeechEngine(engine: SpeechEnginePreference) {
+    val resolvedEngine = if (engine == SpeechEnginePreference.QWEN3_TTS) {
+      SpeechEnginePreference.MING_3_0
+    } else {
+      engine
+    }
     context.studioDataStore.edit { prefs ->
-      prefs[Keys.SPEECH_ENGINE] = engine.name
-      val currentBundle = prefs[Keys.SELECTED_VOICE_BUNDLE_ID]
-      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = when (engine) {
+      prefs[Keys.SPEECH_ENGINE] = resolvedEngine.name
+      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = when (resolvedEngine) {
         SpeechEnginePreference.SYSTEM_TTS -> "system-tts"
-        SpeechEnginePreference.MING_3_0 -> "audio-tts-ming"
-        SpeechEnginePreference.QWEN3_TTS -> {
-          if (currentBundle == "qwen3-tts-1.7b-litert") currentBundle else "audio-tts-qwen3-0.6b"
-        }
+        SpeechEnginePreference.MING_3_0,
+        SpeechEnginePreference.QWEN3_TTS,
+        -> "audio-tts-ming"
       }
     }
   }
 
   suspend fun updateSelectedVoiceBundleId(bundleId: String) {
+    val normalizedId = if (bundleId == "audio-tts-qwen3-0.6b") "audio-tts-ming" else bundleId
     context.studioDataStore.edit { prefs ->
-      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = bundleId
+      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = normalizedId
       val syncedEngine = when {
-        bundleId == "system-tts" -> SpeechEnginePreference.SYSTEM_TTS
-        bundleId == "audio-tts-ming" -> SpeechEnginePreference.MING_3_0
-        bundleId.contains("qwen3", ignoreCase = true) -> SpeechEnginePreference.QWEN3_TTS
+        normalizedId == "system-tts" -> SpeechEnginePreference.SYSTEM_TTS
+        normalizedId == "audio-tts-ming" -> SpeechEnginePreference.MING_3_0
+        normalizedId.contains("qwen3", ignoreCase = true) -> SpeechEnginePreference.MING_3_0
         else -> null
       }
       if (syncedEngine != null) {

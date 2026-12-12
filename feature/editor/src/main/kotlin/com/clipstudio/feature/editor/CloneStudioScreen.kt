@@ -779,10 +779,29 @@ class CloneStudioViewModel @Inject constructor(
       )
     }
     val previewOutDir = File(appContext.cacheDir, "talkinghead_preview/clone_studio")
+    val previewWavFile = File(previewOutDir, "preview_clip.wav")
     val metaFile = File(previewOutDir, "render.meta")
-    val expectedSignature = "${wavFile.absolutePath}:${wavFile.length()}:${wavFile.lastModified()}:${File(profileDir, "f_ref.bin").lastModified()}"
+    val expectedSignature = "${wavFile.absolutePath}:${wavFile.length()}:${wavFile.lastModified()}:${File(profileDir, "f_ref.bin").lastModified()}:v2"
     previewLoopJob = viewModelScope.launch {
+      var previewPlayer: android.media.MediaPlayer? = null
       try {
+        // Limit Clone Studio quick preview to 4.0s of active speech so "See it talk" finishes fast
+        // instead of rendering 10+ seconds (250+ frames) for a quick test.
+        val driveWav = withContext(Dispatchers.IO) {
+          previewOutDir.mkdirs()
+          val decoded = PcmAudioResampler.parsePcm16MonoWav(wavFile)
+          val maxSamples = (decoded.sampleRateHz * 4L).toInt()
+          if (decoded.samples.size > maxSamples) {
+            PcmAudioResampler.writePcm16MonoWav(
+              previewWavFile,
+              decoded.sampleRateHz,
+              decoded.samples.copyOf(maxSamples),
+            )
+            previewWavFile
+          } else {
+            wavFile
+          }
+        }
         val cachedFrames = withContext(Dispatchers.IO) {
           if (metaFile.isFile && runCatching { metaFile.readText() }.getOrNull() == expectedSignature) {
             previewOutDir.listFiles { f -> f.isFile && (f.name.endsWith(".jpg") || f.name.endsWith(".png")) }
@@ -804,7 +823,7 @@ class CloneStudioViewModel @Inject constructor(
           val rendered = try {
             renderer.render(
               profileDir = profileDir,
-              speechWav = wavFile,
+              speechWav = driveWav,
               outDir = previewOutDir,
               samplingSteps = 20,
               frameFormat = TalkingHeadFrameFormat.JPEG,
@@ -816,7 +835,7 @@ class CloneStudioViewModel @Inject constructor(
                   TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
                   TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
                 }
-                _uiState.update { it.copy(avatarStatusMessage = label) }
+                _uiState.update { it.copy(avatarStatusMessage = label, avatarError = null) }
               },
               onProgress = { done, total ->
                 if (total > 0) {
@@ -845,7 +864,8 @@ class CloneStudioViewModel @Inject constructor(
             _uiState.update {
               it.copy(
                 isPreviewingTalkingAvatar = false,
-                avatarStatusMessage = err.message ?: "Talking-head render failed",
+                avatarStatusMessage = null,
+                avatarError = err.message ?: "Talking-head render failed",
               )
             }
             return@launch
@@ -856,17 +876,31 @@ class CloneStudioViewModel @Inject constructor(
         }
         if (frameFiles.isEmpty()) {
           _uiState.update {
-            it.copy(isPreviewingTalkingAvatar = false, avatarStatusMessage = "No frames were rendered.")
+            it.copy(
+              isPreviewingTalkingAvatar = false,
+              avatarStatusMessage = null,
+              avatarError = "No talking-head frames were rendered.",
+            )
           }
           return@launch
         }
 
         voiceRecorder.stopPreview()
-        voiceRecorder.togglePreviewPlayback(wavFile.absolutePath)
+        previewPlayer = runCatching {
+          android.media.MediaPlayer().apply {
+            setDataSource(driveWav.absolutePath)
+            prepare()
+            start()
+          }
+        }.getOrNull()
         val playStartNs = System.nanoTime()
         var lastShown = -1
         while (isActive && _uiState.value.isPreviewingTalkingAvatar) {
-          val elapsedMs = (System.nanoTime() - playStartNs) / 1_000_000L
+          val elapsedMs = if (previewPlayer != null && runCatching { previewPlayer.isPlaying }.getOrDefault(false)) {
+            previewPlayer.currentPosition.toLong()
+          } else {
+            (System.nanoTime() - playStartNs) / 1_000_000L
+          }
           val idx = (elapsedMs * fps / 1_000L).toInt()
           if (idx >= frameFiles.size) break
           if (idx != lastShown) {
@@ -879,6 +913,7 @@ class CloneStudioViewModel @Inject constructor(
                 it.copy(
                   drivenAvatarBitmap = bmp,
                   avatarStatusMessage = null,
+                  avatarError = null,
                 )
               }
             }
@@ -903,10 +938,13 @@ class CloneStudioViewModel @Inject constructor(
         _uiState.update {
           it.copy(
             isPreviewingTalkingAvatar = false,
-            avatarStatusMessage = t.message ?: "Talking clone preview failed",
+            avatarStatusMessage = null,
+            avatarError = t.message ?: "Talking clone preview failed",
           )
         }
       } finally {
+        runCatching { if (previewPlayer?.isPlaying == true) previewPlayer.stop() }
+        runCatching { previewPlayer?.release() }
         voiceRecorder.stopPreview()
       }
     }

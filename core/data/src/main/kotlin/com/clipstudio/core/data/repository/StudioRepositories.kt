@@ -208,7 +208,8 @@ class ClipRepository @Inject constructor(
       val beforeSum = before?.beats?.sumOf { it.durationMs } ?: 0L
       val wasDefaultFullTrim = before == null || (
         before.clip.trimStartMs == 0L && (
-          before.clip.trimEndMs == beforeSum ||
+          before.clip.trimEndMs <= 0L ||
+            before.clip.trimEndMs >= (beforeSum - 500L).coerceAtLeast(0L) ||
             before.clip.trimEndMs == beforeSum.coerceAtLeast(12_000L) ||
             before.clip.trimEndMs == beforeSum.coerceAtLeast(10_000L)
           )

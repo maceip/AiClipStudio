@@ -621,12 +621,8 @@ class MingEngine(
   }
 
   companion object {
-    /** `temb` (the 10-step time-embedding table) never changes: upload it to each graph once. */
-    internal fun constantInputsForRole(role: String): Map<String, Set<Int>> = when (role) {
-      "frame" -> mapOf("frame" to setOf(3))
-      "flow" -> mapOf("flow" to setOf(3))
-      else -> emptyMap()
-    }
+    /** Always write `temb` explicitly (only 20 KB) to prevent GPU TensorBuffer aliasing/invalidation across calls. */
+    internal fun constantInputsForRole(@Suppress("UNUSED_PARAMETER") role: String): Map<String, Set<Int>> = emptyMap()
 
     fun median(a: List<Double>): Double {
       if (a.isEmpty()) return Double.NaN

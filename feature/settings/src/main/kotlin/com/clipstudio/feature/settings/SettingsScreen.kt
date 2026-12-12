@@ -445,8 +445,12 @@ fun SettingsScreenContent(
               fontWeight = FontWeight.Bold,
             )
             StudioUnderlineTabBar(
-              options = SpeechEnginePreference.entries,
-              selectedOption = settings.speechEngine,
+              options = listOf(SpeechEnginePreference.MING_3_0, SpeechEnginePreference.SYSTEM_TTS),
+              selectedOption = if (settings.speechEngine == SpeechEnginePreference.SYSTEM_TTS) {
+                SpeechEnginePreference.SYSTEM_TTS
+              } else {
+                SpeechEnginePreference.MING_3_0
+              },
               labelProvider = { it.label },
               onSelect = onSelectSpeechEngine,
               testTagPrefix = "settings_speech_engine",

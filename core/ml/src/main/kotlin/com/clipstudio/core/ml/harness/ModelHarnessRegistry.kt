@@ -647,6 +647,7 @@ class ModelHarnessRegistry @Inject constructor(
         repoId = "litert-community/Qwen3-TTS-12Hz-0.6B-Base",
         license = "Apache-2.0",
         preferredBackend = LlmBackend.GPU,
+        runnableOnDevice = false,
         files = listOf(
           ModelArtifactFile(
             id = "qwen3-tts-0.6b-int4-v2",

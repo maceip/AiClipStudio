@@ -413,16 +413,13 @@ class LiteRtAudioGenHarness @Inject constructor(
                 MingVoiceEncoder.SAMPLE_RATE,
               )
             }
-            // The encoder takes at most 10 s; a longer take keeps its first 10 s.
-            val wave = if (samples44k.size > MingVoiceEncoder.MAX_SAMPLES) {
-              samples44k.copyOf(MingVoiceEncoder.MAX_SAMPLES)
-            } else {
-              samples44k
-            }
+            // Validate non-silence, trim edge dead air if needed, and normalize quiet mic takes
+            // before overwriting any existing enrollment files.
+            val wave = MingVoiceEncoder.prepareReferenceWaveform(samples44k, MingVoiceEncoder.SAMPLE_RATE)
 
             val enrollDir = File(context.filesDir, "enrollments/voice/$profileId").apply { mkdirs() }
             val cachedRefWav = File(enrollDir, "ref_44k.wav")
-            PcmAudioResampler.writePcm16MonoWav(cachedRefWav, MingVoiceEncoder.SAMPLE_RATE, wave)
+            val tmpRefWav = File(enrollDir, "ref_44k.wav.tmp")
 
             val modelDir = harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS)
             val missing = MingVoiceEncoder.missingFiles(modelDir)
@@ -437,6 +434,7 @@ class LiteRtAudioGenHarness @Inject constructor(
             _state.update { it.copy(voiceEnrollProgress = 0f) }
             val xnnCacheDir = File(persistentCacheRoot(), "litert_xnnpack").apply { mkdirs() }
             try {
+              PcmAudioResampler.writePcm16MonoWav(tmpRefWav, MingVoiceEncoder.SAMPLE_RATE, wave)
               MingVoiceEncoder.encode(
                 env = sharedEnv,
                 dir = modelDir,
@@ -448,9 +446,11 @@ class LiteRtAudioGenHarness @Inject constructor(
                 onProgress = { p -> _state.update { it.copy(voiceEnrollProgress = p) } },
               )
               check(tmpBin.renameTo(outBin) && tmpTxt.renameTo(outTxt)) { "Could not save your voice clone." }
+              tmpRefWav.renameTo(cachedRefWav)
             } finally {
               tmpBin.delete()
               tmpTxt.delete()
+              tmpRefWav.delete()
               _state.update { it.copy(voiceEnrollProgress = null) }
             }
 
@@ -579,9 +579,37 @@ class LiteRtAudioGenHarness @Inject constructor(
               require(samples.isNotEmpty()) {
                 "Ming-3.0 generated zero PCM samples for '${request.beatId ?: request.clipId}'."
               }
+              var sumSq = 0.0
+              var peak = 0f
+              var nonFinite = 0
+              for (s in samples) {
+                if (!s.isFinite()) {
+                  nonFinite++
+                } else {
+                  val a = kotlin.math.abs(s)
+                  if (a > peak) peak = a
+                  sumSq += s.toDouble() * s.toDouble()
+                }
+              }
+              val audioRms = kotlin.math.sqrt(sumSq / samples.size.coerceAtLeast(1))
+              val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+              val estDurMs = (samples.size.toLong() * 1_000L) / HostMath.SAMPLE_RATE
+              runCatching {
+                android.util.Log.i(
+                  "Ming3TTS",
+                  "synthesized clip=${request.clipId} beat=${request.beatId} durMs=$estDurMs " +
+                    "rms=${"%.4f".format(java.util.Locale.US, audioRms)} peak=${"%.4f".format(java.util.Locale.US, peak)} " +
+                    "nonFinite=$nonFinite cloned=${clonedVoice != null} backend=$activeBackendResolved elapsedMs=$elapsed",
+                )
+              }
+              require(nonFinite == 0) {
+                "Ming-3.0 produced $nonFinite invalid audio samples for '${request.beatId ?: request.clipId}'."
+              }
+              require(audioRms >= 0.001 && peak >= 0.005f) {
+                "Speech synthesis produced silent audio — re-record a clear voice sample in Clones and try again."
+              }
               PcmAudioResampler.writePcm16MonoWav(outWav, HostMath.SAMPLE_RATE, samples)
               val decoded = PcmAudioResampler.parsePcm16MonoWav(outWav)
-              val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
               Result.success(
                 AudioSynthesisResult(
                   wavPath = outWav.absolutePath,

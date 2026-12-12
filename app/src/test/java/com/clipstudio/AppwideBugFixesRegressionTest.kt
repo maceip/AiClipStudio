@@ -77,10 +77,11 @@ class AppwideBugFixesRegressionTest {
     val container = E2eStudioContainer()
     val repo = container.settingsRepository
 
+    // Non-cloning Qwen3-TTS 0.6B must automatically normalize to Ming-3.0 voice cloning
     repo.setSpeechEngine(SpeechEnginePreference.QWEN3_TTS)
     val afterQwen = repo.settings.first()
-    assertEquals(SpeechEnginePreference.QWEN3_TTS, afterQwen.speechEngine)
-    assertEquals(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B, afterQwen.selectedVoiceBundleId)
+    assertEquals(SpeechEnginePreference.MING_3_0, afterQwen.speechEngine)
+    assertEquals(ModelHarnessRegistry.BUNDLE_MING_TTS, afterQwen.selectedVoiceBundleId)
 
     repo.setSpeechEngine(SpeechEnginePreference.SYSTEM_TTS)
     val afterSystem = repo.settings.first()

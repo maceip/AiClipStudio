@@ -286,4 +286,29 @@ class MingAudioFrontendTest {
     val temb = HostMath.readF32(File(mingDir, "temb_epss10.bin"))
     assertEquals(HostMath.FLOW_STEPS * HostMath.TEMB, temb.size)
   }
+
+  @Test
+  fun prepareReferenceWaveformRejectsSilenceAndNormalizesQuietMicTakes() {
+    val sr = com.clipstudio.core.ml.audio.ming.MingVoiceEncoder.SAMPLE_RATE
+    val silent = FloatArray(sr * 5) { 0f }
+    val silentResult = runCatching {
+      com.clipstudio.core.ml.audio.ming.MingVoiceEncoder.prepareReferenceWaveform(silent, sr)
+    }
+    assertTrue("Expected silent take to be rejected", silentResult.isFailure)
+
+    val studio = FloatArray(sr * 3) { i -> (0.65 * kotlin.math.sin(2.0 * kotlin.math.PI * 220.0 * i / sr)).toFloat() }
+    val studioOut = com.clipstudio.core.ml.audio.ming.MingVoiceEncoder.prepareReferenceWaveform(studio, sr)
+    assertEquals(studio.size, studioOut.size)
+    assertEquals(studio[1000], studioOut[1000], 1e-6f)
+
+    val quiet = FloatArray(sr * 11) { 0f }
+    for (i in (sr * 2) until (sr * 8)) {
+      quiet[i] = (0.10 * kotlin.math.sin(2.0 * kotlin.math.PI * 180.0 * i / sr)).toFloat()
+    }
+    val quietOut = com.clipstudio.core.ml.audio.ming.MingVoiceEncoder.prepareReferenceWaveform(quiet, sr)
+    assertTrue("Expected trimmed quiet clip <= 10s, got ${quietOut.size}", quietOut.size <= com.clipstudio.core.ml.audio.ming.MingVoiceEncoder.MAX_SAMPLES)
+    assertTrue("Expected dead air trimmed (< 8s), got ${quietOut.size / sr.toDouble()}s", quietOut.size < sr * 8)
+    val outPeak = quietOut.maxOf { kotlin.math.abs(it) }
+    assertTrue("Expected normalized peak near 0.80, got $outPeak", outPeak in 0.75f..0.85f)
+  }
 }

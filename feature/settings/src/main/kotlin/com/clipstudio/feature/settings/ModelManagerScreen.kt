@@ -268,7 +268,7 @@ class ModelManagerViewModel @Inject constructor(
     viewModelScope.launch {
       bundlesFlow.value = withContext(Dispatchers.IO) {
         harnessRegistry.bundles()
-          .filter { it.modality != ModelModality.TEXT_LLM }
+          .filter { it.modality != ModelModality.TEXT_LLM && it.id != ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B }
           .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
           .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
       }
@@ -302,7 +302,7 @@ class ModelManagerViewModel @Inject constructor(
     viewModelScope.launch {
       val (bundles, quota, effective) = withContext(Dispatchers.IO) {
         val inspectedBundles = harnessRegistry.bundles()
-          .filter { it.modality != ModelModality.TEXT_LLM }
+          .filter { it.modality != ModelModality.TEXT_LLM && it.id != ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B }
           .map { spec -> spec to harnessRegistry.inspectBundleOnDisk(spec.id) }
           .filter { (spec, status) -> spec.runnableOnDevice || status.presentFiles > 0 }
         val q = downloadManager.getStorageQuota()

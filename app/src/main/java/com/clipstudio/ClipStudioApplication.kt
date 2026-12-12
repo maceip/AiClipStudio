@@ -146,7 +146,8 @@ class ClipStudioApplication : Application(), Configuration.Provider {
       !audioGenEngine.state.value.isReady &&
       !audioGenEngine.state.value.isLoading
     ) {
-      val preferredVoiceBundle = settings?.selectedVoiceBundleId?.takeIf { it.isNotBlank() }
+      val preferredVoiceBundle = settings?.selectedVoiceBundleId
+        ?.takeIf { it.isNotBlank() && it != ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B }
         ?: ModelHarnessRegistry.BUNDLE_MING_TTS
       val targetBundle = if (harnessRegistry.inspectBundleOnDisk(preferredVoiceBundle).ready) {
         preferredVoiceBundle

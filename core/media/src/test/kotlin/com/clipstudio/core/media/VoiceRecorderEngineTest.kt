@@ -157,6 +157,35 @@ class VoiceRecorderEngineTest {
   }
 
   @Test
+  fun stopRecordingRejectsAllZeroSilentCaptureWithoutEmittingTake() {
+    ShadowAudioRecord.setSource(
+      object : ShadowAudioRecord.AudioRecordSource {
+        override fun readInShortArray(
+          audioData: ShortArray,
+          offsetInShorts: Int,
+          sizeInShorts: Int,
+          isBlocking: Boolean,
+        ): Int {
+          java.util.Arrays.fill(audioData, offsetInShorts, offsetInShorts + sizeInShorts, 0.toShort())
+          Thread.sleep(15L)
+          return sizeInShorts
+        }
+      },
+    )
+
+    engine.startRecording(clipId = "clip-silent", beatId = "beat-0")
+    waitUntil { engine.state.value.isRecording && engine.state.value.elapsedMs >= 30L }
+    engine.stopRecording()
+
+    val state = engine.state.value
+    assertFalse(state.isRecording)
+    assertNull("Silent capture must not publish a recorded path", state.lastRecordedPath)
+    assertNull("Silent capture must not emit a RecordedTake", state.lastRecordedTake)
+    assertNotNull("Silent capture must surface an actionable error", state.error)
+    assertTrue(state.error!!.contains("silence", ignoreCase = true))
+  }
+
+  @Test
   fun togglePreviewPlaybackTogglesCleanlyAndHandlesMissingFile() {
     val wav = File(context.cacheDir, "preview_test.wav")
     StudioCompositionPlanner.writeSilentPcm16MonoWav(wav, durationMs = 1_200L)

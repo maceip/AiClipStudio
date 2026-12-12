@@ -8,6 +8,7 @@ import com.clipstudio.core.media.avatar.AvatarFrameTrackRenderer
 import com.clipstudio.core.media.avatar.VoicedStretch
 import com.clipstudio.core.ml.audio.AudioGenEngine
 import com.clipstudio.core.ml.avatar.DittoAvatarHarness
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadBatchItem
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
@@ -64,19 +65,23 @@ class TalkingHeadFrameTrackRenderer @Inject constructor(
     memoryOrchestrator.enterPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
     try {
       val renderer = TalkingHeadRenderer(context, harnessRegistry)
+      val batchItems = stretches.mapIndexed { index, stretch ->
+        TalkingHeadBatchItem(speechWav = stretch.wavFile, outDir = File(outDir, "stretch_$index"))
+      }
+      onProgress(0, stretches.size * PROGRESS_UNITS)
+      val renderedList = renderer.renderBatch(
+        profileDir = profileDir,
+        items = batchItems,
+        frameFormat = TalkingHeadFrameFormat.JPEG,
+      ) { done, total ->
+        val scaled = if (total > 0) done.toLong() * stretches.size * PROGRESS_UNITS / total else 0L
+        onProgress(scaled.toInt(), stretches.size * PROGRESS_UNITS)
+      }.getOrThrow()
+
       val segments = ArrayList<AvatarFrameSegment>(stretches.size)
       var fps = 0
-      onProgress(0, stretches.size * PROGRESS_UNITS)
       stretches.forEachIndexed { index, stretch ->
-        val head = renderer.render(
-          profileDir = profileDir,
-          speechWav = stretch.wavFile,
-          outDir = File(outDir, "stretch_$index"),
-          frameFormat = TalkingHeadFrameFormat.JPEG,
-        ) { done, total ->
-          val within = if (total > 0) done.toLong() * PROGRESS_UNITS / total else 0L
-          onProgress(index * PROGRESS_UNITS + within.toInt(), stretches.size * PROGRESS_UNITS)
-        }.getOrThrow()
+        val head = renderedList[index]
         android.util.Log.i(
           "TalkingHeadExport",
           "beat ${stretch.beatIndex + 1}: ${head.frameFiles.size} frames, ${head.audioSeconds} s speech, ${head.totalMillis} ms, " +

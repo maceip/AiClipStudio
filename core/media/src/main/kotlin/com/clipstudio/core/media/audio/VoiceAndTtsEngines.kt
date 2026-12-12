@@ -143,7 +143,7 @@ class VoiceRecorderEngine @Inject constructor(
 
       val recorder = try {
         AudioRecord(
-          MediaRecorder.AudioSource.VOICE_RECOGNITION,
+          MediaRecorder.AudioSource.MIC,
           sampleRate,
           channelConfig,
           audioFormat,
@@ -185,6 +185,7 @@ class VoiceRecorderEngine @Inject constructor(
         var accumulatedActiveMs = 0L
         var lastTickMs = System.currentTimeMillis()
         var peakHold = 0f
+        var maxAbsSample = 0
 
         try {
           if (!stopRequested.get()) {
@@ -222,6 +223,8 @@ class VoiceRecorderEngine @Inject constructor(
               val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
               for (i in 0 until read) {
                 val s = shortBuffer[i]
+                val absSample = kotlin.math.abs(s.toInt())
+                if (absSample > maxAbsSample) maxAbsSample = absSample
                 byteBuf.putShort(s)
                 val normalized = s / 32768.0
                 sumSq += normalized * normalized
@@ -253,7 +256,25 @@ class VoiceRecorderEngine @Inject constructor(
           val beatSuffix = beatId?.let { "_${it.takeLast(8)}" } ?: ""
           val outFile = File(outDir, "voice_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
           val raw = pcmBytes.toByteArray()
-          if (raw.isNotEmpty()) {
+          if (raw.isNotEmpty() && maxAbsSample < 32) {
+            android.util.Log.w(
+              "VoiceRecorderEngine",
+              "Discarded silent recording (${raw.size} bytes, maxAbsSample=$maxAbsSample) for clip=$clipId",
+            )
+            _state.update {
+              it.copy(
+                isRecording = false,
+                isPaused = false,
+                activeClipId = null,
+                activeBeatId = null,
+                isFinalizingTake = false,
+                currentAmplitude = 0f,
+                peakHoldAmplitude = 0f,
+                currentDb = -60f,
+                error = "Microphone captured silence — check microphone access or unmute mic and try again.",
+              )
+            }
+          } else if (raw.isNotEmpty()) {
             val writeOutcome = runCatching {
               writeWavFileAtomic(outFile, raw, sampleRate, channels = 1, bitsPerSample = 16)
             }

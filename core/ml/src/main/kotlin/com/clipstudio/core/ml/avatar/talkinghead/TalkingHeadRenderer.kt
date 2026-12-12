@@ -43,6 +43,11 @@ enum class TalkingHeadFrameFormat(val extension: String) { PNG("png"), JPEG("jpg
 
 enum class TalkingHeadStage { READING_AUDIO, LOADING_PORTRAIT, LISTENING, PLANNING_MOTION, DRAWING_FRAMES }
 
+data class TalkingHeadBatchItem(
+  val speechWav: File,
+  val outDir: File,
+)
+
 class RenderedTalkingHead(
   /** One file per video frame, in order, named `00000.png`, `00001.png`, ... */
   val frameFiles: List<File>,
@@ -125,12 +130,37 @@ class TalkingHeadRenderer(
     seed: Long? = null,
     onStage: (TalkingHeadStage) -> Unit = {},
     onProgress: (framesDone: Int, framesTotal: Int) -> Unit,
-  ): Result<RenderedTalkingHead> = renderMutex.withLock {
+  ): Result<RenderedTalkingHead> = renderBatch(
+    profileDir = profileDir,
+    items = listOf(TalkingHeadBatchItem(speechWav = speechWav, outDir = outDir)),
+    samplingSteps = samplingSteps,
+    frameFormat = frameFormat,
+    seed = seed,
+    onStage = onStage,
+    onProgress = onProgress,
+  ).map { it.first() }
+
+  /**
+   * Renders one or more speech stretches in a single LiteRT [Environment] on one dedicated thread,
+   * opening each Ditto subgraph (HuBERT -> LMDM -> warp + decoder) exactly once for the whole clip.
+   * Reusing one Environment eliminates multi-beat OpenCL context exhaustion (`litert_tensor_buffer.h:865`)
+   * and avoids 4x redundant shader/model recompiles across beats.
+   */
+  suspend fun renderBatch(
+    profileDir: File,
+    items: List<TalkingHeadBatchItem>,
+    samplingSteps: Int = DittoHostMath.DEFAULT_SAMPLING_STEPS,
+    frameFormat: TalkingHeadFrameFormat = TalkingHeadFrameFormat.JPEG,
+    seed: Long? = null,
+    onStage: (TalkingHeadStage) -> Unit = {},
+    onProgress: (framesDone: Int, framesTotal: Int) -> Unit,
+  ): Result<List<RenderedTalkingHead>> = renderMutex.withLock {
+    if (items.isEmpty()) return@withLock Result.success(emptyList())
     val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "clipstudio-talkinghead").apply { isDaemon = true } }
     val dispatcher = executor.asCoroutineDispatcher()
     try {
       withContext(dispatcher) {
-        val run = RenderRun(coroutineContext, profileDir, speechWav, outDir, samplingSteps, frameFormat, seed, onStage, onProgress)
+        val run = RenderRun(coroutineContext, profileDir, items, samplingSteps, frameFormat, seed, onStage, onProgress)
         Result.success(run.execute())
       }
     } catch (c: CancellationException) {
@@ -147,8 +177,7 @@ class TalkingHeadRenderer(
   private inner class RenderRun(
     private val ctx: CoroutineContext,
     private val profileDir: File,
-    private val speechWav: File,
-    private val outDir: File,
+    private val items: List<TalkingHeadBatchItem>,
     private val samplingSteps: Int,
     private val frameFormat: TalkingHeadFrameFormat,
     private val seed: Long?,
@@ -159,123 +188,149 @@ class TalkingHeadRenderer(
     private val calls = LinkedHashMap<String, Int>()
     private val nanos = LinkedHashMap<String, Long>()
     private val accelerators = LinkedHashMap<String, AvatarAccelerator>()
-    private val written = ArrayList<File>()
+    private val writtenPerItem = Array(items.size) { ArrayList<File>() }
 
-    fun execute(): RenderedTalkingHead {
+    fun execute(): List<RenderedTalkingHead> {
       val startNs = System.nanoTime()
       require(samplingSteps in 1..DittoHostMath.N_TIMESTEPS) { "Sampling steps must be between 1 and ${DittoHostMath.N_TIMESTEPS} (got $samplingSteps)." }
       require(profileDir.isDirectory) { "The enrolled portrait folder is missing: ${profileDir.absolutePath}" }
-      require(speechWav.isFile) { "The speech recording is missing: ${speechWav.absolutePath}" }
-      prepareOutDir()
+      for (item in items) {
+        require(item.speechWav.isFile) { "The speech recording is missing: ${item.speechWav.absolutePath}" }
+        prepareOutDir(item.outDir)
+      }
 
       val consts = context.assets.open(DittoConsts.ASSET_BLOB).use { blob ->
         context.assets.open(DittoConsts.ASSET_MANIFEST).use { manifest -> DittoConsts.load(blob, manifest) }
       }
       val env = NpuDispatchDirectoryResolver.createEnvironment(context, socFamily)
       try {
-        // S0
+        // S0: read and resample all audio stretches up front so progress covers the full clip.
         onStage(TalkingHeadStage.READING_AUDIO)
-        val wav = DittoHostMath.readWavMono(speechWav.readBytes())
-        val pcm16k = DittoHostMath.resampleSinc(wav.samples, wav.sampleRate)
-        for (v in pcm16k) require(v.isFinite()) { "The speech recording contains invalid samples." }
-        val n = DittoHostMath.numVideoFrames(pcm16k.size)
-        require(n >= 1) { "The speech recording is empty." }
-        ctx.ensureActive()
-        onProgress(0, n)
+        val prepared = items.mapIndexed { idx, item ->
+          val wav = DittoHostMath.readWavMono(item.speechWav.readBytes())
+          val pcm16k = DittoHostMath.resampleSinc(wav.samples, wav.sampleRate)
+          for (v in pcm16k) require(v.isFinite()) { "The speech recording contains invalid samples." }
+          val n = DittoHostMath.numVideoFrames(pcm16k.size)
+          require(n >= 1) { "The speech recording is empty." }
+          ctx.ensureActive()
+          PreparedItem(index = idx, outDir = item.outDir, pcm16k = pcm16k, n = n)
+        }
+        val totalFrames = prepared.sumOf { it.n }
+        onProgress(0, totalFrames)
 
-        // S2
+        // S2: load portrait once for all stretches
         onStage(TalkingHeadStage.LOADING_PORTRAIT)
         val portrait = loadPortrait(env)
         val src = DittoHostMath.makeSource(portrait.condFrame, portrait.kpCanonical)
         val scaleRatio = DittoHostMath.scaleRatio(consts, src)
         require(scaleRatio.isFinite() && scaleRatio > 0f) { "The enrolled portrait has an invalid face scale." }
 
-        // S3
+        // S3 + S4: open HuBERT once for all stretches
         onStage(TalkingHeadStage.LISTENING)
-        val audFeat = open(env, DittoSubgraphSlot.HUBERT_STREAMING, AvatarAccelerator.CPU,
-          listOf(DittoHostMath.HUBERT_TFLITE_IN), listOf(DittoHostMath.HUBERT_ENC_FRAMES * DittoHostMath.HUBERT_DIM)).use { hubert ->
-          DittoHostMath.hubertFeatures(pcm16k, n) { chunk ->
-            ctx.ensureActive()
-            hubert.execute(chunk)[0]
+        open(
+          env,
+          DittoSubgraphSlot.HUBERT_STREAMING,
+          AvatarAccelerator.CPU,
+          listOf(DittoHostMath.HUBERT_TFLITE_IN),
+          listOf(DittoHostMath.HUBERT_ENC_FRAMES * DittoHostMath.HUBERT_DIM),
+        ).use { hubert ->
+          for (item in prepared) {
+            val audFeat = DittoHostMath.hubertFeatures(item.pcm16k, item.n) { chunk ->
+              ctx.ensureActive()
+              hubert.execute(chunk)[0]
+            }
+            item.condAll = DittoHostMath.buildCond(audFeat, consts)
           }
         }
 
-        // S4
-        val condAll = DittoHostMath.buildCond(audFeat, consts)
-
-        // S5
+        // S5 + S6: open LMDM once for all stretches
         onStage(TalkingHeadStage.PLANNING_MOTION)
         val rng = if (seed != null) Random(seed) else Random()
         val schedule = DittoHostMath.ddimSchedule(samplingSteps)
         val windowSize = DittoHostMath.SEQ_FRAMES * DittoHostMath.MOTION_DIM
-        val a2m = open(env, DittoSubgraphSlot.LMDM_STEP, gpuOrCpu(),
+        open(
+          env,
+          DittoSubgraphSlot.LMDM_STEP,
+          gpuOrCpu(),
           listOf(windowSize, DittoHostMath.MOTION_DIM, DittoHostMath.SEQ_FRAMES * DittoHostMath.COND_DIM, 1),
-          listOf(windowSize, windowSize)).use { lmdm ->
+          listOf(windowSize, windowSize),
+        ).use { lmdm ->
           val tBuf = FloatArray(1)
-          DittoHostMath.audio2MotionOffline(
-            condAll = condAll,
-            lmdm = { x, condFrame, cond, t ->
-              ctx.ensureActive()
-              tBuf[0] = t
-              val outs = lmdm.execute(x, condFrame, cond, tBuf)
-              LmdmPrediction(outs[0], outs[1])
-            },
-            consts = consts,
-            schedule = schedule,
-            noise = { FloatArray(windowSize) { rng.nextGaussian().toFloat() } },
-          )
+          for (item in prepared) {
+            val a2m = DittoHostMath.audio2MotionOffline(
+              condAll = item.condAll,
+              lmdm = { x, condFrame, cond, t ->
+                ctx.ensureActive()
+                tBuf[0] = t
+                val outs = lmdm.execute(x, condFrame, cond, tBuf)
+                LmdmPrediction(outs[0], outs[1])
+              },
+              consts = consts,
+              schedule = schedule,
+              noise = { FloatArray(windowSize) { rng.nextGaussian().toFloat() } },
+            )
+            check(a2m.frames == item.n) { "The motion model returned ${a2m.frames} frames for ${item.n} frames of speech." }
+            item.motion = DittoHostMath.clipMotion(a2m.motion, consts)
+            item.motionWindows = a2m.windows
+            item.blink = DittoHostMath.blinkSchedule(item.n, consts.blinkLen) {
+              DittoHostMath.BLINK_OPEN_MIN + rng.nextInt(DittoHostMath.BLINK_OPEN_MAX - DittoHostMath.BLINK_OPEN_MIN + 1)
+            }
+          }
         }
-        check(a2m.frames == n) { "The motion model returned ${a2m.frames} frames for $n frames of speech." }
 
-        // S6 (host part)
-        val motion = DittoHostMath.clipMotion(a2m.motion, consts)
-        val blink = DittoHostMath.blinkSchedule(n, consts.blinkLen) {
-          DittoHostMath.BLINK_OPEN_MIN + rng.nextInt(DittoHostMath.BLINK_OPEN_MAX - DittoHostMath.BLINK_OPEN_MIN + 1)
-        }
-        val d0 = DittoHostMath.splitMotion(motion, 0)
-
-        // S7 + S8
+        // S7 + S8: open warp + decoder ONCE for all stretches
         onStage(TalkingHeadStage.DRAWING_FRAMES)
         val size = DittoHostMath.NET_SIZE
         val featFloats = 256 * 64 * 64
-        open(env, DittoSubgraphSlot.WARP_NETWORK, DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator,
-          listOf(F_S_FLOATS, DittoHostMath.KP_FLOATS, DittoHostMath.KP_FLOATS), listOf(featFloats)).use { warp ->
+        // Tensor G6 PowerVR OpenCL crashes on warp_network init; non-Tensor-G6 SoCs (e.g. Mali on MT6991)
+        // can attempt GPU FP32 with automatic probeZeroInputs() fallback to CPU.
+        val warpAccel = if (socFamily == DeviceSocFamily.TENSOR_G6) {
+          DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator
+        } else {
+          gpuOrCpu()
+        }
+        open(
+          env,
+          DittoSubgraphSlot.WARP_NETWORK,
+          warpAccel,
+          listOf(F_S_FLOATS, DittoHostMath.KP_FLOATS, DittoHostMath.KP_FLOATS),
+          listOf(featFloats),
+        ).use { warp ->
           open(env, DittoSubgraphSlot.DECODER_STITCH, gpuOrCpu(), listOf(featFloats), listOf(3 * size * size)).use { decoder ->
-            // fS and xS never change across frames and TensorBuffer contents persist between runs:
-            // uploading both only once removes ~8 MB of host->buffer writes per frame.
+            // fS and xS never change across frames or beats; write both once.
             // NOTE graph argument order: (feature, DRIVING keypoints, SOURCE keypoints)
             warp.writeInput(0, portrait.fS)
             warp.writeInput(2, src.xS)
 
             // CRITICAL Tensor G6 / OpenCL thread affinity: BOTH warp and decoder MUST execute on
-            // the same thread that created `env` and `decoder` (`clipstudio-talkinghead`). Calling
-            // TensorBuffer.writeFloat on a GPU CompiledModel from a different thread triggers a
-            // native SIGSEGV inside liblitert_jni.so (litert_tensor_buffer.h:624).
+            // the same thread that created `env` and `decoder` (`clipstudio-talkinghead`).
             // Pipeline ONLY pure-CPU RGB->ARGB + JPEG/PNG encode + disk I/O on the worker thread.
             val pipeExec = Executors.newSingleThreadExecutor { r ->
               Thread(r, "clipstudio-talkinghead-io").apply { isDaemon = true }
             }
-            val queue = java.util.concurrent.ArrayBlockingQueue<FloatArray>(2)
+            val queue = java.util.concurrent.ArrayBlockingQueue<PendingFrame>(2)
+            val endSentinel = PendingFrame(-1, -1, END_OF_STREAM)
             val workerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
             val workerCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             val workerBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             var producerCompleted = false
             val worker = pipeExec.submit(
               Runnable {
-                var frameIndex = 0
+                var globalDone = 0
                 while (!workerCancelled.get()) {
-                  val rgb = try {
+                  val pending = try {
                     queue.take()
                   } catch (_: InterruptedException) {
                     break
                   }
-                  if (rgb === END_OF_STREAM || workerCancelled.get()) break
+                  if (pending === endSentinel || workerCancelled.get()) break
                   try {
-                    val argb = DittoHostMath.renderToArgb(rgb, size, size)
+                    val argb = DittoHostMath.renderToArgb(pending.rgb, size, size)
                     workerBitmap.setPixels(argb, 0, size, 0, 0, size, size)
-                    synchronized(written) { written += writeFrame(workerBitmap, frameIndex) }
-                    onProgress(frameIndex + 1, n)
-                    frameIndex++
+                    val outFile = writeFrame(prepared[pending.itemIndex].outDir, workerBitmap, pending.frameIndex)
+                    synchronized(writtenPerItem) { writtenPerItem[pending.itemIndex] += outFile }
+                    globalDone++
+                    onProgress(globalDone, totalFrames)
                   } catch (t: Throwable) {
                     workerError.compareAndSet(null, t)
                     break
@@ -284,33 +339,35 @@ class TalkingHeadRenderer(
               },
             )
             try {
-              for (i in 0 until n) {
-                ctx.ensureActive()
-                workerError.get()?.let { throw it }
-                val row = blink[i % blink.size]
-                val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
-                val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(motion, i), d0, deltaEye, scaleRatio)
-                for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
-                val feat = warp.executeSingleInput(1, xD)[0]
-                ctx.ensureActive()
-                val rgb = decoder.execute(feat)[0]
-                // Bounded queue: if the I/O encoder worker died, never block forever on a full queue.
-                while (!queue.offer(rgb, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                  workerError.get()?.let { throw it }
+              for (item in prepared) {
+                val d0 = DittoHostMath.splitMotion(item.motion, 0)
+                for (i in 0 until item.n) {
                   ctx.ensureActive()
+                  workerError.get()?.let { throw it }
+                  val row = item.blink[i % item.blink.size]
+                  val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
+                  val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(item.motion, i), d0, deltaEye, scaleRatio)
+                  for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
+                  val feat = warp.executeSingleInput(1, xD)[0]
+                  ctx.ensureActive()
+                  val rgb = decoder.execute(feat)[0]
+                  val pending = PendingFrame(item.index, i, rgb)
+                  while (!queue.offer(pending, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    workerError.get()?.let { throw it }
+                    ctx.ensureActive()
+                  }
                 }
               }
               producerCompleted = true
             } finally {
               if (producerCompleted && workerError.get() == null) {
-                // Deliver non-null END_OF_STREAM sentinel cleanly while worker drains remaining frames.
                 while (!worker.isDone && workerError.get() == null) {
-                  if (queue.offer(END_OF_STREAM, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+                  if (queue.offer(endSentinel, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) break
                 }
               } else {
                 workerCancelled.set(true)
                 queue.clear()
-                queue.offer(END_OF_STREAM)
+                queue.offer(endSentinel)
                 worker.cancel(true)
               }
               pipeExec.shutdown()
@@ -335,27 +392,32 @@ class TalkingHeadRenderer(
           }
         }
 
+        val totalMillis = (System.nanoTime() - startNs) / 1_000_000
         val (callsSnapshot, meanMillisSnapshot) = synchronized(statsLock) {
           calls.toMap() to calls.mapValues { (name, c) -> if (c == 0) 0.0 else (nanos[name] ?: 0L) / 1e6 / c }
         }
-        return RenderedTalkingHead(
-          frameFiles = synchronized(written) { written.toList() },
-          fps = DittoHostMath.FPS,
-          width = size,
-          height = size,
-          audioSeconds = pcm16k.size / DittoHostMath.SAMPLE_RATE.toDouble(),
-          samplingSteps = samplingSteps,
-          motionWindows = a2m.windows,
-          sourceOrigin = portrait.origin,
-          sourceNote = portrait.note,
-          graphCalls = callsSnapshot,
-          graphMeanMillis = meanMillisSnapshot,
-          graphAccelerators = accelerators.toMap(),
-          totalMillis = (System.nanoTime() - startNs) / 1_000_000,
-        )
+        return prepared.map { item ->
+          RenderedTalkingHead(
+            frameFiles = synchronized(writtenPerItem) { writtenPerItem[item.index].toList() },
+            fps = DittoHostMath.FPS,
+            width = size,
+            height = size,
+            audioSeconds = item.pcm16k.size / DittoHostMath.SAMPLE_RATE.toDouble(),
+            samplingSteps = samplingSteps,
+            motionWindows = item.motionWindows,
+            sourceOrigin = portrait.origin,
+            sourceNote = portrait.note,
+            graphCalls = callsSnapshot,
+            graphMeanMillis = meanMillisSnapshot,
+            graphAccelerators = accelerators.toMap(),
+            totalMillis = totalMillis,
+          )
+        }
       } catch (t: Throwable) {
         // a partial frame sequence must never be mistaken for a finished one
-        written.forEach { runCatching { it.delete() } }
+        synchronized(writtenPerItem) {
+          writtenPerItem.forEach { list -> list.forEach { runCatching { it.delete() } } }
+        }
         throw t
       } finally {
         runCatching { env.close() }
@@ -367,15 +429,15 @@ class TalkingHeadRenderer(
 
     // ---------------------------------------------------------------------------------------------------- files
 
-    private fun prepareOutDir() {
-      require(outDir.isDirectory || outDir.mkdirs()) { "Cannot create the frame folder: ${outDir.absolutePath}" }
-      val old = outDir.listFiles { f -> f.isFile && FRAME_NAME.matches(f.name) }
-        ?: throw IllegalStateException("Cannot read the frame folder: ${outDir.absolutePath}")
+    private fun prepareOutDir(dir: File) {
+      require(dir.isDirectory || dir.mkdirs()) { "Cannot create the frame folder: ${dir.absolutePath}" }
+      val old = dir.listFiles { f -> f.isFile && FRAME_NAME.matches(f.name) }
+        ?: throw IllegalStateException("Cannot read the frame folder: ${dir.absolutePath}")
       for (f in old) check(f.delete()) { "Cannot remove an earlier frame: ${f.absolutePath}" }
     }
 
-    private fun writeFrame(bitmap: Bitmap, index: Int): File {
-      val file = File(outDir, String.format(Locale.US, "%05d.%s", index, frameFormat.extension))
+    private fun writeFrame(dir: File, bitmap: Bitmap, index: Int): File {
+      val file = File(dir, String.format(Locale.US, "%05d.%s", index, frameFormat.extension))
       val ok = FileOutputStream(file).use { out ->
         when (frameFormat) {
           TalkingHeadFrameFormat.PNG -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -547,8 +609,13 @@ class TalkingHeadRenderer(
                 serializeProgramCache = true,
               )
             } else {
+              val cpuThreads = if (slot == DittoSubgraphSlot.WARP_NETWORK) {
+                Runtime.getRuntime().availableProcessors().coerceIn(4, 6)
+              } else {
+                4
+              }
               cpuOptions = CompiledModel.CpuOptions(
-                numThreads = 4,
+                numThreads = cpuThreads,
                 xnnPackFlags = 0x23,
                 xnnPackWeightCachePath = xnnCache.absolutePath,
               )
@@ -676,6 +743,23 @@ class TalkingHeadRenderer(
       }
     }
   }
+
+  private class PreparedItem(
+    val index: Int,
+    val outDir: File,
+    val pcm16k: FloatArray,
+    val n: Int,
+    var condAll: FloatArray = FloatArray(0),
+    var motion: FloatArray = FloatArray(0),
+    var motionWindows: Int = 0,
+    var blink: IntArray = IntArray(0),
+  )
+
+  private class PendingFrame(
+    val itemIndex: Int,
+    val frameIndex: Int,
+    val rgb: FloatArray,
+  )
 
   private class Portrait(
     val fS: FloatArray,
