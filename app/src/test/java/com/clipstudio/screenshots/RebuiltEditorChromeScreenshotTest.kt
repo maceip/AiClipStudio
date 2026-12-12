@@ -12,7 +12,9 @@ import com.clipstudio.core.model.MotionPreference
 import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.feature.editor.ClipEditorTools
 import com.clipstudio.feature.editor.EditorExportSheet
-import com.clipstudio.feature.editor.EditorUiState
+import com.clipstudio.feature.editor.ExportConfig
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
 import org.junit.Test
@@ -69,11 +71,15 @@ class RebuiltEditorChromeScreenshotTest {
         motionPreference = MotionPreference.EXPRESSIVE,
       ) {
         EditorExportSheet(
-          uiState = EditorUiState(),
-          onSelectResolution = {},
-          onSelectFrameRate = {},
+          uiState = ExportReturnUiState(
+            session = ExportSession(
+              projectId = "solar",
+              config = ExportConfig(versionId = "version-2"),
+            ),
+            clipTitle = "Solar after dark",
+          ),
+          onIntent = {},
           onDismiss = {},
-          onStartRender = {},
         )
       }
     }

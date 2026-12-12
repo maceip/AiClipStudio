@@ -73,7 +73,9 @@ import com.clipstudio.core.designsystem.theme.studioColors
 import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.ReturnRequest
 import com.clipstudio.core.model.StudioNavKey
+import com.clipstudio.feature.editor.ExportReturnHost
 import com.clipstudio.feature.editor.FirstRenderHost
+import com.clipstudio.feature.editor.SecondRenderHost
 import com.clipstudio.feature.editor.SpeechEditingHost
 import com.clipstudio.feature.editor.AvatarPreviewScreen
 import com.clipstudio.feature.editor.BrollLibraryScreen
@@ -142,6 +144,8 @@ internal fun isSubScreenKey(key: NavKey?): Boolean = when (key) {
   is StudioNavKey.Editor,
   is StudioNavKey.FirstRender,
   is StudioNavKey.SpeechEditing,
+  is StudioNavKey.SecondRender,
+  is StudioNavKey.ExportFlow,
   is StudioNavKey.VoiceRecord,
   is StudioNavKey.AvatarPreview,
   is StudioNavKey.BrollLibrary,
@@ -485,6 +489,7 @@ fun ClipStudioAppShell() {
                     onOpenVoice = { id -> navController.push(StudioNavKey.VoiceRecord(id)) },
                     onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
                     onOpenBroll = { id -> navController.push(StudioNavKey.BrollLibrary(id)) },
+                    onOpenSecondRender = { id -> navController.push(StudioNavKey.SecondRender(id)) },
                     onOpenRenderQueue = { navController.switchTab(StudioRootTab.RENDER) },
                   )
                 }
@@ -496,6 +501,24 @@ fun ClipStudioAppShell() {
 
               entry<StudioNavKey.SpeechEditing> { key ->
                 SpeechEditingHost(clipId = key.clipId)
+              }
+
+              // Second render (062 to 067) and Export and return (068 to 073). Only stable
+              // references travel in the key; the version and job state live in the session.
+              entry<StudioNavKey.SecondRender> { key ->
+                SecondRenderHost(
+                  clipId = key.clipId,
+                  onOpenExport = { clipId -> navController.push(StudioNavKey.ExportFlow(clipId)) },
+                  onBack = { navController.popBack() },
+                )
+              }
+
+              entry<StudioNavKey.ExportFlow> { key ->
+                ExportReturnHost(
+                  clipId = key.clipId,
+                  onBack = { navController.popBack() },
+                  onBackToSpark = { navController.switchTab(StudioRootTab.SPARK) },
+                )
               }
 
               entry<StudioNavKey.VoiceRecord>(

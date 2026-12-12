@@ -340,28 +340,32 @@ fun ClipEditorHost(
   onOpenVoice: (String) -> Unit = {},
   onOpenAvatar: (String) -> Unit = {},
   onOpenBroll: (String) -> Unit = {},
+  onOpenSecondRender: (String) -> Unit = {},
   onOpenRenderQueue: () -> Unit = {},
   pictureViewModel: PictureSoundViewModel = hiltViewModel(),
   speechViewModel: SpeechFlowViewModel = hiltViewModel(),
   exportViewModel: EditorViewModel = hiltViewModel(),
+  exportReturnViewModel: ExportReturnViewModel = hiltViewModel(),
 ) {
   val colors = studioColors()
   val context = LocalContext.current
   val pictureState by pictureViewModel.uiState.collectAsStateWithLifecycle()
   val speechState by speechViewModel.uiState.collectAsStateWithLifecycle()
   val exportState by exportViewModel.uiState.collectAsStateWithLifecycle()
+  val exportReturnState by exportReturnViewModel.uiState.collectAsStateWithLifecycle()
   var surface by rememberSaveable { mutableStateOf(EditorSurface.SPEECH) }
   val currentOnOpenRenderQueue by rememberUpdatedState(onOpenRenderQueue)
 
   val notificationPermission = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) {
-    exportViewModel.onIntent(EditorIntent.EnqueueRender)
+    exportReturnViewModel.onIntent(ExportReturnIntent.StartExport)
   }
 
   LaunchedEffect(clipId) {
     pictureViewModel.bind(clipId)
     speechViewModel.bind(clipId)
+    exportReturnViewModel.bind(clipId)
     exportViewModel.onIntent(EditorIntent.BindClip(clipId))
   }
 
@@ -394,7 +398,21 @@ fun ClipEditorHost(
     } else {
       ClipEditorTools(
         onBack = onNavigateBack,
-        onExport = { exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(true)) },
+        onSecondRender = { onOpenSecondRender(clipId) },
+        onExport = {
+          exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(true))
+          exportReturnViewModel.onIntent(
+            ExportReturnIntent.OpenSheet(
+              ExportConfig(
+                versionId = exportReturnState.session.config.versionId,
+                resolution = exportState.selectedResolution,
+                frameRate = exportState.selectedFrameRate,
+                captions = exportState.autoCaptionsEnabled,
+                graphics = exportState.burnInLowerThird,
+              ),
+            ),
+          )
+        },
         onPictureSound = {
           applySpeechSelection(pictureViewModel, pictureState.picture, speechState.speech)
           surface = EditorSurface.PICTURE_SOUND
@@ -434,25 +452,26 @@ fun ClipEditorHost(
 
   if (exportState.showExportSheet) {
     EditorExportSheet(
-      uiState = exportState,
-      onSelectResolution = { resolution ->
-        exportViewModel.onIntent(EditorIntent.SelectResolution(resolution))
-      },
-      onSelectFrameRate = { rate ->
-        exportViewModel.onIntent(EditorIntent.SelectFrameRate(rate))
-      },
-      onDismiss = { exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(false)) },
-      onStartRender = {
-        val granted = ContextCompat.checkSelfPermission(
-          context,
-          Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-          exportViewModel.onIntent(EditorIntent.EnqueueRender)
-        } else {
-          notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+      uiState = exportReturnState,
+      onIntent = { intent ->
+        when (intent) {
+          ExportReturnIntent.StartExport -> {
+            val granted = ContextCompat.checkSelfPermission(
+              context,
+              Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+              exportReturnViewModel.onIntent(ExportReturnIntent.StartExport)
+            } else {
+              notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(false))
+          }
+          ExportReturnIntent.Back -> exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(false))
+          else -> exportReturnViewModel.onIntent(intent)
         }
       },
+      onDismiss = { exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(false)) },
     )
   }
 }
@@ -465,6 +484,7 @@ fun ClipEditorHost(
 fun ClipEditorTools(
   onBack: () -> Unit,
   onExport: () -> Unit,
+  onSecondRender: () -> Unit = {},
   onPictureSound: () -> Unit,
   onVoice: () -> Unit,
   onAvatar: () -> Unit,
@@ -498,6 +518,11 @@ fun ClipEditorTools(
       horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      StudioTextAction(
+        label = "Second render",
+        onClick = onSecondRender,
+        testTag = "editor_open_second_render",
+      )
       StudioTextAction(
         label = "Picture and sound",
         onClick = onPictureSound,

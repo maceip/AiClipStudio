@@ -42,6 +42,14 @@ sealed interface StudioNavKey : NavKey {
   @Serializable
   data class BrollLibrary(val clipId: String) : StudioNavKey
 
+  /** The Second render section, entries 062 to 067. */
+  @Serializable
+  data class SecondRender(val clipId: String) : StudioNavKey
+
+  /** The Export and return section, entries 068 to 073. */
+  @Serializable
+  data class ExportFlow(val clipId: String) : StudioNavKey
+
   @Serializable
   data object RenderQueue : StudioNavKey
 

@@ -288,17 +288,17 @@ class Tier3CrossFeaturePairwiseTest {
 
     assertTrue(
       "Export sheet must use Material 3 ModalBottomSheet",
-      composeRule.onAllNodesWithTag("editor_export_composition_summary").fetchSemanticsNodes().isNotEmpty() &&
+      composeRule.onAllNodesWithTag("export_composition").fetchSemanticsNodes().isNotEmpty() &&
         composeRule.onAllNodesWithText("Export Video").fetchSemanticsNodes().isNotEmpty(),
     )
 
-    val startRenderNode = composeRule.onNodeWithTag("confirm_enqueue_render_button")
+    val startRenderNode = composeRule.onNodeWithTag("export_start")
       .assertIsDisplayed()
       .assertIsEnabled()
       .assertHasClickAction()
       .assertHeightIsAtLeast(48.dp)
 
-    val cancelMatcher = hasTestTag("editor_export_cancel_button") or (hasText("Cancel") and hasClickAction())
+    val cancelMatcher = hasTestTag("export_back_to_editor")
     val cancelNodes = composeRule.onAllNodes(cancelMatcher).fetchSemanticsNodes()
     assertTrue("Cancel button must be present inside Export ModalBottomSheet", cancelNodes.isNotEmpty())
     val cancelNode = composeRule.onAllNodes(cancelMatcher)[0]
@@ -312,10 +312,10 @@ class Tier3CrossFeaturePairwiseTest {
     val cancelRect = cancelNode.fetchSemanticsNode().windowDpRect(density)
 
     assertFalse(
-      "Start Render ($startRect) and Cancel ($cancelRect) overlapped",
+      "Start export ($startRect) and Cancel ($cancelRect) overlapped",
       dpRectsOverlap(startRect, cancelRect),
     )
-    listOf("Start Render" to startRect, "Cancel" to cancelRect).forEach { (name, rect) ->
+    listOf("Start export" to startRect, "Cancel" to cancelRect).forEach { (name, rect) ->
       assertTrue("$name clipped left of viewport: $rect", rect.left >= 0.dp)
       assertTrue("$name clipped top of viewport: $rect", rect.top >= 0.dp)
       assertTrue("$name clipped past ${viewportWidthDp}dp: $rect", rect.right <= viewportWidthDp.dp + 1.dp)
@@ -336,7 +336,7 @@ class Tier3CrossFeaturePairwiseTest {
       composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().forEach { barNode ->
         val barRect = barNode.windowDpRect(density)
         assertFalse(
-          "Start Render ($startRect) overlapped '$tag' ($barRect)",
+          "Start export ($startRect) overlapped '$tag' ($barRect)",
           dpRectsOverlap(startRect, barRect),
         )
         assertFalse(
@@ -1386,28 +1386,28 @@ class Tier3CrossFeaturePairwiseTest {
         // Open Export Video ModalBottomSheet
         composeRule.onNodeWithTag("editor_export_button").performClick()
         composeRule.waitForIdle()
-        pumpMainUntil(timeoutMs = 5_000L, description = "Export ModalBottomSheet renders Start Render ($qualifiers)") {
-          composeRule.onAllNodesWithTag("confirm_enqueue_render_button").fetchSemanticsNodes().isNotEmpty()
+        pumpMainUntil(timeoutMs = 5_000L, description = "Export ModalBottomSheet renders Start export ($qualifiers)") {
+          composeRule.onAllNodesWithTag("export_start").fetchSemanticsNodes().isNotEmpty()
         }
 
         assertExportModalControlsNonOverlapping(widthDp, heightDp)
 
         // Verify Cancel button dismisses sheet via real click
-        val cancelMatcher = hasTestTag("editor_export_cancel_button") or (hasText("Cancel") and hasClickAction())
+        val cancelMatcher = hasTestTag("export_back_to_editor")
         composeRule.onAllNodes(cancelMatcher)[0].performClick()
         composeRule.waitForIdle()
         pumpMainUntil(timeoutMs = 3_000L, description = "Export ModalBottomSheet closes after Cancel ($qualifiers)") {
-          composeRule.onAllNodesWithTag("confirm_enqueue_render_button").fetchSemanticsNodes().isEmpty()
+          composeRule.onAllNodesWithTag("export_start").fetchSemanticsNodes().isEmpty()
         }
 
-        // Re-open Export ModalBottomSheet and verify Start Render is clickable via real performClick()
+        // Re-open Export ModalBottomSheet and verify Start export is clickable via real performClick()
         composeRule.onNodeWithTag("editor_export_button").performClick()
         composeRule.waitForIdle()
         pumpMainUntil(timeoutMs = 5_000L, description = "Export ModalBottomSheet re-opens ($qualifiers)") {
-          composeRule.onAllNodesWithTag("confirm_enqueue_render_button").fetchSemanticsNodes().isNotEmpty()
+          composeRule.onAllNodesWithTag("export_start").fetchSemanticsNodes().isNotEmpty()
         }
         assertExportModalControlsNonOverlapping(widthDp, heightDp)
-        composeRule.onNodeWithTag("confirm_enqueue_render_button").performClick()
+        composeRule.onNodeWithTag("export_start").performClick()
         composeRule.waitForIdle()
       } finally {
         runCatching { controller.pause().stop().destroy() }

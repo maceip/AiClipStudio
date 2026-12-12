@@ -248,19 +248,26 @@ class Tier4RealWorldScenariosTest {
         )
       }
     }
+    // The rebuilt editor owns the new sheet; the journeys that still render the old editor
+    // screen keep its own tags, so this helper accepts either surface.
     assertTrue(
       "Export sheet must render its Material 3 ModalBottomSheet content",
-      composeRule.onAllNodesWithTag("editor_export_composition_summary").fetchSemanticsNodes().isNotEmpty() &&
+      (
+        composeRule.onAllNodesWithTag("export_composition").fetchSemanticsNodes().isNotEmpty() ||
+          composeRule.onAllNodesWithTag("editor_export_composition_summary").fetchSemanticsNodes().isNotEmpty()
+        ) &&
         composeRule.onAllNodesWithText("Export Video").fetchSemanticsNodes().isNotEmpty(),
     )
 
-    val startRender = composeRule.onNodeWithTag("confirm_enqueue_render_button")
+    val startMatcher = hasTestTag("export_start") or hasTestTag("confirm_enqueue_render_button")
+    val startRender = composeRule.onAllNodes(startMatcher)[0]
       .assertIsDisplayed()
       .assertIsEnabled()
       .assertHasClickAction()
       .assertHeightIsAtLeast(48.dp)
 
-    val cancelMatcher = hasTestTag("editor_export_cancel_button") or (hasText("Cancel") and hasClickAction())
+    val cancelMatcher = hasTestTag("export_back_to_editor") or
+      hasTestTag("editor_export_cancel_button") or (hasText("Cancel") and hasClickAction())
     val cancelNodes = composeRule.onAllNodes(cancelMatcher).fetchSemanticsNodes()
     assertTrue("Cancel button must exist in Export ModalBottomSheet", cancelNodes.isNotEmpty())
     val cancelNode = composeRule.onAllNodes(cancelMatcher)[0]
@@ -272,7 +279,7 @@ class Tier4RealWorldScenariosTest {
     val density = composeRule.density
     val startRect = startRender.fetchSemanticsNode().windowDpRect(density)
     val cancelRect = cancelNode.fetchSemanticsNode().windowDpRect(density)
-    assertFalse("Start Render ($startRect) overlapped Cancel ($cancelRect)", dpRectsOverlap(startRect, cancelRect))
+    assertFalse("Start export ($startRect) overlapped Cancel ($cancelRect)", dpRectsOverlap(startRect, cancelRect))
 
     listOf(startRect, cancelRect).forEach { rect ->
       assertTrue("Button clipped left: $rect", rect.left >= 0.dp)
@@ -284,7 +291,7 @@ class Tier4RealWorldScenariosTest {
     listOf("studio_liquid_glass_dock", "studio_liquid_glass_rail", "editor_floating_toolbar").forEach { tag ->
       composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().forEach { bar ->
         val barRect = bar.windowDpRect(density)
-        assertFalse("Start Render overlapped $tag", dpRectsOverlap(startRect, barRect))
+        assertFalse("Start export overlapped $tag", dpRectsOverlap(startRect, barRect))
         assertFalse("Cancel overlapped $tag", dpRectsOverlap(cancelRect, barRect))
       }
     }
@@ -837,10 +844,10 @@ class Tier4RealWorldScenariosTest {
       composeRule.onNodeWithTag("editor_export_button").performClick()
       composeRule.waitForIdle()
       pumpMainUntil(timeoutMs = 5_000L, description = "Export ModalBottomSheet appears") {
-        composeRule.onAllNodesWithTag("confirm_enqueue_render_button").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("export_start").fetchSemanticsNodes().isNotEmpty()
       }
       assertExportModalNonOverlapping(412, 915)
-      composeRule.onNodeWithTag("confirm_enqueue_render_button").performClick()
+      composeRule.onNodeWithTag("export_start").performClick()
       composeRule.waitForIdle()
     } finally {
       runCatching { mainController.pause().stop().destroy() }

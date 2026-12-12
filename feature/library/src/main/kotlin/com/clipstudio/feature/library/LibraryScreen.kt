@@ -22,24 +22,26 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.clipstudio.core.designsystem.components.StudioDestructiveAction
 import com.clipstudio.core.designsystem.components.StudioField
 import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioSheet
 import com.clipstudio.core.designsystem.components.StudioTextAction
 import com.clipstudio.core.designsystem.components.StudioUnderlineTabs
 import com.clipstudio.core.designsystem.components.clipArtworkBrush
@@ -88,13 +90,11 @@ fun LibraryScreen(
     onDeleteClip = { viewModel.onIntent(LibraryIntent.DeleteClip(it)) },
     onOpenCloneStudio = onOpenCloneStudio,
     onOpenSettings = onOpenSettings,
-    // A rendered clip offers Watch and Share, not a bare Open.
-    showPersonaAndWatchActions = true,
     createSection = createSection,
   )
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreenContent(
   uiState: LibraryUiState,
@@ -107,10 +107,14 @@ fun LibraryScreenContent(
   onOpenCloneStudio: () -> Unit = {},
   onOpenSettings: () -> Unit = {},
   initialSparkPrompt: String = "",
+  @Suppress("UNUSED_PARAMETER")
   showPersonaAndWatchActions: Boolean = false,
   createSection: (@Composable () -> Unit)? = null,
 ) {
   var sparkPrompt by rememberSaveable(initialSparkPrompt) { mutableStateOf(initialSparkPrompt) }
+  // Entry 075 is a second decision: the project is only asked about once the person asks for
+  // it, and the confirmation closes on either answer.
+  var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
   val shareContext = androidx.compose.ui.platform.LocalContext.current
   val bottomBarClearance = LocalStudioBottomBarClearance.current
   val colors = studioColors()
@@ -238,14 +242,18 @@ fun LibraryScreenContent(
             style = StudioType.helper,
             color = colors.muted,
           )
+          // Entry 074 offers the way forward when nothing was found.
+          StudioTextAction(
+            label = "New clip",
+            onClick = { onNewSpark("") },
+            testTag = "library_new_clip_button",
+          )
         }
       }
     } else {
       items(uiState.filteredClips, key = { it.id }) { clip ->
-        var confirmDelete by remember(clip.id) { mutableStateOf(false) }
         ClipGridCard(
           clip = clip,
-          showWatchShareOnReady = showPersonaAndWatchActions,
           onOpen = { onOpenClip(clip.id) },
           onShare = {
             val body = buildString {
@@ -261,33 +269,97 @@ fun LibraryScreenContent(
               shareContext.startActivity(android.content.Intent.createChooser(sendIntent, clip.title))
             }
           },
-          onDelete = { confirmDelete = true },
+          onDelete = { pendingDeleteId = clip.id },
         )
-        if (confirmDelete) {
-          AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete this clip?") },
-            text = { Text("\"${clip.title}\" and its spoken beats will be removed from this phone. This cannot be undone.") },
-            confirmButton = {
-              StudioTextAction(
-                label = "Delete",
-                onClick = {
-                  confirmDelete = false
-                  onDeleteClip(clip.id)
-                },
-                testTag = "library_delete_confirm",
-              )
-            },
-            dismissButton = {
-              StudioTextAction(
-                label = "Keep",
-                onClick = { confirmDelete = false },
-                testTag = "library_delete_cancel",
-              )
-            },
-          )
-        }
       }
+    }
+  }
+
+  val pendingClip = pendingDeleteId?.let { id -> uiState.clips.firstOrNull { it.id == id } }
+  if (pendingClip != null) {
+    StudioSheet(onDismiss = { pendingDeleteId = null }) {
+      ProjectDeleteScopeContent(
+        scope = projectDeleteScope(
+          clip = pendingClip,
+          hasActiveWork = uiState.activeRenderClipIds.contains(pendingClip.id),
+        ),
+        onKeep = { pendingDeleteId = null },
+        onConfirm = {
+          // The second decision. Only here is the removal carried out.
+          pendingDeleteId = null
+          onDeleteClip(pendingClip.id)
+        },
+      )
+    }
+  }
+}
+
+/**
+ * The confirmation of entry 075.
+ *
+ * It names the project, says what is removed and what survives, and offers the two decisions:
+ * keep the project, or confirm the deletion. Keeping is the safe default, and the sheet also
+ * closes when it is dismissed.
+ */
+@Composable
+fun ProjectDeleteScopeContent(
+  scope: ProjectDeleteScope,
+  onKeep: () -> Unit,
+  onConfirm: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = studioColors()
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("project_delete_scope"),
+    verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
+  ) {
+    Text(
+      text = scope.heading,
+      style = StudioType.title,
+      color = colors.ink,
+      modifier = Modifier.testTag("project_delete_heading"),
+    )
+    Text(
+      text = scope.projectTitle,
+      style = StudioType.script,
+      color = colors.ink,
+      modifier = Modifier.testTag("project_delete_project"),
+    )
+    Text(
+      text = scope.removedSummary,
+      style = StudioType.body,
+      color = colors.muted,
+      modifier = Modifier.testTag("project_delete_removed"),
+    )
+    Text(
+      text = scope.survivingSummary,
+      style = StudioType.body,
+      color = colors.muted,
+      modifier = Modifier.testTag("project_delete_surviving"),
+    )
+    Text(
+      text = scope.activeWorkSummary,
+      style = StudioType.helper,
+      color = colors.muted,
+      modifier = Modifier.testTag("project_delete_active_work"),
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      StudioTextAction(
+        label = "Keep project",
+        onClick = onKeep,
+        testTag = "project_delete_keep",
+      )
+      StudioDestructiveAction(
+        label = "Confirm deletion",
+        onClick = onConfirm,
+        testTag = "project_delete_confirm",
+      )
     }
   }
 }
@@ -296,7 +368,6 @@ fun LibraryScreenContent(
 @Composable
 private fun ClipGridCard(
   clip: ClipProject,
-  showWatchShareOnReady: Boolean = false,
   onOpen: () -> Unit,
   onShare: () -> Unit = {},
   onDelete: () -> Unit,
@@ -304,6 +375,8 @@ private fun ClipGridCard(
   val colors = studioColors()
   val sharedTransitionScope = LocalSharedTransitionScope.current
   val animatedVisibilityScope = LocalNavAnimatedVisibilityScope.current
+  // Entry 074: the row offers what the project can do next, not one generic action.
+  val plan = projectReturnPlan(clip)
 
   val sharedThumbModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
     with(sharedTransitionScope) {
@@ -328,8 +401,6 @@ private fun ClipGridCard(
     Modifier
   }
 
-  val playable = clip.status == ClipStatus.READY || clip.status == ClipStatus.RENDERED
-
   Column(
     modifier = Modifier
       .fillMaxWidth()
@@ -349,7 +420,7 @@ private fun ClipGridCard(
       Text(
         text = clip.beats.firstOrNull()?.headline ?: clip.title,
         style = StudioType.title,
-        color = androidx.compose.ui.graphics.Color.White,
+        color = Color.White,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
@@ -370,8 +441,7 @@ private fun ClipGridCard(
         modifier = sharedTitleModifier,
       )
       Text(
-        text = formatTimecode(clip.trimRange.durationMs) + " · " + clip.beats.size +
-          (if (clip.beats.size == 1) " beat" else " beats"),
+        text = clipMetaLine(clip),
         style = StudioType.time,
         color = colors.muted,
         maxLines = 1,
@@ -384,11 +454,11 @@ private fun ClipGridCard(
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           StudioTextAction(
-            label = if (showWatchShareOnReady && playable) "Watch" else "Open",
+            label = plan.label,
             onClick = onOpen,
             testTag = "clip_open_${clip.id}",
           )
-          if (showWatchShareOnReady && playable) {
+          if (plan.offersShare) {
             StudioTextAction(
               label = "Share",
               onClick = onShare,
@@ -404,12 +474,20 @@ private fun ClipGridCard(
           contentAlignment = Alignment.Center,
         ) {
           StudioGlyphs["delete"]?.let { glyph ->
-            StudioIcon(glyph = glyph, contentDescription = "Delete clip")
+            StudioIcon(glyph = glyph, contentDescription = "Delete project")
           }
         }
       }
     }
   }
+}
+
+/** The one line under the title: how long the project is, and how many takes it holds. */
+private fun clipMetaLine(clip: ClipProject): String = if (clip.beats.isEmpty()) {
+  "Not written yet"
+} else {
+  formatTimecode(clip.trimRange.durationMs) + " · " + clip.beats.size +
+    (if (clip.beats.size == 1) " beat" else " beats")
 }
 
 @Composable
