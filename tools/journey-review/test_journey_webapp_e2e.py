@@ -98,6 +98,35 @@ def test_full_journey_2up_annotations_live_sse_and_antigravity_sdk() -> None:
             assert "FP-28" in fix_box_text
             assert "Verified in HEAD:" in fix_box_text
 
+            # Verify Proposed Fix card has ZERO vertical chartreuse left highlight and uses a full-width blurred bottom band taller than the CTA button
+            band_metrics = page.evaluate(
+                """() => {
+                    const box = document.querySelector('section#step_06_talking_avatar .fix-box');
+                    const band = box.querySelector('.fix-box-bottom-band');
+                    const btn = band.querySelector('button[data-apply-fix]');
+                    const boxCs = getComputedStyle(box);
+                    const bandCs = getComputedStyle(band);
+                    const boxRect = box.getBoundingClientRect();
+                    const bandRect = band.getBoundingClientRect();
+                    const btnRect = btn.getBoundingClientRect();
+                    return {
+                      borderLeftWidth: boxCs.borderLeftWidth,
+                      borderLeftColor: boxCs.borderLeftColor,
+                      borderTopColor: boxCs.borderTopColor,
+                      backdropFilter: bandCs.backdropFilter || bandCs.webkitBackdropFilter || "",
+                      boxWidth: boxRect.width,
+                      bandWidth: bandRect.width,
+                      bandHeight: bandRect.height,
+                      btnHeight: btnRect.height,
+                    };
+                }"""
+            )
+            assert band_metrics["borderLeftWidth"] == "1px", f"Banned vertical left bar still present: {band_metrics}"
+            assert band_metrics["borderLeftColor"] == band_metrics["borderTopColor"], f"Left border must match neutral hairline: {band_metrics}"
+            assert "blur" in band_metrics["backdropFilter"], f"Bottom band must use Gaussian backdrop blur: {band_metrics}"
+            assert abs(band_metrics["bandWidth"] - (band_metrics["boxWidth"] - 2)) <= 2.5, f"Bottom band must span full width: {band_metrics}"
+            assert band_metrics["bandHeight"] > band_metrics["btnHeight"] + 12, f"Bottom band must be taller than button: {band_metrics}"
+
             # 5. Draw a vector arrow on Step 6 Current Compose view & assert backend persistence
             stage06 = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="current"]')
             stage06.scroll_into_view_if_needed()
