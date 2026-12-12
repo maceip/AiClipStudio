@@ -307,13 +307,9 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
 
   // Reused per-frame decode buffers: the alpha feather is constant, so recomputing per-pixel
   // sqrt and allocating a fresh Bitmap + IntArray every frame was pure GC churn at 25 fps.
-  // Double-buffered: the compositor reads via latestMouthRegionBitmap() on another thread, so a
-  // frame is only ever published after setPixels completes; the other bitmap is written next.
+  // Double-buffered and lazily allocated on first decode so singleton init never allocates bitmaps.
   private val mouthPixels = IntArray(MOUTH_PATCH_W * MOUTH_PATCH_H)
-  private val mouthBitmaps = arrayOf(
-    Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888),
-    Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888),
-  )
+  private val mouthBitmaps = arrayOfNulls<Bitmap>(2)
   private var mouthBitmapParity = 0
 
   private fun decodeRgbTensorToMouthBitmap(tensor: FloatArray): Bitmap {
@@ -328,7 +324,14 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
         pixels[y * MOUTH_PATCH_W + x] = Color.argb(rowAlpha[x], r, g, b)
       }
     }
-    val bmp = mouthBitmaps[mouthBitmapParity]
+    val existing = mouthBitmaps[mouthBitmapParity]
+    val bmp = if (existing != null && !existing.isRecycled) {
+      existing
+    } else {
+      Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888).also {
+        mouthBitmaps[mouthBitmapParity] = it
+      }
+    }
     mouthBitmapParity = 1 - mouthBitmapParity
     bmp.setPixels(pixels, 0, MOUTH_PATCH_W, 0, 0, MOUTH_PATCH_W, MOUTH_PATCH_H)
     return bmp
@@ -366,6 +369,11 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
   }
 
   private fun releaseLocked() {
+    mouthBitmapRef.set(null)
+    for (i in mouthBitmaps.indices) {
+      mouthBitmaps[i]?.let { if (!it.isRecycled) it.recycle() }
+      mouthBitmaps[i] = null
+    }
     inputBuffers.forEach { runCatching { it.close() } }
     outputBuffers.forEach { runCatching { it.close() } }
     inputBuffers = emptyList()

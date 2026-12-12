@@ -80,11 +80,19 @@ class ClipStudioApplication : Application(), Configuration.Provider {
    * in the background once the pipeline returns to IDLE (and stay out of the way while it isn't).
    */
   private suspend fun rewarmWritingModelWhenPipelineIdle() {
+    var sawEvictingPhase = false
     memoryOrchestrator.phase.collectLatest { phase ->
-      if (phase != ActivePipelinePhase.IDLE) return@collectLatest
+      if (phase != ActivePipelinePhase.IDLE) {
+        if (phase != ActivePipelinePhase.TEXT_GEN) {
+          sawEvictingPhase = true
+        }
+        return@collectLatest
+      }
+      if (!sawEvictingPhase) return@collectLatest
       // Debounce: let the finishing engine fully release before probing state.
       kotlinx.coroutines.delay(1_500)
       if (memoryOrchestrator.phase.value != ActivePipelinePhase.IDLE) return@collectLatest
+      sawEvictingPhase = false
       val s = llmEngine.state.value
       if (s.isReady || s.isLoading || s.isGenerating) return@collectLatest
       val backend = runCatching { settingsRepository.settings.first() }

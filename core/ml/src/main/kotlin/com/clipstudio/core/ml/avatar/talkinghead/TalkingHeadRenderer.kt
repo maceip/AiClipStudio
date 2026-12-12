@@ -155,6 +155,7 @@ class TalkingHeadRenderer(
     private val onStage: (TalkingHeadStage) -> Unit,
     private val onProgress: (Int, Int) -> Unit,
   ) {
+    private val statsLock = Any()
     private val calls = LinkedHashMap<String, Int>()
     private val nanos = LinkedHashMap<String, Long>()
     private val accelerators = LinkedHashMap<String, AvatarAccelerator>()
@@ -248,17 +249,25 @@ class TalkingHeadRenderer(
 
             // Pipeline: warp (CPU XNNPACK) on this render thread, decoder (GPU) + frame encode/IO
             // on a dedicated worker. Bounded queue gives backpressure at depth 2.
+            // ArrayBlockingQueue forbids null elements (offer(null) throws NPE), so use a non-null sentinel.
             val pipeExec = Executors.newSingleThreadExecutor { r ->
               Thread(r, "clipstudio-talkinghead-decode").apply { isDaemon = true }
             }
-            val queue = java.util.concurrent.ArrayBlockingQueue<FloatArray?>(2)
+            val queue = java.util.concurrent.ArrayBlockingQueue<FloatArray>(2)
             val workerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val workerCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             val workerBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            var producerCompleted = false
             val worker = pipeExec.submit(
               Runnable {
                 var frameIndex = 0
-                while (true) {
-                  val feat = queue.take() ?: break // null poison pill ends the worker
+                while (!workerCancelled.get()) {
+                  val feat = try {
+                    queue.take()
+                  } catch (_: InterruptedException) {
+                    break
+                  }
+                  if (feat === END_OF_STREAM || workerCancelled.get()) break
                   try {
                     val rgb = decoder.execute(feat)[0]
                     val argb = DittoHostMath.renderToArgb(rgb, size, size)
@@ -288,30 +297,46 @@ class TalkingHeadRenderer(
                   ctx.ensureActive()
                 }
               }
+              producerCompleted = true
             } finally {
-              // Never deadlock on a full queue if the decoder worker already exited with an error or cancellation.
-              if (workerError.get() == null) {
-                if (!queue.offer(null, 5, java.util.concurrent.TimeUnit.SECONDS)) {
-                  worker.cancel(true)
+              if (producerCompleted && workerError.get() == null) {
+                // Deliver non-null END_OF_STREAM sentinel cleanly while worker drains remaining frames.
+                while (!worker.isDone && workerError.get() == null) {
+                  if (queue.offer(END_OF_STREAM, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) break
                 }
               } else {
+                workerCancelled.set(true)
                 queue.clear()
+                queue.offer(END_OF_STREAM)
                 worker.cancel(true)
               }
               pipeExec.shutdown()
-              val finished = runCatching { worker.get(30, java.util.concurrent.TimeUnit.SECONDS) }.isSuccess
+              val finished = runCatching {
+                if (producerCompleted && workerError.get() == null) {
+                  worker.get()
+                } else {
+                  worker.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+              }.isSuccess
               if (!finished) {
+                workerCancelled.set(true)
                 worker.cancel(true)
                 pipeExec.shutdownNow()
+                runCatching { pipeExec.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS) }
               }
-              workerBitmap.recycle()
+              if (pipeExec.isTerminated) {
+                workerBitmap.recycle()
+              }
             }
             workerError.get()?.let { throw it }
           }
         }
 
+        val (callsSnapshot, meanMillisSnapshot) = synchronized(statsLock) {
+          calls.toMap() to calls.mapValues { (name, c) -> if (c == 0) 0.0 else (nanos[name] ?: 0L) / 1e6 / c }
+        }
         return RenderedTalkingHead(
-          frameFiles = written.toList(),
+          frameFiles = synchronized(written) { written.toList() },
           fps = DittoHostMath.FPS,
           width = size,
           height = size,
@@ -320,8 +345,8 @@ class TalkingHeadRenderer(
           motionWindows = a2m.windows,
           sourceOrigin = portrait.origin,
           sourceNote = portrait.note,
-          graphCalls = calls.toMap(),
-          graphMeanMillis = calls.mapValues { (name, c) -> if (c == 0) 0.0 else (nanos[name] ?: 0L) / 1e6 / c },
+          graphCalls = callsSnapshot,
+          graphMeanMillis = meanMillisSnapshot,
           graphAccelerators = accelerators.toMap(),
           totalMillis = (System.nanoTime() - startNs) / 1_000_000,
         )
@@ -537,8 +562,10 @@ class TalkingHeadRenderer(
             graph.probeZeroInputs()
           }
           accelerators[slot.fileName] = candidate
-          calls.putIfAbsent(slot.fileName, 0)
-          nanos.putIfAbsent(slot.fileName, 0L)
+          synchronized(statsLock) {
+            calls.putIfAbsent(slot.fileName, 0)
+            nanos.putIfAbsent(slot.fileName, 0L)
+          }
           return graph
         } catch (t: Throwable) {
           inputs.forEach { runCatching { it.close() } }
@@ -597,8 +624,10 @@ class TalkingHeadRenderer(
         } else {
           executeUnlocked(inputArrays)
         }
-        nanos[name] = (nanos[name] ?: 0L) + (System.nanoTime() - t0)
-        calls[name] = (calls[name] ?: 0) + 1
+        synchronized(statsLock) {
+          nanos[name] = (nanos[name] ?: 0L) + (System.nanoTime() - t0)
+          calls[name] = (calls[name] ?: 0) + 1
+        }
         return result
       }
 
@@ -615,8 +644,10 @@ class TalkingHeadRenderer(
           model.run(inputMap, outputMap, SIGNATURE)
           readAllOutputsUnlocked()
         }
-        nanos[name] = (nanos[name] ?: 0L) + (System.nanoTime() - t0)
-        calls[name] = (calls[name] ?: 0) + 1
+        synchronized(statsLock) {
+          nanos[name] = (nanos[name] ?: 0L) + (System.nanoTime() - t0)
+          calls[name] = (calls[name] ?: 0) + 1
+        }
         return result
       }
 
@@ -660,6 +691,7 @@ class TalkingHeadRenderer(
     private const val SIGNATURE = "serving_default"
     private const val F_S_FLOATS = 512 * 64 * 64
     private val FRAME_NAME = Regex("""\d{5}\.(png|jpg)""")
+    private val END_OF_STREAM = FloatArray(0)
 
     /** Largest allowed |graph source keypoint - host source keypoint|; keypoints are of order 1, the reference agrees to 6e-8. */
     private const val SOURCE_KP_TOLERANCE = 1e-2f

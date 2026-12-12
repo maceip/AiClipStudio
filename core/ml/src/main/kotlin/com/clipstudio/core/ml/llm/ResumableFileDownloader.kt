@@ -239,47 +239,64 @@ class ResumableFileDownloader(private val client: OkHttpClient) {
         }
 
         val raf = RandomAccessFile(partFile, "rw")
-        var stoppedByUser = false
-        var failure: IOException? = null
+        val stoppedByUser = java.util.concurrent.atomic.AtomicBoolean(false)
+        val firstFailure = java.util.concurrent.atomic.AtomicReference<IOException?>(null)
+        val abortAll = {
+          synchronized(inFlight) { inFlight.toList() }.forEach { runCatching { it.cancel() } }
+        }
         try {
           val permits = Semaphore(MAX_PARALLEL)
           val jobs = (0 until chunkCount).filter { !completed[it] }.map { ci ->
             async {
+              if (stoppedByUser.get() || firstFailure.get() != null) return@async
               permits.acquire()
               try {
-                downloadChunk(url, raf, ci, expectedSize, isStopped, downloaded, inFlight, ::emitProgress)
+                if (stoppedByUser.get() || firstFailure.get() != null) return@async
+                downloadChunk(
+                  url = url,
+                  raf = raf,
+                  chunkIndex = ci,
+                  expectedSize = expectedSize,
+                  isStopped = { isStopped() || stoppedByUser.get() || firstFailure.get() != null },
+                  downloaded = downloaded,
+                  inFlight = inFlight,
+                  emitProgress = ::emitProgress,
+                )
                 synchronized(completed) {
                   completed[ci] = true
                   val raw = ByteArray(chunkCount) { if (completed[it]) 1 else 0 }
                   chunkMapFile.writeBytes(raw)
                 }
+              } catch (c: CancellationException) {
+                throw c
+              } catch (_: ChunkStoppedSignal) {
+                if (isStopped()) stoppedByUser.set(true)
+                abortAll()
+              } catch (e: IOException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Download cancelled", e)
+                if (isStopped()) {
+                  stoppedByUser.set(true)
+                } else {
+                  firstFailure.compareAndSet(null, e)
+                }
+                abortAll()
               } finally {
                 permits.release()
               }
             }
           }
+          // Wait for every chunk coroutine to wind down BEFORE closing raf so no thread writes to a closed FD.
           for (job in jobs) {
-            try {
-              job.await()
-            } catch (c: CancellationException) {
-              throw c
-            } catch (e: IOException) {
-              failure = e
-              jobs.forEach { it.cancel() }
-              break
-            } catch (s: ChunkStoppedSignal) {
-              stoppedByUser = true
-              jobs.forEach { it.cancel() }
-              break
-            }
+            job.await()
           }
         } finally {
           runCatching { raf.close() }
         }
+        val failure = firstFailure.get()
         when {
-          stoppedByUser || isStopped() -> return@coroutineScope Outcome.Stopped(downloaded.get())
+          stoppedByUser.get() || isStopped() -> return@coroutineScope Outcome.Stopped(downloaded.get())
           failure != null -> return@coroutineScope Outcome.Failed(
-            failure!!.message ?: "Network error during model download",
+            failure.message ?: "Network error during model download",
             retryable = true,
             partBytes = downloaded.get(),
           )

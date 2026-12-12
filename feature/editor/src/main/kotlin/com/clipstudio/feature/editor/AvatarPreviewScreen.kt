@@ -594,7 +594,7 @@ class AvatarPreviewViewModel @Inject constructor(
       try {
         val cachedFrames = withContext(Dispatchers.IO) {
           if (metaFile.isFile && runCatching { metaFile.readText() }.getOrNull() == expectedSignature) {
-            previewOutDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+            previewOutDir.listFiles { f -> f.isFile && (f.name.endsWith(".jpg") || f.name.endsWith(".png")) }
               ?.sortedBy { it.name }
               ?.takeIf { it.size >= 5 }
           } else {

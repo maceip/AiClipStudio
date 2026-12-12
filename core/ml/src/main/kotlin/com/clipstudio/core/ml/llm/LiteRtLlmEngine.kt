@@ -370,10 +370,13 @@ class LiteRtLlmEngine @Inject constructor(
         var keepConversationCached = false
 
         try {
+          val effectiveReuseKey = reuseConversationKey?.let {
+            "$it|${systemInstruction.hashCode()}|$samplerConfig"
+          }
           val cached = cachedRewriteConversation
           conversation = if (
-            reuseConversationKey != null && cached != null &&
-            cachedRewriteConversationKey == reuseConversationKey &&
+            effectiveReuseKey != null && cached != null &&
+            cachedRewriteConversationKey == effectiveReuseKey &&
             cachedRewriteTurns < MAX_REWRITE_TURNS_PER_CONVERSATION && cached.isAlive
           ) {
             cachedRewriteTurns++
@@ -396,10 +399,10 @@ class LiteRtLlmEngine @Inject constructor(
                 ),
               ),
             ).also { created ->
-              if (reuseConversationKey != null) {
+              if (effectiveReuseKey != null) {
                 cachedRewriteConversation = created
-                cachedRewriteConversationKey = reuseConversationKey
-                cachedRewriteTurns = 0
+                cachedRewriteConversationKey = effectiveReuseKey
+                cachedRewriteTurns = 1
                 keepConversationCached = true
               }
             }

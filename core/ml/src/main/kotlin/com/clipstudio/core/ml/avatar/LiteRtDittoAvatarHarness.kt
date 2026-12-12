@@ -208,6 +208,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
             val fRefFile = File(enrollDir, "f_ref.bin").also { writeFloatBin(it, fRef) }
             val mRefFile = File(enrollDir, "m_ref.bin").also { writeFloatBin(it, mRef) }
             val cRefFile = File(enrollDir, "c_ref.bin").also { writeFloatBin(it, cRef) }
+            enrollmentCache.remove(profileId)
 
             val profile = AvatarEnrollmentProfile(
               profileId = profileId,
@@ -402,11 +403,14 @@ class LiteRtDittoAvatarHarness @Inject constructor(
   }
 
   private fun getOrLoadEnrollmentTensorsLocked(profile: AvatarEnrollmentProfile): CachedEnrollmentTensors {
+    val fRefFile = File(profile.fRefPath)
+    val fRefMod = fRefFile.lastModified()
     enrollmentCache[profile.profileId]?.let { cached ->
       if (
         cached.fRefPath == profile.fRefPath &&
         cached.mRefPath == profile.mRefPath &&
-        cached.cRefPath == profile.cRefPath
+        cached.cRefPath == profile.cRefPath &&
+        cached.fRefLastModified == fRefMod
       ) {
         return cached
       }
@@ -415,7 +419,8 @@ class LiteRtDittoAvatarHarness @Inject constructor(
       fRefPath = profile.fRefPath,
       mRefPath = profile.mRefPath,
       cRefPath = profile.cRefPath,
-      fRef = readFloatBin(File(profile.fRefPath)),
+      fRefLastModified = fRefMod,
+      fRef = readFloatBin(fRefFile),
       mRef = readFloatBin(File(profile.mRefPath)),
       cRef = readFloatBin(File(profile.cRefPath)),
     )
@@ -718,9 +723,10 @@ class LiteRtDittoAvatarHarness @Inject constructor(
         listOf(AvatarAccelerator.GPU, AvatarAccelerator.CPU)
       else -> listOf(AvatarAccelerator.CPU)
     }
-    val xnnCacheDir = File(context.noBackupFilesDir, "litert_ditto_xnnpack").apply { mkdirs() }
+    val persistentBase = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
+    val xnnCacheDir = File(persistentBase, "litert_ditto_xnnpack").apply { mkdirs() }
     val xnnCache = File(xnnCacheDir, "${file.name}-v1.xnnpack_cache")
-    val gpuCacheDir = File(context.noBackupFilesDir, "litert_ditto_gpu_cache").apply { mkdirs() }
+    val gpuCacheDir = File(persistentBase, "litert_ditto_gpu_cache").apply { mkdirs() }
     var lastError: Throwable? = null
 
     for (candidate in cascade) {
@@ -878,6 +884,7 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     val fRefPath: String,
     val mRefPath: String,
     val cRefPath: String,
+    val fRefLastModified: Long,
     val fRef: FloatArray,
     val mRef: FloatArray,
     val cRef: FloatArray,

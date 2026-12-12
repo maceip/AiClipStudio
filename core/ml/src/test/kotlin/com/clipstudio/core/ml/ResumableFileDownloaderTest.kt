@@ -266,4 +266,33 @@ class ResumableFileDownloaderTest {
     assertTrue("no probe and only chunks 1..2 expected, got $ranges", ranges.size == chunkCount - 1)
     assertTrue(ranges.none { it.startsWith("bytes=0-") })
   }
+
+  @Test fun chunkedFastPathSkipsDownloadWhenTargetAlreadyVerified() {
+    val target = File(dir, "model.bin").apply { writeBytes(bigPayload) }
+    val outcome = runBig(target)
+    assertEquals(Outcome.Success(target, bigPayloadSha), outcome)
+    assertNull("Expected zero HTTP requests for already-verified large file", server.takeRequest(50, TimeUnit.MILLISECONDS))
+  }
+
+  @Test fun chunkedStopReturnsStoppedCleanlyWithoutThrowing() {
+    server.dispatcher = rangeDispatcher(bigPayload)
+    val target = File(dir, "model.bin")
+    val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+    val outcome = runBlocking {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        ResumableFileDownloader(client).download(
+          url = server.url("/model.bin").toString(),
+          targetFile = target,
+          expectedSize = bigPayload.size.toLong(),
+          expectedSha256 = bigPayloadSha,
+          isStopped = { stopped.get() },
+        ) { downloaded, _, _, _ ->
+          if (downloaded > 0L) stopped.set(true)
+        }
+      }
+    }
+    assertTrue("Expected Outcome.Stopped, got $outcome", outcome is Outcome.Stopped)
+    assertFalse(target.exists())
+    assertTrue(File(dir, "model.bin.part").exists())
+  }
 }

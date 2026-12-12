@@ -249,6 +249,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                     } else {
                       null
                     }
+                    val constInputs = MingEngine.constantInputsForRole(role)
                     if (aotFile != null) {
                       runCatching {
                         com.clipstudio.core.ml.audio.ming.Graph(
@@ -257,6 +258,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                           backend = Backend.NPU,
                           signatures = com.clipstudio.core.ml.audio.ming.Graph.signaturesOf(role),
                           shareConstants = true,
+                          constantInputs = constInputs,
                         )
                       }.getOrElse {
                         com.clipstudio.core.ml.audio.ming.Graph(
@@ -265,6 +267,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                           backend = roleBackend,
                           signatures = com.clipstudio.core.ml.audio.ming.Graph.signaturesOf(role),
                           shareConstants = true,
+                          constantInputs = constInputs,
                         )
                       }
                     } else {
@@ -274,6 +277,7 @@ class LiteRtAudioGenHarness @Inject constructor(
                         backend = roleBackend,
                         signatures = com.clipstudio.core.ml.audio.ming.Graph.signaturesOf(role),
                         shareConstants = true,
+                        constantInputs = constInputs,
                       )
                     }
                   },

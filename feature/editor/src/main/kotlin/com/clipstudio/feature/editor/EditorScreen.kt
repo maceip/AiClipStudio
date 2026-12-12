@@ -419,7 +419,7 @@ fun EditorScreenContent(
                     activeBeatId?.let { File(context.cacheDir, "talkinghead_preview/$clipId/$it") },
                   )
                   candidates.firstNotNullOfOrNull { dir ->
-                    dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+                    dir.listFiles { f -> f.isFile && (f.name.endsWith(".jpg") || f.name.endsWith(".png")) }
                       ?.sortedBy { it.name }
                       ?.takeIf { it.isNotEmpty() }
                   }.orEmpty()
