@@ -495,8 +495,8 @@
       pointer-events: none;
       z-index: 0;
       background:
-        radial-gradient(55% 80% at 24% 70%, rgba(255, 255, 255, 0.18), transparent 72%),
-        radial-gradient(60% 85% at 72% 85%, rgba(196, 248, 42, 0.14), transparent 76%);
+        radial-gradient(55% 80% at 24% 70%, color-mix(in srgb, var(--text) 18%, transparent), transparent 72%),
+        radial-gradient(60% 85% at 72% 85%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 76%);
       filter: blur(18px);
     }
     .fix-box-body {
@@ -767,7 +767,7 @@
       border-radius: 50%;
       background: var(--accent);
       flex-shrink: 0;
-      box-shadow: 0 0 8px rgba(196, 248, 42, 0.8);
+      box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 80%, transparent);
     }
     .cognizance-label {
       overflow: hidden;
@@ -805,7 +805,7 @@
       cursor: default;
     }
     .cog-item.clickable { cursor: pointer; }
-    .cog-item.clickable:hover { background: rgba(196, 248, 42, 0.09); }
+    .cog-item.clickable:hover { background: color-mix(in srgb, var(--accent) 11%, transparent); }
     .cog-head {
       display: flex;
       justify-content: space-between;
@@ -914,7 +914,7 @@
     .mini-up-popover button:hover,
     .mini-up-popover button.active {
       color: var(--accent);
-      background: rgba(196, 248, 42, 0.1);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
     }
     .mini-up-popover svg { width: 16px; height: 16px; }
 
@@ -2866,8 +2866,8 @@
             }
             renderCognizanceUI();
             showToast(`Loaded ${appState.projectName || "Android project"}`);
-          } else if (data.type === "theme_updated" && data.cssVariables) {
-            applyThemeVariablesMap(data.cssVariables, data.theme, false);
+          } else if (data.type === "theme_updated") {
+            applySyncedServerThemePayload(data);
           } else if (data.type === "remote_devices_changed") {
             refreshRemoteDevices();
           }
@@ -3442,6 +3442,18 @@
           body: JSON.stringify({ theme: polarity, cssVariables: clean })
         }).catch(() => {});
       }
+    }
+
+    function applySyncedServerThemePayload(themeData) {
+      if (!themeData || typeof themeData !== "object") return;
+      let polarity = themeData.theme || "dark";
+      let vars = themeData.cssVariables || {};
+      if (themeData.themeMode === "system") {
+        const sysLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+        polarity = sysLight ? "light" : "dark";
+        vars = (sysLight ? themeData.lightVariables : themeData.darkVariables) || vars;
+      }
+      applyThemeVariablesMap(vars, polarity, false);
     }
 
     function syncSidecarComposerPin(stepId, side, items) {
@@ -4160,7 +4172,7 @@
           appState.isSidecar = Boolean(data.isSidecar);
           if (data.detectedHostHint) appState.serverHostHint = data.detectedHostHint;
           if (data.syncedTheme && (!window.parent || window.parent === window)) {
-            applyThemeVariablesMap(data.syncedTheme.cssVariables || {}, data.syncedTheme.theme || null, false);
+            applySyncedServerThemePayload(data.syncedTheme);
           }
           appState.projectName = data.projectName || "";
           appState.projectDir = data.projectDir || "";

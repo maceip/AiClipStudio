@@ -1793,16 +1793,29 @@ agy_engine._build_config()
 # Background File Watcher for Live Hot-Reload Without Page Refresh
 # ============================================================================
 
+AGY_USER_CONFIG_PATH = Path(os.path.expanduser("~/.gemini/config/config.json"))
+
+
 async def background_live_watcher() -> None:
     await asyncio.to_thread(cognizance_tracker.poll_sync)
     last_kt_mtime = await asyncio.to_thread(latest_kotlin_mtime_ns)
     last_png_versions = await asyncio.to_thread(collect_preview_versions)
+    last_agy_cfg_mtime = AGY_USER_CONFIG_PATH.stat().st_mtime_ns if AGY_USER_CONFIG_PATH.is_file() else 0
     pending_kt_change_since: float | None = None
 
     while True:
         await asyncio.sleep(1.2)
         try:
-            # 0. Poll live Antigravity chat & sibling agent file/git cognizance
+            # 0a. Watch ~/.gemini/config/config.json for live Antigravity theme switches (read-only)
+            if AGY_USER_CONFIG_PATH.is_file():
+                with contextlib.suppress(OSError):
+                    cfg_mtime = AGY_USER_CONFIG_PATH.stat().st_mtime_ns
+                    if cfg_mtime > last_agy_cfg_mtime:
+                        last_agy_cfg_mtime = cfg_mtime
+                        theme_payload = await asyncio.to_thread(read_antigravity_ide_theme_fallback, True)
+                        await event_bus.publish("theme_updated", theme_payload)
+
+            # 0b. Poll live Antigravity chat & sibling agent file/git cognizance
             cog_events = await asyncio.to_thread(cognizance_tracker.poll_sync)
             for cev in cog_events:
                 await event_bus.publish("cognizance_event", {"event": cev})
@@ -1863,29 +1876,74 @@ def _load_env_key_from_files(var_name: str) -> str:
     return ""
 
 
-def read_antigravity_ide_theme_fallback() -> dict[str, Any]:
-    """Reads persisted host CSS variables or detects light/dark from Antigravity's settings.json."""
+def _seed_to_css_vars(seed: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(seed.get("background"), str) and seed["background"]:
+        out["--background"] = seed["background"]
+    if isinstance(seed.get("foregroundOverride"), str) and seed["foregroundOverride"]:
+        out["--foreground"] = seed["foregroundOverride"]
+    if isinstance(seed.get("primary"), str) and seed["primary"]:
+        out["--primary"] = seed["primary"]
+    if isinstance(seed.get("primaryForegroundOverride"), str) and seed["primaryForegroundOverride"]:
+        out["--primary-foreground"] = seed["primaryForegroundOverride"]
+    if isinstance(seed.get("codeForegroundOverride"), str) and seed["codeForegroundOverride"]:
+        out["--link"] = seed["codeForegroundOverride"]
+    return out
+
+
+def read_antigravity_ide_theme_fallback(prefer_disk_config: bool = False) -> dict[str, Any]:
+    """Dynamically reads live Antigravity theme colors from host postMessage sync or ~/.gemini/config/config.json (read-only)."""
+    cfg_mtime_s = 0.0
+    disk_theme: dict[str, Any] | None = None
+    if AGY_USER_CONFIG_PATH.is_file():
+        with contextlib.suppress(Exception):
+            cfg_mtime_s = AGY_USER_CONFIG_PATH.stat().st_mtime
+            raw_cfg = json.loads(AGY_USER_CONFIG_PATH.read_text(encoding="utf-8"))
+            us = raw_cfg.get("userSettings") or {}
+            mode_raw = str(us.get("themeMode") or "THEME_MODE_DARK").upper()
+            dark_vars = _seed_to_css_vars(us.get("customThemeSeedsDark") or {})
+            light_vars = _seed_to_css_vars(us.get("customThemeSeedsLight") or {})
+            if "LIGHT" in mode_raw:
+                disk_theme = {
+                    "theme": "light",
+                    "themeMode": "light",
+                    "source": "antigravity_config_json",
+                    "cssVariables": light_vars,
+                    "darkVariables": dark_vars,
+                    "lightVariables": light_vars,
+                }
+            elif "SYSTEM" in mode_raw or "AUTO" in mode_raw:
+                disk_theme = {
+                    "theme": "dark",
+                    "themeMode": "system",
+                    "source": "antigravity_config_json",
+                    "cssVariables": dark_vars,
+                    "darkVariables": dark_vars,
+                    "lightVariables": light_vars,
+                }
+            else:
+                disk_theme = {
+                    "theme": "dark",
+                    "themeMode": "dark",
+                    "source": "antigravity_config_json",
+                    "cssVariables": dark_vars,
+                    "darkVariables": dark_vars,
+                    "lightVariables": light_vars,
+                }
+
     saved = review_store.get("hostTheme")
+    if (
+        not prefer_disk_config
+        and isinstance(saved, dict)
+        and saved.get("cssVariables")
+        and float(saved.get("updatedEpoch") or 0.0) >= cfg_mtime_s
+    ):
+        return saved
+    if disk_theme is not None:
+        return disk_theme
     if isinstance(saved, dict) and saved.get("cssVariables"):
         return saved
-    settings_candidates = [
-        Path(os.path.expanduser("~/Library/Application Support/Antigravity/User/settings.json")),
-        Path(os.path.expanduser("~/.config/Antigravity/User/settings.json")),
-    ]
-    for sp in settings_candidates:
-        if sp.is_file():
-            with contextlib.suppress(Exception):
-                txt = sp.read_text(encoding="utf-8")
-                m = re.search(r'"workbench\.colorTheme"\s*:\s*"([^"]+)"', txt)
-                if m:
-                    theme_name = m.group(1)
-                    is_light = bool(re.search(r"\b(light|latte|day|dawn|alabaster)\b", theme_name, re.IGNORECASE))
-                    return {
-                        "theme": "light" if is_light else "dark",
-                        "themeName": theme_name,
-                        "cssVariables": {},
-                    }
-    return {"theme": "dark", "themeName": "Antigravity Dark", "cssVariables": {}}
+    return {"theme": "dark", "themeMode": "dark", "source": "default", "cssVariables": {}}
 
 
 def list_physical_adb_devices() -> list[dict[str, Any]]:
@@ -2612,7 +2670,9 @@ async def save_synced_theme(payload: HostThemeSyncPayload) -> JSONResponse:
     }
     record = {
         "theme": "light" if payload.theme == "light" else "dark",
+        "source": "host_postmessage",
         "cssVariables": clean_vars,
+        "updatedEpoch": time.time(),
         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     review_store["hostTheme"] = record
