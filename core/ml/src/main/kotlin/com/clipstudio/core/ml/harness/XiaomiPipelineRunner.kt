@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -19,8 +20,12 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Build
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.audio.ming.Accelerators
 import com.clipstudio.core.ml.audio.ming.Backend
@@ -1493,7 +1498,7 @@ object XiaomiPipelineRunner {
       report.append(msg).append('\n')
     }
     val t0 = System.currentTimeMillis()
-    encodeTalkingHeadMp4(
+    encodeTalkingHeadMp4V2(
       frameFiles = frameFiles,
       beatStartFrames = frameBounds.map { it.first }.toIntArray(),
       beatEndFrames = frameBounds.map { it.second }.toIntArray(),
@@ -1501,8 +1506,9 @@ object XiaomiPipelineRunner {
       fps = DittoHostMath.FPS,
       outMp4 = mp4File,
     )
-    log("RECOMPOSITED ${mp4File.name} (${mp4File.length() / 1024} KB) in ${System.currentTimeMillis() - t0}ms")
+    log("RECOMPOSITED V2 ${mp4File.name} (${mp4File.length() / 1024} KB) in ${System.currentTimeMillis() - t0}ms")
     verifyAndBuildProofSheets(mp4File, fullPcm.size.toDouble() / HostMath.SAMPLE_RATE, outRoot, ::log)
+    File(outRoot, "toast_v2_report.txt").writeText(report.toString())
   }
 
   /**
@@ -1985,6 +1991,396 @@ object XiaomiPipelineRunner {
       }
     }
     return CompiledModel.create(file.absolutePath, opts, env).use(block)
+  }
+
+  /**
+   * V2 Studio Broadcast Master compositor (100% on-device):
+   *  - 10 Mbps H.264 / 192 kbps AAC with 1024-sample AAC-LC priming offset compensation
+   *  - 2x Catmull-Rom bicubic + edge-aware luminance USM (0.62) + gentle low-motion background stabilization
+   *  - Cinematic radial studio backlight + subtle inner portrait edge vignette
+   *  - Real audio-envelope-synced word-by-word kinetic chartreuse captions (skips silent pauses!)
+   *  - Real 48-bar audio-reactive RMS waveform ribbon driven directly by each frame's 40ms PCM audio
+   */
+  private fun encodeTalkingHeadMp4V2(
+    frameFiles: List<File>,
+    beatStartFrames: IntArray,
+    beatEndFrames: IntArray,
+    pcm44k: FloatArray,
+    fps: Int,
+    outMp4: File,
+  ) {
+    val width = 1080
+    val height = 1920
+    if (outMp4.exists()) outMp4.delete()
+
+    val samplesPerFrame = HostMath.SAMPLE_RATE / fps // 1764 samples @ 44.1kHz / 25fps
+    // Precompute real active-speech cumulative timeline per beat for accurate word-level caption sync
+    val beatWordByFrame = HashMap<Int, IntArray>()
+    for (bIdx in beatStartFrames.indices) {
+      val bStart = beatStartFrames[bIdx].coerceIn(0, frameFiles.size)
+      val bEnd = beatEndFrames[bIdx].coerceIn(bStart + 1, frameFiles.size)
+      val beat = BUTTERED_TOAST_BEATS[bIdx.coerceIn(0, BUTTERED_TOAST_BEATS.lastIndex)]
+      val words = beat.narration.split(Regex("\\s+")).filter { it.isNotBlank() }
+      val wordCum = DoubleArray(words.size)
+      var wSum = 0.0
+      for (w in words.indices) {
+        val rawW = words[w]
+        val alphaLen = rawW.count { it.isLetterOrDigit() }.coerceAtLeast(2).toDouble()
+        val punctPause = when {
+          rawW.endsWith(".") || rawW.endsWith("!") || rawW.endsWith("?") -> 2.5
+          rawW.endsWith(",") || rawW.endsWith(";") -> 1.2
+          else -> 0.0
+        }
+        wSum += alphaLen + punctPause
+        wordCum[w] = wSum
+      }
+      val nBeatFrames = bEnd - bStart
+      val frameActivity = DoubleArray(nBeatFrames)
+      var totalAct = 0.0
+      for (f in 0 until nBeatFrames) {
+        val s0 = ((bStart + f) * samplesPerFrame).coerceIn(0, pcm44k.size)
+        val s1 = (s0 + samplesPerFrame).coerceIn(s0, pcm44k.size)
+        var sq = 0.0
+        for (k in s0 until s1) {
+          val v = pcm44k[k].toDouble()
+          sq += v * v
+        }
+        val fRms = if (s1 > s0) sqrt(sq / (s1 - s0)) else 0.0
+        // Active speech contributes proportional weight; silent pauses contribute tiny baseline so caption holds cleanly
+        val act = if (fRms >= 0.022) (0.35 + minOf(fRms * 4.0, 1.0)) else 0.05
+        totalAct += act
+        frameActivity[f] = totalAct
+      }
+      val map = IntArray(nBeatFrames) { f ->
+        val progress = if (totalAct > 0.0) (frameActivity[f] / totalAct) * wSum else 0.0
+        val idx = wordCum.indexOfFirst { it >= progress }.takeIf { it >= 0 } ?: (words.size - 1)
+        idx.coerceIn(0, words.lastIndex)
+      }
+      beatWordByFrame[bIdx] = map
+    }
+
+    val muxer = MediaMuxer(outMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+      setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+      setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000)
+      setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+      setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+    }
+    val audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, HostMath.SAMPLE_RATE, 1).apply {
+      setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+      setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
+      setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+    }
+
+    val vCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    val aCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+    vCodec.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    aCodec.configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    vCodec.start()
+    aCodec.start()
+
+    var vTrack = -1
+    var aTrack = -1
+    var muxerStarted = false
+    val pendingVideo = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
+    val pendingAudio = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
+
+    fun maybeStartMuxer() {
+      if (!muxerStarted && vTrack >= 0 && aTrack >= 0) {
+        muxer.start()
+        muxerStarted = true
+        for ((bytes, info) in pendingVideo) muxer.writeSampleData(vTrack, ByteBuffer.wrap(bytes), info)
+        pendingVideo.clear()
+        for ((bytes, info) in pendingAudio) muxer.writeSampleData(aTrack, ByteBuffer.wrap(bytes), info)
+        pendingAudio.clear()
+      }
+    }
+
+    fun drainEncoder(codec: MediaCodec, isVideo: Boolean, endOfStream: Boolean) {
+      val info = MediaCodec.BufferInfo()
+      while (true) {
+        val outIdx = codec.dequeueOutputBuffer(info, if (endOfStream) 10_000L else 0L)
+        when {
+          outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) return
+          outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+            if (isVideo) vTrack = muxer.addTrack(codec.outputFormat) else aTrack = muxer.addTrack(codec.outputFormat)
+            maybeStartMuxer()
+          }
+          outIdx >= 0 -> {
+            val outBuf = codec.getOutputBuffer(outIdx)
+            if (outBuf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+              outBuf.position(info.offset)
+              outBuf.limit(info.offset + info.size)
+              if (muxerStarted) {
+                muxer.writeSampleData(if (isVideo) vTrack else aTrack, outBuf, info)
+              } else {
+                val copy = ByteArray(info.size)
+                outBuf.get(copy)
+                val copyInfo = MediaCodec.BufferInfo().apply { set(0, info.size, info.presentationTimeUs, info.flags) }
+                if (isVideo) pendingVideo += copy to copyInfo else pendingAudio += copy to copyInfo
+              }
+            }
+            codec.releaseOutputBuffer(outIdx, false)
+            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return
+          }
+        }
+      }
+    }
+
+    // Encode AAC audio with 1024-sample priming compensation (23.2 ms) so plosives align tighter to lips
+    val primeSkip = minOf(1024, pcm44k.size / 4)
+    val alignedLen = (pcm44k.size - primeSkip).coerceAtLeast(1)
+    val pcm16 = ShortArray(alignedLen) { i ->
+      (pcm44k[i + primeSkip].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+    }
+    var aCursor = 0
+    val samplesPerChunk = 1024
+    val audioChunkBytes = ByteArray(samplesPerChunk * 2)
+    while (aCursor < pcm16.size) {
+      val inIdx = aCodec.dequeueInputBuffer(10_000L)
+      if (inIdx >= 0) {
+        val inBuf = aCodec.getInputBuffer(inIdx)!!
+        inBuf.clear()
+        val count = minOf(samplesPerChunk, pcm16.size - aCursor, inBuf.capacity() / 2)
+        val bb = ByteBuffer.wrap(audioChunkBytes, 0, count * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (k in 0 until count) bb.putShort(pcm16[aCursor + k])
+        inBuf.put(audioChunkBytes, 0, count * 2)
+        val ptsUs = (aCursor.toLong() * 1_000_000L) / HostMath.SAMPLE_RATE
+        aCodec.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
+        aCursor += count
+      }
+      drainEncoder(aCodec, isVideo = false, endOfStream = false)
+    }
+    while (true) {
+      val inIdx = aCodec.dequeueInputBuffer(10_000L)
+      if (inIdx >= 0) {
+        val ptsUs = (pcm16.size.toLong() * 1_000_000L) / HostMath.SAMPLE_RATE
+        aCodec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        break
+      }
+      drainEncoder(aCodec, isVideo = false, endOfStream = false)
+    }
+    drainEncoder(aCodec, isVideo = false, endOfStream = true)
+
+    val canvasBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(canvasBmp)
+    val argbBuf = IntArray(width * height)
+    val bgPaint = Paint().apply {
+      shader = LinearGradient(
+        0f, 0f, 0f, height.toFloat(),
+        intArrayOf(Color.parseColor("#090B0D"), Color.parseColor("#11161B"), Color.parseColor("#07090B")),
+        floatArrayOf(0f, 0.52f, 1f),
+        Shader.TileMode.CLAMP,
+      )
+    }
+    val portraitSide = 880f
+    val portraitLeft = (width - portraitSide) / 2f
+    val portraitTop = 210f
+    val portraitRect = RectF(portraitLeft, portraitTop, portraitLeft + portraitSide, portraitTop + portraitSide)
+    val clipPath = Path().apply { addRoundRect(portraitRect, 54f, 54f, Path.Direction.CW) }
+    val ambientGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      shader = RadialGradient(
+        portraitRect.centerX(),
+        portraitRect.centerY(),
+        portraitSide * 0.68f,
+        intArrayOf(Color.argb(42, 196, 248, 42), Color.argb(14, 196, 248, 42), Color.TRANSPARENT),
+        floatArrayOf(0.55f, 0.78f, 1.0f),
+        Shader.TileMode.CLAMP,
+      )
+    }
+    val portraitVignettePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      shader = RadialGradient(
+        portraitRect.centerX(),
+        portraitRect.centerY() - 20f,
+        portraitSide * 0.64f,
+        intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(54, 8, 10, 14)),
+        floatArrayOf(0f, 0.72f, 1.0f),
+        Shader.TileMode.CLAMP,
+      )
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = 2.5f
+      color = Color.argb(175, 196, 248, 42)
+    }
+    val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C4F82A") }
+    val waveDimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(75, 196, 248, 42) }
+    val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(36, 255, 255, 255) }
+    val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#C4F82A")
+      textSize = 44f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+    val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#E3E9E5")
+      textSize = 44f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+    }
+    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#8F99A0")
+      textSize = 28f
+      letterSpacing = 0.08f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+
+    val enhancedBmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    val src256 = IntArray(256 * 256)
+    val prev256 = IntArray(256 * 256)
+    val stab256 = IntArray(256 * 256)
+    var hasPrev = false
+    val up512 = IntArray(512 * 512)
+    val sharp512 = IntArray(512 * 512)
+    val nWaveBars = 48
+    val smoothBars = FloatArray(nWaveBars) { 0f }
+
+    try {
+      for (i in frameFiles.indices) {
+        val activeBeatIdx = beatStartFrames.indices.lastOrNull { i >= beatStartFrames[it] } ?: 0
+        val beat = BUTTERED_TOAST_BEATS[activeBeatIdx.coerceIn(0, BUTTERED_TOAST_BEATS.lastIndex)]
+        val faceBmp = BitmapFactory.decodeFile(frameFiles[i].absolutePath) ?: continue
+        try {
+          if (faceBmp.width == 256 && faceBmp.height == 256) {
+            faceBmp.getPixels(src256, 0, 256, 0, 0, 256, 256)
+            // Motion-gated gentle background stabilization (zero blur on moving mouth/eyes/head)
+            if (hasPrev) {
+              for (p in src256.indices) {
+                val c = src256[p]
+                val pc = prev256[p]
+                val r = (c shr 16) and 0xFF; val g = (c shr 8) and 0xFF; val b = c and 0xFF
+                val pr = (pc shr 16) and 0xFF; val pg = (pc shr 8) and 0xFF; val pb = pc and 0xFF
+                val diff = abs(r - pr) + abs(g - pg) + abs(b - pb)
+                stab256[p] = if (diff < 16) {
+                  val nr = (r * 85 + pr * 15) / 100
+                  val ng = (g * 85 + pg * 15) / 100
+                  val nb = (b * 85 + pb * 15) / 100
+                  (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                } else {
+                  c
+                }
+              }
+            } else {
+              System.arraycopy(src256, 0, stab256, 0, src256.size)
+              hasPrev = true
+            }
+            System.arraycopy(src256, 0, prev256, 0, src256.size)
+            upscale2xBicubicAndSharpen(stab256, up512, sharp512)
+            enhancedBmp.setPixels(sharp512, 0, 512, 0, 0, 512, 512)
+          }
+
+          canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+          canvas.drawRect(0f, 120f, width.toFloat(), portraitRect.bottom + 140f, ambientGlowPaint)
+          canvas.drawText("KITCHEN FLOOR DESK · 8:14 PM", 100f, 162f, titlePaint)
+
+          canvas.save()
+          canvas.clipPath(clipPath)
+          val drawTarget = if (faceBmp.width == 256 && faceBmp.height == 256) enhancedBmp else faceBmp
+          canvas.drawBitmap(drawTarget, null, portraitRect, bmpPaint)
+          canvas.drawRect(portraitRect, portraitVignettePaint)
+          canvas.restore()
+          canvas.drawRoundRect(portraitRect, 54f, 54f, borderPaint)
+
+          // Real 48-bar audio-reactive studio waveform ribbon driven by frame i's actual 40ms PCM audio
+          val waveCenterY = portraitRect.bottom + 54f
+          val sStart = (i * samplesPerFrame).coerceIn(0, pcm44k.size)
+          val subLen = (samplesPerFrame / nWaveBars).coerceAtLeast(1)
+          val barStep = 880f / nWaveBars
+          val barW = barStep * 0.56f
+          for (b in 0 until nWaveBars) {
+            val a0 = (sStart + b * subLen).coerceIn(0, pcm44k.size)
+            val a1 = (a0 + subLen).coerceIn(a0, pcm44k.size)
+            var sq = 0.0
+            for (k in a0 until a1) {
+              val v = pcm44k[k].toDouble()
+              sq += v * v
+            }
+            val barRms = if (a1 > a0) sqrt(sq / (a1 - a0)).toFloat() else 0f
+            val targetH = (barRms * 155f).coerceIn(2f, 32f)
+            smoothBars[b] = if (targetH > smoothBars[b]) targetH else smoothBars[b] * 0.58f + targetH * 0.42f
+            val bx = 100f + b * barStep
+            val hh = smoothBars[b]
+            val paintToUse = if (hh > 7f) accentPaint else waveDimPaint
+            canvas.drawRoundRect(bx, waveCenterY - hh, bx + barW, waveCenterY + hh, barW / 2f, barW / 2f, paintToUse)
+          }
+
+          // Clean broadcast lower-third headline + envelope-synced kinetic word-highlighted caption
+          val textTop = portraitRect.bottom + 114f
+          canvas.drawText(beat.headline, 100f, textTop + 42f, headlinePaint)
+
+          val bStart = beatStartFrames[activeBeatIdx]
+          val words = beat.narration.split(Regex("\\s+")).filter { it.isNotBlank() }
+          val beatMap = beatWordByFrame[activeBeatIdx]
+          val localF = (i - bStart).coerceAtLeast(0)
+          val activeWordIdx = if (beatMap != null && beatMap.isNotEmpty()) {
+            beatMap[localF.coerceIn(0, beatMap.lastIndex)]
+          } else {
+            0
+          }
+          val chunkSize = 10
+          val chunkStart = (activeWordIdx / chunkSize) * chunkSize
+          val chunkEnd = minOf(chunkStart + chunkSize, words.size)
+          val ssb = SpannableStringBuilder()
+          for (wIdx in chunkStart until chunkEnd) {
+            if (ssb.isNotEmpty()) ssb.append(' ')
+            val wStart = ssb.length
+            ssb.append(words[wIdx])
+            if (wIdx == activeWordIdx) {
+              ssb.setSpan(ForegroundColorSpan(Color.parseColor("#C4F82A")), wStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+              ssb.setSpan(StyleSpan(Typeface.BOLD), wStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+          }
+          val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, captionPaint, width - 200)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(14f, 1f)
+            .setMaxLines(4)
+            .build()
+          canvas.save()
+          canvas.translate(100f, textTop + 88f)
+          layout.draw(canvas)
+          canvas.restore()
+
+          val overallFrac = (i.toFloat() / (frameFiles.size - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+          val barY = height - 88f
+          canvas.drawRect(100f, barY, 980f, barY + 4f, progressTrackPaint)
+          canvas.drawRect(100f, barY, 100f + 880f * overallFrac, barY + 4f, accentPaint)
+        } finally {
+          faceBmp.recycle()
+        }
+
+        canvasBmp.getPixels(argbBuf, 0, width, 0, 0, width, height)
+        var queued = false
+        while (!queued) {
+          val inIdx = vCodec.dequeueInputBuffer(10_000L)
+          if (inIdx >= 0) {
+            val image = vCodec.getInputImage(inIdx)
+              ?: error("MediaCodec returned null input Image for COLOR_FormatYUV420Flexible")
+            writeArgbToYuvImage(argbBuf, width, height, image)
+            image.close()
+            val ptsUs = (i.toLong() * 1_000_000L) / fps
+            vCodec.queueInputBuffer(inIdx, 0, width * height * 3 / 2, ptsUs, 0)
+            queued = true
+          }
+          drainEncoder(vCodec, isVideo = true, endOfStream = false)
+        }
+      }
+      while (true) {
+        val inIdx = vCodec.dequeueInputBuffer(10_000L)
+        if (inIdx >= 0) {
+          val ptsUs = (frameFiles.size.toLong() * 1_000_000L) / fps
+          vCodec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+          break
+        }
+        drainEncoder(vCodec, isVideo = true, endOfStream = false)
+      }
+      drainEncoder(vCodec, isVideo = true, endOfStream = true)
+    } finally {
+      enhancedBmp.recycle()
+      canvasBmp.recycle()
+      runCatching { vCodec.stop(); vCodec.release() }
+      runCatching { aCodec.stop(); aCodec.release() }
+      if (muxerStarted) runCatching { muxer.stop() }
+      runCatching { muxer.release() }
+    }
   }
 
   private fun encodeTalkingHeadMp4(

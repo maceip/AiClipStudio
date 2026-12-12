@@ -509,44 +509,25 @@ object StudioFrameCanvasGenerator {
     val topMargin = height * 0.065f
     val contentWidth = width - marginX * 2f
 
-    // Top masthead: Chartreuse desk pill + studio badge
-    val chartreusePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = 0xFFC4F82A.toInt()
-      style = Paint.Style.FILL
-    }
-    val pillTextSize = (minOf(width, height) * 0.025f).coerceIn(22f, 34f)
+    // Top masthead: clean uppercase chartreuse desk typography (zero status pills or boxes)
+    val deskTextSize = (minOf(width, height) * 0.025f).coerceIn(22f, 34f)
     val deskTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = 0xFF141F00.toInt()
-      textSize = pillTextSize
+      color = 0xFFC4F82A.toInt()
+      textSize = deskTextSize
       typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      letterSpacing = 0.06f
+      letterSpacing = 0.09f
     }
     val resolvedDesk = deskTag.ifBlank { "STUDIO" }.uppercase(Locale.US)
-    val pillPadH = pillTextSize * 0.85f
-    val pillH = pillTextSize * 1.9f
     val ellipsizedDesk = TextUtils.ellipsize(
       resolvedDesk,
       deskTextPaint,
-      contentWidth * 0.55f,
+      contentWidth * 0.75f,
       TextUtils.TruncateAt.END,
     ).toString()
-    val pillW = deskTextPaint.measureText(ellipsizedDesk) + pillPadH * 2f
-    val pillRect = RectF(marginX, topMargin, marginX + pillW, topMargin + pillH)
-    canvas.drawRoundRect(pillRect, pillH * 0.25f, pillH * 0.25f, chartreusePaint)
     val deskMetrics = deskTextPaint.fontMetrics
-    canvas.drawText(
-      ellipsizedDesk,
-      pillRect.left + pillPadH,
-      pillRect.centerY() - (deskMetrics.ascent + deskMetrics.descent) / 2f,
-      deskTextPaint,
-    )
-
-    val studioLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = 0xFFA5B297.toInt()
-      textSize = pillTextSize * 0.82f
-      typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-      textAlign = Paint.Align.RIGHT
-    }
+    val deskBaseline = topMargin - deskMetrics.ascent
+    canvas.drawText(ellipsizedDesk, marginX, deskBaseline, deskTextPaint)
+    val deskBottom = deskBaseline + deskMetrics.descent
     // No mode tag: the video carries only the story's own words.
 
     // Project Title
@@ -565,7 +546,7 @@ object StudioFrameCanvasGenerator {
       .setLineSpacing(6f, 1.05f)
       .build()
 
-    val titleTop = pillRect.bottom + height * 0.025f
+    val titleTop = deskBottom + height * 0.018f
     canvas.withTranslation(marginX, titleTop) {
       titleLayout.draw(this)
     }
@@ -591,7 +572,7 @@ object StudioFrameCanvasGenerator {
     val stageRect = RectF(marginX, stageTop, width - marginX, stageBottom.coerceAtLeast(stageTop + 180f))
 
     if (avatarPortraitBitmap != null && !avatarPortraitBitmap.isRecycled) {
-      val side = minOf(stageRect.width(), stageRect.height()) * 0.86f
+      val side = minOf(stageRect.width(), stageRect.height()) * 0.94f
       val cx = stageRect.centerX()
       val cy = stageRect.centerY()
       val portraitRect = RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
