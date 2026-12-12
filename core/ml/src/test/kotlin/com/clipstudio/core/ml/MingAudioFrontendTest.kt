@@ -233,6 +233,15 @@ class MingAudioFrontendTest {
     assertTrue(frags.isNotEmpty())
     assertTrue(frags.all { frontend.semanticLength(it) <= 24 })
 
+    // Regression: completed sentence must NEVER absorb a partial opening comma-clause of the next sentence
+    val toastFrags = frontend.prepare(
+      "Household leadership briefly invoked the informal five-second statute in an attempt to salvage the meal. Independent observers on the scene, however, immediately overruled the claim, citing visible stray hairs already embedded in the butter layer at the two-second mark.",
+      "en",
+    )
+    assertTrue("Expected first fragment to end cleanly at sentence 1, got $toastFrags", toastFrags.first().contains("salvage the meal"))
+    assertFalse("Sentence 1 must not orphan the subject clause of sentence 2: $toastFrags", toastFrags.first().contains("Independent observers"))
+    assertTrue("Sentence 2 fragment must begin with Independent observers: $toastFrags", toastFrags[1].startsWith("Independent observers"))
+
     // 3. Load real QwenTokenizer and verify contract token IDs + PromptContract
     val tok = QwenTokenizer(
       vocabFile = File(mingDir, "tokenizer_vocab.txt"),

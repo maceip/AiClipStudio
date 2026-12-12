@@ -425,7 +425,15 @@ class ModelHarnessRegistry @Inject constructor(
     val dirs = (socDirs + baseDirs)
       .distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
 
+    // MediaTek MT6991 MDLA AOT FP16 compilation of SPADE decoder_stitch corrupts output pixels
+    // with severe 16-row horizontal tile stripes (measured on Dimensity 9400+ MT6991:
+    // maxDiff=0.887, cos=0.9827 vs generic decoder_stitch.tflite GPU FP32 maxDiff=2.38e-6, cos=1.0000).
+    // Always keep DECODER_STITCH on generic GPU FP32 for MT6991 until FP32 MDLA parity is verified.
+    val blockSocAotForSlot =
+      socFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 &&
+        slot == DittoSubgraphSlot.DECODER_STITCH
     val useSocAotForSlot = allowSocAot &&
+      !blockSocAotForSlot &&
       slot.defaultAccelerator != com.clipstudio.core.model.AvatarAccelerator.CPU
 
     if (useSocAotForSlot) {

@@ -694,7 +694,7 @@ class ModelDownloadQuotaAndManifestTest {
       )?.canonicalPath,
     )
     assertEquals(
-      mtkDecoder.canonicalPath,
+      baseDecoder.canonicalPath,
       registry.resolveDittoSubgraphFile(
         slot = DittoSubgraphSlot.DECODER_STITCH,
         socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,

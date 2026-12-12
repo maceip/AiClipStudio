@@ -73,6 +73,12 @@ object XiaomiPipelineRunner {
       "diag_pixel" -> runDiagPixel(rawLibDir, modelsRoot, clonesRoot, outRoot)
       "diag_ryan_voice" -> runDiagRyanVoice(rawLibDir, modelsRoot, clonesRoot, outRoot)
       "bench_ditto" -> runBenchDitto(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "bench_speed" -> runBenchSpeed(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "bench_pipe" -> runBenchPipe(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "bench_fast_warp" -> runBenchFastWarp(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "synth_toast_audio" -> runSynthToastAudio(rawLibDir, modelsRoot, clonesRoot, outRoot)
+      "render_toast_video" -> runRenderToastVideo(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
+      "recomposite_toast" -> runRecompositeToast(outRoot)
       "full_toast" -> runFullToast(rawLibDir, modelsRoot, clonesRoot, outRoot, apkPath)
       else -> error("Unknown mode: $mode")
     }
@@ -697,22 +703,9 @@ object XiaomiPipelineRunner {
       xD[1] += 0.02f // slight jaw/expression shift
 
       val cpu4Out = benchWarp("CPU-4t", env, warpFile, Accelerator.CPU, 4, fS, xD, src.xS, featFloats)
-      val cpu8Out = benchWarp("CPU-8t", env, warpFile, Accelerator.CPU, 8, fS, xD, src.xS, featFloats)
-      val gpuOut = runCatching {
-        benchWarp("GPU-FP32", env, warpFile, Accelerator.GPU, 4, fS, xD, src.xS, featFloats)
-      }.onFailure {
-        println("[WARP GPU-FP32 FAILED] ${it.javaClass.simpleName}: ${it.message}")
-      }.getOrNull()
 
-      if (cpu4Out != null && cpu8Out != null) {
-        println("Warp CPU-4t vs CPU-8t maxDiff=${maxAbsDiff(cpu4Out, cpu8Out)}")
-      }
-      if (cpu4Out != null && gpuOut != null) {
-        println("Warp CPU-4t vs GPU-FP32 maxDiff=${maxAbsDiff(cpu4Out, gpuOut)} cos=${"%.6f".format(Locale.US, cosine(cpu4Out, gpuOut))}")
-      }
-
-      // Benchmark decoder_stitch on MT6991 NPU vs GPU-FP32 and save PNG of Ryan's face!
-      val feat = cpu4Out ?: gpuOut ?: error("No warp output produced")
+      // Benchmark decoder_stitch on MT6991 NPU vs GPU-FP32 vs CPU-6t and save PNGs of Ryan's face!
+      val feat = cpu4Out
       val decMtFile = File(dittoMtDir, "decoder_stitch_MediaTek_MT6991.tflite")
       val decGenFile = File(dittoDir, "decoder_stitch.tflite")
       val decNpuOut = runCatching {
@@ -725,11 +718,300 @@ object XiaomiPipelineRunner {
       }.onFailure {
         println("[DEC GPU-FP32 FAILED] ${it.javaClass.simpleName}: ${it.message}")
       }.getOrNull()
+      val decCpuOut = runCatching {
+        benchDecoder("CPU-6t", env, decGenFile, Accelerator.CPU, feat)
+      }.onFailure {
+        println("[DEC CPU-6t FAILED] ${it.javaClass.simpleName}: ${it.message}")
+      }.getOrNull()
       if (decNpuOut != null && decGpuOut != null) {
         println("Decoder NPU vs GPU maxDiff=${maxAbsDiff(decNpuOut, decGpuOut)} cos=${"%.6f".format(Locale.US, cosine(decNpuOut, decGpuOut))}")
       }
+      if (decNpuOut != null && decCpuOut != null) {
+        println("Decoder NPU vs CPU maxDiff=${maxAbsDiff(decNpuOut, decCpuOut)} cos=${"%.6f".format(Locale.US, cosine(decNpuOut, decCpuOut))}")
+      }
+      if (decGpuOut != null && decCpuOut != null) {
+        println("Decoder GPU vs CPU maxDiff=${maxAbsDiff(decGpuOut, decCpuOut)} cos=${"%.6f".format(Locale.US, cosine(decGpuOut, decCpuOut))}")
+      }
       decNpuOut?.let { saveRgbPng(it, File(outRoot, "ditto_dec_npu.png")) }
       decGpuOut?.let { saveRgbPng(it, File(outRoot, "ditto_dec_gpu.png")) }
+      decCpuOut?.let { saveRgbPng(it, File(outRoot, "ditto_dec_cpu.png")) }
+    } finally {
+      runCatching { env.close() }
+    }
+  }
+
+  private fun runBenchSpeed(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+    apkPath: String,
+  ) {
+    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert")
+    val avatarDir = File(clonesRoot, "avatar")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val fS = readFloatFile(File(avatarDir, "f_ref.bin"), 512 * 64 * 64)
+    val condFrame = readFloatFile(File(avatarDir, "m_ref.bin"), DittoHostMath.MOTION_DIM)
+    val cRef = readFloatFile(File(avatarDir, "c_ref.bin"), 2 * DittoHostMath.KP_FLOATS)
+    val kpCanonical = cRef.copyOfRange(DittoHostMath.KP_FLOATS, 2 * DittoHostMath.KP_FLOATS)
+    val src = DittoHostMath.makeSource(condFrame, kpCanonical)
+    val xD = src.xS.copyOf().also { it[1] += 0.02f }
+    val warpFile = File(dittoDir, "warp_network_2d_sliced.tflite")
+    val decGenFile = File(dittoDir, "decoder_stitch.tflite")
+    val featFloats = 256 * 64 * 64
+
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      // 1) Baseline Warp CPU-4t FP32 (0x23) vs XNNPACK FORCE_FP16 (0x27) across thread counts
+      val refWarp = benchWarpFlags("CPU-4t-0x23", env, warpFile, 4, 0x23, fS, xD, src.xS, featFloats)
+      for ((threads, flags) in listOf(4 to 0x27, 6 to 0x27, 8 to 0x27, 6 to 0x23, 2 to 0x27, 4 to 0x05, 6 to 0x05)) {
+        runCatching {
+          val out = benchWarpFlags("CPU-${threads}t-0x${flags.toString(16)}", env, warpFile, threads, flags, fS, xD, src.xS, featFloats)
+          println("  vs FP32: maxDiff=${maxAbsDiff(refWarp, out)} cos=${"%.6f".format(Locale.US, cosine(refWarp, out))}")
+        }.onFailure {
+          println("  [WARP CPU-${threads}t-0x${flags.toString(16)} FAILED] ${it.message}")
+        }
+      }
+
+      // 2) Decoder Mali GPU FP32 vs FP16 vs DEFAULT
+      val decFp32 = benchDecoderPrec("GPU-FP32", env, decGenFile, CompiledModel.GpuOptions.Precision.FP32, refWarp)
+      saveRgbPng(decFp32, File(outRoot, "speed_dec_gpu_fp32.png"))
+      runCatching {
+        val decFp16 = benchDecoderPrec("GPU-FP16", env, decGenFile, CompiledModel.GpuOptions.Precision.FP16, refWarp)
+        println("  DEC GPU-FP16 vs FP32: maxDiff=${maxAbsDiff(decFp32, decFp16)} cos=${"%.6f".format(Locale.US, cosine(decFp32, decFp16))}")
+        saveRgbPng(decFp16, File(outRoot, "speed_dec_gpu_fp16.png"))
+      }.onFailure { println("  [DEC GPU-FP16 FAILED] ${it.message}") }
+      runCatching {
+        val decDef = benchDecoderPrec("GPU-DEFAULT", env, decGenFile, CompiledModel.GpuOptions.Precision.DEFAULT, refWarp)
+        println("  DEC GPU-DEFAULT vs FP32: maxDiff=${maxAbsDiff(decFp32, decDef)} cos=${"%.6f".format(Locale.US, cosine(decFp32, decDef))}")
+        saveRgbPng(decDef, File(outRoot, "speed_dec_gpu_default.png"))
+      }.onFailure { println("  [DEC GPU-DEFAULT FAILED] ${it.message}") }
+    } finally {
+      runCatching { env.close() }
+    }
+  }
+
+  private fun benchWarpFlags(
+    label: String,
+    env: Environment,
+    file: File,
+    threads: Int,
+    flags: Int,
+    fS: FloatArray,
+    xD: FloatArray,
+    xS: FloatArray,
+    featFloats: Int,
+  ): FloatArray {
+    val opts = CompiledModel.Options(Accelerator.CPU).apply {
+      cpuOptions = CompiledModel.CpuOptions(numThreads = threads, xnnPackFlags = flags)
+    }
+    val tLoad0 = System.currentTimeMillis()
+    CompiledModel.create(file.absolutePath, opts, env).use { model ->
+      val loadMs = System.currentTimeMillis() - tLoad0
+      val ins = (0..2).map { model.createInputBuffer("args_$it", "serving_default") }
+      val out = model.createOutputBuffer("output_0", "serving_default")
+      try {
+        val inMap = ins.indices.associate { "args_$it" to ins[it] }
+        val outMap = mapOf("output_0" to out)
+        ins[0].writeFloat(fS)
+        ins[1].writeFloat(xD)
+        ins[2].writeFloat(xS)
+        model.run(inMap, outMap, "serving_default")
+        val times = LongArray(3)
+        var last = FloatArray(0)
+        for (i in 0 until 3) {
+          val t0 = System.currentTimeMillis()
+          ins[1].writeFloat(xD)
+          model.run(inMap, outMap, "serving_default")
+          last = out.readFloat()
+          times[i] = System.currentTimeMillis() - t0
+        }
+        val finite = last.all { it.isFinite() }
+        println("[WARP $label] load=${loadMs}ms runs=${times.joinToString()}ms finite=$finite rms=${"%.4f".format(Locale.US, rms(last))}")
+        check(last.size == featFloats && finite) { "Invalid warp output" }
+        return last
+      } finally {
+        ins.forEach { runCatching { it.close() } }
+        runCatching { out.close() }
+      }
+    }
+  }
+
+  private fun benchDecoderPrec(
+    label: String,
+    env: Environment,
+    file: File,
+    prec: CompiledModel.GpuOptions.Precision,
+    feat: FloatArray,
+  ): FloatArray {
+    val opts = CompiledModel.Options(Accelerator.GPU).apply {
+      gpuOptions = CompiledModel.GpuOptions(precision = prec)
+    }
+    val tLoad0 = System.currentTimeMillis()
+    CompiledModel.create(file.absolutePath, opts, env).use { model ->
+      val loadMs = System.currentTimeMillis() - tLoad0
+      val inBuf = model.createInputBuffer("args_0", "serving_default")
+      val outBuf = model.createOutputBuffer("output_0", "serving_default")
+      try {
+        val inMap = mapOf("args_0" to inBuf)
+        val outMap = mapOf("output_0" to outBuf)
+        inBuf.writeFloat(feat)
+        model.run(inMap, outMap, "serving_default")
+        val times = LongArray(3)
+        var last = FloatArray(0)
+        for (i in 0 until 3) {
+          val t0 = System.currentTimeMillis()
+          inBuf.writeFloat(feat)
+          model.run(inMap, outMap, "serving_default")
+          last = outBuf.readFloat()
+          times[i] = System.currentTimeMillis() - t0
+        }
+        val finite = last.all { it.isFinite() }
+        println("[DEC $label] load=${loadMs}ms runs=${times.joinToString()}ms finite=$finite rms=${"%.4f".format(Locale.US, rms(last))}")
+        return last
+      } finally {
+        runCatching { inBuf.close() }
+        runCatching { outBuf.close() }
+      }
+    }
+  }
+
+  private fun runBenchFastWarp(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+    apkPath: String,
+  ) {
+    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert")
+    val fastDir = File(modelsRoot, "test_fast")
+    val avatarDir = File(clonesRoot, "avatar")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val fS = readFloatFile(File(avatarDir, "f_ref.bin"), 512 * 64 * 64)
+    val condFrame = readFloatFile(File(avatarDir, "m_ref.bin"), DittoHostMath.MOTION_DIM)
+    val cRef = readFloatFile(File(avatarDir, "c_ref.bin"), 2 * DittoHostMath.KP_FLOATS)
+    val kpCanonical = cRef.copyOfRange(DittoHostMath.KP_FLOATS, 2 * DittoHostMath.KP_FLOATS)
+    val src = DittoHostMath.makeSource(condFrame, kpCanonical)
+    val xD = src.xS.copyOf().also { it[1] += 0.02f }
+    val decFile = File(dittoDir, "decoder_stitch.tflite")
+    val featFloats = 256 * 64 * 64
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      val refFeat = benchWarpFlags("FP32-6t", env, File(dittoDir, "warp_network_2d_sliced.tflite"), 6, 0x23, fS, xD, src.xS, featFloats)
+      val refImg = benchDecoderPrec("DEC-REF", env, decFile, CompiledModel.GpuOptions.Precision.FP32, refFeat)
+      saveRgbPng(refImg, File(outRoot, "fast_ref.png"))
+
+      for (name in listOf("warp_network_dyn_wi8.tflite", "warp_network_wo_wi8.tflite")) {
+        val f = File(fastDir, name)
+        if (!f.isFile) continue
+        for (threads in listOf(4, 6, 8)) {
+          val feat = benchWarpFlags("$name-${threads}t", env, f, threads, 0x23, fS, xD, src.xS, featFloats)
+          println("  feat vs FP32: maxDiff=${maxAbsDiff(refFeat, feat)} cos=${"%.6f".format(Locale.US, cosine(refFeat, feat))}")
+          if (threads == 6) {
+            val img = benchDecoderPrec("DEC-$name", env, decFile, CompiledModel.GpuOptions.Precision.FP32, feat)
+            println("  IMG vs FP32: maxDiff=${maxAbsDiff(refImg, img)} cos=${"%.6f".format(Locale.US, cosine(refImg, img))}")
+            saveRgbPng(img, File(outRoot, "fast_${name.removeSuffix(".tflite")}.png"))
+          }
+        }
+      }
+    } finally {
+      runCatching { env.close() }
+    }
+  }
+
+  private fun runBenchPipe(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+    apkPath: String,
+  ) {
+    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert")
+    val avatarDir = File(clonesRoot, "avatar")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val fS = readFloatFile(File(avatarDir, "f_ref.bin"), 512 * 64 * 64)
+    val condFrame = readFloatFile(File(avatarDir, "m_ref.bin"), DittoHostMath.MOTION_DIM)
+    val cRef = readFloatFile(File(avatarDir, "c_ref.bin"), 2 * DittoHostMath.KP_FLOATS)
+    val kpCanonical = cRef.copyOfRange(DittoHostMath.KP_FLOATS, 2 * DittoHostMath.KP_FLOATS)
+    val src = DittoHostMath.makeSource(condFrame, kpCanonical)
+    val warpFile = File(dittoDir, "warp_network_2d_sliced.tflite")
+    val decFile = File(dittoDir, "decoder_stitch.tflite")
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      for ((workers, threads) in listOf(2 to 4, 3 to 2, 4 to 2)) {
+        val nFrames = 12
+        val t0 = System.currentTimeMillis()
+        val results = arrayOfNulls<FloatArray>(nFrames)
+        val queue = java.util.concurrent.ArrayBlockingQueue<Pair<Int, FloatArray>>(workers * 2)
+        val nextIdx = java.util.concurrent.atomic.AtomicInteger(0)
+        val err = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val decOpts = CompiledModel.Options(Accelerator.GPU).apply {
+          gpuOptions = CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
+        }
+        val tLoad0 = System.currentTimeMillis()
+        CompiledModel.create(decFile.absolutePath, decOpts, env).use { decModel ->
+          val dIn = decModel.createInputBuffer("args_0", "serving_default")
+          val dOut = decModel.createOutputBuffer("output_0", "serving_default")
+          val dInMap = mapOf("args_0" to dIn)
+          val dOutMap = mapOf("output_0" to dOut)
+          val workerThreads = (0 until workers).map { w ->
+            Thread(
+              {
+                try {
+                  val wOpts = CompiledModel.Options(Accelerator.CPU).apply {
+                    cpuOptions = CompiledModel.CpuOptions(numThreads = threads, xnnPackFlags = 0x23)
+                  }
+                  CompiledModel.create(warpFile.absolutePath, wOpts, env).use { wModel ->
+                    val wIns = (0..2).map { wModel.createInputBuffer("args_$it", "serving_default") }
+                    val wOut = wModel.createOutputBuffer("output_0", "serving_default")
+                    val wInMap = wIns.indices.associate { "args_$it" to wIns[it] }
+                    val wOutMap = mapOf("output_0" to wOut)
+                    try {
+                      wIns[0].writeFloat(fS)
+                      wIns[2].writeFloat(src.xS)
+                      while (err.get() == null) {
+                        val idx = nextIdx.getAndIncrement()
+                        if (idx >= nFrames) break
+                        val xD = src.xS.copyOf().also { it[1] += 0.005f * idx }
+                        wIns[1].writeFloat(xD)
+                        wModel.run(wInMap, wOutMap, "serving_default")
+                        queue.put(idx to wOut.readFloat())
+                      }
+                    } finally {
+                      wIns.forEach { runCatching { it.close() } }
+                      runCatching { wOut.close() }
+                    }
+                  }
+                } catch (t: Throwable) {
+                  err.compareAndSet(null, t)
+                }
+              },
+              "warp-w$w",
+            ).apply { start() }
+          }
+          val tRun0 = System.currentTimeMillis()
+          try {
+            var done = 0
+            while (done < nFrames && err.get() == null) {
+              val item = queue.poll(500, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+              dIn.writeFloat(item.second)
+              decModel.run(dInMap, dOutMap, "serving_default")
+              results[item.first] = dOut.readFloat()
+              done++
+            }
+          } finally {
+            workerThreads.forEach { it.join() }
+            runCatching { dIn.close() }
+            runCatching { dOut.close() }
+          }
+          err.get()?.let { throw it }
+          val totalMs = System.currentTimeMillis() - t0
+          val runMs = System.currentTimeMillis() - tRun0
+          val msPerFrame = runMs.toDouble() / nFrames
+          val okCount = results.count { it != null && it.all { v -> v.isFinite() } }
+          println("[PIPE ${workers}w x ${threads}t + GPU-FP32] ok=$okCount/$nFrames load=${tRun0 - tLoad0}ms run=${runMs}ms (${"%.0f".format(Locale.US, msPerFrame)} ms/frame, ${"%.2f".format(Locale.US, 1000.0 / msPerFrame)} fps) total=${totalMs}ms")
+        }
+      }
     } finally {
       runCatching { env.close() }
     }
@@ -832,26 +1114,462 @@ object XiaomiPipelineRunner {
   private data class ToastBeatSpec(
     val headline: String,
     val narration: String,
+    val ttsText: String = narration,
   )
 
   private val BUTTERED_TOAST_BEATS = listOf(
     ToastBeatSpec(
       headline = "Five-Second Rule Fails",
       narration = "Buttered toast falls down. Carpet lint sticks to the jam. Five-second rule fails.",
+      ttsText = "Buttered toast falls down. Carpet lint sticks to the jam. Five-second rule fails.",
     ),
     ToastBeatSpec(
       headline = "Kitchen Floor Breaking News",
       narration = "Good evening. I'm at the desk with breaking developments from a kitchen floor just moments ago, where an unattended slice of sourdough slipped past the counter's edge at roughly 8:14 PM.",
+      ttsText = "Good evening. I'm at the desk with breaking developments from a kitchen floor just moments ago, where an unattended slice of sourdough slipped past the counter's edge at roughly eight fourteen P M.",
     ),
     ToastBeatSpec(
       headline = "Forensic Rug Examination",
       narration = "Initial projections from hungry bystanders gave the breakfast item a fifty-fifty chance of landing crust-side down. Those hopes ended upon impact. Forensic examination of the rug confirms full raspberry-preserve contact with high-pile synthetic fibers, along with trace amounts of Tuesday's vacuum debris.",
+      ttsText = "Initial projections from hungry bystanders gave the breakfast item a fifty-fifty chance of landing crust-side down. Those hopes ended upon impact. Forensic examination of the rug confirms full raspberry preserve contact with high-pile synthetic fibers, along with trace amounts of Tuesday's vacuum debris.",
+    ),
+    ToastBeatSpec(
+      headline = "Five-Second Statute Overruled",
+      narration = "Household leadership briefly invoked the informal five-second statute in an attempt to salvage the meal. Independent observers on the scene, however, immediately overruled the claim, citing visible stray hairs already embedded in the butter layer at the two-second mark.",
+      ttsText = "Household leadership briefly invoked the informal five-second statute in an attempt to salvage the meal. Independent observers on the scene, however, immediately overruled the claim, citing visible stray hairs already embedded in the butter layer at the two-second mark.",
     ),
     ToastBeatSpec(
       headline = "Toast Declared Total Loss",
-      narration = "Household leadership briefly invoked the informal five-second statute in an attempt to salvage the meal. Independent observers on the scene, however, immediately overruled the claim, citing visible stray hairs already embedded in the butter layer at the two-second mark. The toast has been declared a total loss and transferred to the compost bin. We will bring you updates from the toaster as the second slice goes down.",
+      narration = "The toast has been declared a total loss and transferred to the compost bin. We will bring you updates from the toaster as the second slice goes down.",
+      ttsText = "The toast has been declared a total loss and transferred to the compost bin. We will bring you updates from the toaster as the second slice goes down.",
     ),
   )
+
+  private fun runSynthToastAudio(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+  ) {
+    val mingDir = File(modelsRoot, "audio-tts-ming")
+    val mingMtDir = File(modelsRoot, "audio-tts-ming-mt6991")
+    val voiceDir = File(clonesRoot, "voice")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val refWavFile = listOf(
+      File(voiceDir, "ryan_uploaded_44k.wav"),
+      File(voiceDir, "ryan_real_ref_44k.wav"),
+    ).firstOrNull { it.isFile && it.length() > 44L }
+      ?: error("Missing Ryan reference voice WAV in $voiceDir")
+    val exactPrompt = "Hi, I'm recording my studio voice sample for AI Clip Studio. Clear pacing and steady breath capture my natural tone cleanly."
+    val rawDecoded = PcmAudioResampler.parsePcm16MonoWav(refWavFile)
+    val conditionedRef = MingVoiceEncoder.prepareReferenceWaveform(rawDecoded.samples, rawDecoded.sampleRateHz)
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      val refEmb = MingVoiceEncoder.speakerEmbedding(env, mingDir, conditionedRef)
+      val voiceBin = File(outRoot, "ryan_toast_voice.bin")
+      val voiceTxt = File(outRoot, "ryan_toast_voice.txt")
+      if (!voiceBin.isFile || !voiceTxt.isFile) {
+        MingVoiceEncoder.encode(env, mingDir, conditionedRef, exactPrompt, voiceBin, voiceTxt, null)
+      }
+      val ryanVoice = VoiceFile.load(voiceBin, voiceTxt)
+      val acc = Accelerators.fromSharedEnvironment(env, xnnPackCacheDir = null, gpuCacheDir = null, npuAvailable = true)
+      val ming = MingEngine(
+        dir = mingDir,
+        placement = Placement.parse(Placement.GPU_D16),
+        shareConstants = true,
+        acc = acc,
+        decoderThread = false,
+        decoderGate = false,
+        graphFactory = { role, baseFile, roleBackend ->
+          val mtName = baseFile.name.removeSuffix(".tflite") + "_MediaTek_MT6991.tflite"
+          val mtFile = File(mingMtDir, mtName).takeIf { it.isFile }
+          if (mtFile != null) Graph(acc, mtFile, Backend.NPU, Graph.signaturesOf(role), shareConstants = true)
+          else Graph(acc, baseFile, roleBackend, Graph.signaturesOf(role), shareConstants = true)
+        },
+      )
+      try {
+        val beatPcms = ArrayList<FloatArray>()
+        val beatStartFrames = IntArray(BUTTERED_TOAST_BEATS.size)
+        val beatEndFrames = IntArray(BUTTERED_TOAST_BEATS.size)
+        for ((idx, beat) in BUTTERED_TOAST_BEATS.withIndex()) {
+          val existing = File(outRoot, "beat_${idx + 1}.wav")
+          // Reuse already ear-verified beats 1, 2, 3, and 5 if present; re-synthesize beat 4 with fixed TextFrontend
+          val finalBeat = if (idx != 3 && existing.isFile && existing.length() > 10_000L) {
+            val loaded = PcmAudioResampler.parsePcm16MonoWav(existing).samples
+            val mastered = masterBroadcastSpeech(loaded, HostMath.SAMPLE_RATE)
+            PcmAudioResampler.writePcm16MonoWav(existing, HostMath.SAMPLE_RATE, mastered)
+            val clip = if (mastered.size > MingVoiceEncoder.MAX_SAMPLES) mastered.copyOf(MingVoiceEncoder.MAX_SAMPLES) else mastered
+            val sim = cosine(MingVoiceEncoder.speakerEmbedding(env, mingDir, clip), refEmb)
+            println("  [BEAT ${idx + 1} REUSED+MASTERED] dur=${"%.2f".format(Locale.US, mastered.size / 44100.0)}s rms=${"%.4f".format(Locale.US, rms(mastered))} spkSimToRyan=${"%.4f".format(Locale.US, sim)}")
+            mastered
+          } else {
+            val seed = HostMath.DEFAULT_SEED + idx * 29L + 7L
+            val t0 = System.currentTimeMillis()
+            val raw = ming.synthesizeToPcm(text = beat.ttsText, languageId = "en", ip = null, seed = seed, voice = ryanVoice)
+            val mastered = masterBroadcastSpeech(raw, HostMath.SAMPLE_RATE)
+            PcmAudioResampler.writePcm16MonoWav(existing, HostMath.SAMPLE_RATE, mastered)
+            val clip = if (mastered.size > MingVoiceEncoder.MAX_SAMPLES) mastered.copyOf(MingVoiceEncoder.MAX_SAMPLES) else mastered
+            val sim = cosine(MingVoiceEncoder.speakerEmbedding(env, mingDir, clip), refEmb)
+            println("  [BEAT ${idx + 1} SYNTH+MASTERED] ${System.currentTimeMillis() - t0}ms seed=$seed dur=${"%.2f".format(Locale.US, mastered.size / 44100.0)}s rms=${"%.4f".format(Locale.US, rms(mastered))} spkSimToRyan=${"%.4f".format(Locale.US, sim)}")
+            mastered
+          }
+          beatPcms += finalBeat
+        }
+        val pauseSizes = intArrayOf(
+          (HostMath.SAMPLE_RATE * 0.42).toInt(),
+          (HostMath.SAMPLE_RATE * 0.30).toInt(),
+          (HostMath.SAMPLE_RATE * 0.30).toInt(),
+          (HostMath.SAMPLE_RATE * 0.24).toInt(),
+        )
+        val totalSamples = beatPcms.sumOf { it.size } + pauseSizes.take((beatPcms.size - 1).coerceAtLeast(0)).sum()
+        val fullPcm = FloatArray(totalSamples)
+        var cursor = 0
+        for ((idx, b) in beatPcms.withIndex()) {
+          beatStartFrames[idx] = ((cursor.toDouble() / HostMath.SAMPLE_RATE) * DittoHostMath.FPS).toInt()
+          System.arraycopy(b, 0, fullPcm, cursor, b.size)
+          cursor += b.size
+          beatEndFrames[idx] = ((cursor.toDouble() / HostMath.SAMPLE_RATE) * DittoHostMath.FPS).toInt()
+          if (idx < beatPcms.lastIndex) cursor += pauseSizes[idx]
+        }
+        PcmAudioResampler.writePcm16MonoWav(File(outRoot, "full_narration_44k.wav"), HostMath.SAMPLE_RATE, fullPcm)
+        File(outRoot, "beat_frames.txt").writeText(
+          beatStartFrames.indices.joinToString("\n") { i -> "${beatStartFrames[i]},${beatEndFrames[i]}" },
+        )
+        println("SAVED full_narration_44k.wav (${"%.2f".format(Locale.US, fullPcm.size / 44100.0)}s, ${(fullPcm.size.toDouble() / 44100.0 * 25.0).toInt()} frames)")
+      } finally {
+        runCatching { ming.close() }
+      }
+    } finally {
+      runCatching { env.close() }
+    }
+  }
+
+  private fun runRenderToastVideo(
+    rawLibDir: String,
+    modelsRoot: String,
+    clonesRoot: String,
+    outRoot: File,
+    apkPath: String,
+  ) {
+    val totalT0 = System.currentTimeMillis()
+    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert")
+    val avatarDir = File(clonesRoot, "avatar")
+    val cacheRoot = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val framesDir = File(outRoot, "frames").apply { mkdirs() }
+    val report = StringBuilder()
+    fun log(msg: String) {
+      println(msg)
+      report.append(msg).append('\n')
+    }
+    val fullPcm = PcmAudioResampler.parsePcm16MonoWav(File(outRoot, "full_narration_44k.wav")).samples
+    val fullAudioSec = fullPcm.size.toDouble() / HostMath.SAMPLE_RATE
+    val frameBounds = File(outRoot, "beat_frames.txt").readLines().filter { it.isNotBlank() }.map {
+      val p = it.split(",")
+      p[0].toInt() to p[1].toInt()
+    }
+    val beatStartFrames = frameBounds.map { it.first }.toIntArray()
+    val beatEndFrames = frameBounds.map { it.second }.toIntArray()
+
+    val consts = ZipFile(apkPath).use { zip ->
+      val blobEntry = zip.getEntry("assets/${DittoConsts.ASSET_BLOB}") ?: error("Missing ${DittoConsts.ASSET_BLOB}")
+      val manifestEntry = zip.getEntry("assets/${DittoConsts.ASSET_MANIFEST}") ?: error("Missing ${DittoConsts.ASSET_MANIFEST}")
+      zip.getInputStream(blobEntry).use { blob ->
+        zip.getInputStream(manifestEntry).use { manifest -> DittoConsts.load(blob, manifest) }
+      }
+    }
+    val fS = readFloatFile(File(avatarDir, "f_ref.bin"), 512 * 64 * 64)
+    val condFrame = readFloatFile(File(avatarDir, "m_ref.bin"), DittoHostMath.MOTION_DIM)
+    val cRef = readFloatFile(File(avatarDir, "c_ref.bin"), 2 * DittoHostMath.KP_FLOATS)
+    val kpCanonical = cRef.copyOfRange(DittoHostMath.KP_FLOATS, 2 * DittoHostMath.KP_FLOATS)
+    val src = DittoHostMath.makeSource(condFrame, kpCanonical)
+    val scaleRatio = DittoHostMath.scaleRatio(consts, src)
+
+    val pcm16k = DittoHostMath.resampleSinc(fullPcm, HostMath.SAMPLE_RATE)
+    val numFrames = DittoHostMath.numVideoFrames(pcm16k.size)
+    log("STAGE 3 [DITTO TALKING HEAD] rendering $numFrames frames (${"%.2f".format(Locale.US, numFrames / 25.0)}s @ 25fps)")
+
+    val env = createSocEnv(rawLibDir, cacheRoot)
+    try {
+      // S3: HuBERT CPU
+      val tHub = System.currentTimeMillis()
+      val hubertFile = File(dittoDir, "hubert_streaming.tflite")
+      val audFeat = runCompiledModelSingle(env, hubertFile, Accelerator.CPU, 4) { model ->
+        val inBuf = model.createInputBuffer("args_0", "serving_default")
+        val outBuf = model.createOutputBuffer("output_0", "serving_default")
+        val inMap = mapOf("args_0" to inBuf)
+        val outMap = mapOf("output_0" to outBuf)
+        try {
+          DittoHostMath.hubertFeatures(pcm16k, numFrames) { chunk ->
+            inBuf.writeFloat(chunk)
+            model.run(inMap, outMap, "serving_default")
+            outBuf.readFloat()
+          }
+        } finally {
+          runCatching { inBuf.close() }
+          runCatching { outBuf.close() }
+        }
+      }
+      val condAll = DittoHostMath.buildCond(audFeat, consts)
+      log("  HuBERT audio features done in ${System.currentTimeMillis() - tHub}ms")
+
+      // S5: LMDM 50 DDIM steps (full upstream reference fidelity!)
+      val tLmdm = System.currentTimeMillis()
+      val rng = Random(42L)
+      val samplingSteps = 50
+      val schedule = DittoHostMath.ddimSchedule(samplingSteps)
+      val windowSize = DittoHostMath.SEQ_FRAMES * DittoHostMath.MOTION_DIM
+      val lmdmFile = File(dittoDir, "lmdm_step.tflite")
+      val a2m = runCompiledModelSingle(env, lmdmFile, Accelerator.CPU, 6) { model ->
+        val ins = (0..3).map { model.createInputBuffer("args_$it", "serving_default") }
+        val outs = (0..1).map { model.createOutputBuffer("output_$it", "serving_default") }
+        val inMap = ins.indices.associate { "args_$it" to ins[it] }
+        val outMap = outs.indices.associate { "output_$it" to outs[it] }
+        val tBuf = FloatArray(1)
+        try {
+          DittoHostMath.audio2MotionOffline(
+            condAll = condAll,
+            lmdm = { x, cf, cond, t ->
+              tBuf[0] = t
+              ins[0].writeFloat(x)
+              ins[1].writeFloat(cf)
+              ins[2].writeFloat(cond)
+              ins[3].writeFloat(tBuf)
+              model.run(inMap, outMap, "serving_default")
+              LmdmPrediction(outs[0].readFloat(), outs[1].readFloat())
+            },
+            consts = consts,
+            schedule = schedule,
+            noise = { FloatArray(windowSize) { rng.nextGaussian().toFloat() } },
+          )
+        } finally {
+          ins.forEach { runCatching { it.close() } }
+          outs.forEach { runCatching { it.close() } }
+        }
+      }
+      val motion = DittoHostMath.clipMotion(a2m.motion, consts)
+      val blink = DittoHostMath.blinkSchedule(numFrames, consts.blinkLen) {
+        DittoHostMath.BLINK_OPEN_MIN + rng.nextInt(DittoHostMath.BLINK_OPEN_MAX - DittoHostMath.BLINK_OPEN_MIN + 1)
+      }
+      val d0 = DittoHostMath.splitMotion(motion, 0)
+      log("  LMDM motion planning (${a2m.windows} windows, $samplingSteps DDIM steps) done in ${System.currentTimeMillis() - tLmdm}ms")
+
+      // S7 + S8: 2-thread pipelined CPU-6t INT8 Warp || Mali GPU-FP32 Decoder -> lossless PNG frames
+      val fastWarpFile = File(modelsRoot, "test_fast/warp_network_dyn_wi8.tflite")
+      val warpFile = if (fastWarpFile.isFile) fastWarpFile else File(dittoDir, "warp_network_2d_sliced.tflite")
+      val decFile = File(dittoDir, "decoder_stitch.tflite")
+      log("  Drawing $numFrames lossless PNG frames pipelined: warp=CPU-6t(${warpFile.name}) || decoder=GPU-FP32(${decFile.name})")
+
+      val tDraw = System.currentTimeMillis()
+      val size = DittoHostMath.NET_SIZE
+      val frameFiles = Array<File?>(numFrames) { null }
+      val featQueue = java.util.concurrent.ArrayBlockingQueue<Pair<Int, FloatArray>>(3)
+      val ioQueue = java.util.concurrent.ArrayBlockingQueue<Pair<Int, FloatArray>>(3)
+      val endSentinel = -1 to FloatArray(0)
+      val pipeErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+
+      val warpThread = Thread(
+        {
+          try {
+            runCompiledModelSingle(env, warpFile, Accelerator.CPU, 6) { warpModel ->
+              val wIns = (0..2).map { warpModel.createInputBuffer("args_$it", "serving_default") }
+              val wOut = warpModel.createOutputBuffer("output_0", "serving_default")
+              val wInMap = wIns.indices.associate { "args_$it" to wIns[it] }
+              val wOutMap = mapOf("output_0" to wOut)
+              try {
+                wIns[0].writeFloat(fS)
+                wIns[2].writeFloat(src.xS)
+                for (i in 0 until numFrames) {
+                  if (pipeErr.get() != null) break
+                  val row = blink[i % blink.size]
+                  val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
+                  val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(motion, i), d0, deltaEye, scaleRatio)
+                  wIns[1].writeFloat(xD)
+                  warpModel.run(wInMap, wOutMap, "serving_default")
+                  featQueue.put(i to wOut.readFloat())
+                }
+              } finally {
+                wIns.forEach { runCatching { it.close() } }
+                runCatching { wOut.close() }
+              }
+            }
+          } catch (t: Throwable) {
+            pipeErr.compareAndSet(null, t)
+          } finally {
+            runCatching { featQueue.put(endSentinel) }
+          }
+        },
+        "ditto-warp-cpu",
+      )
+
+      val ioThread = Thread(
+        {
+          val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+          try {
+            while (pipeErr.get() == null) {
+              val item = ioQueue.take()
+              if (item.first < 0) break
+              val argb = DittoHostMath.renderToArgb(item.second, size, size)
+              bmp.setPixels(argb, 0, size, 0, 0, size, size)
+              val frameFile = File(framesDir, String.format(Locale.US, "%05d.png", item.first))
+              FileOutputStream(frameFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+              frameFiles[item.first] = frameFile
+            }
+          } catch (t: Throwable) {
+            pipeErr.compareAndSet(null, t)
+          } finally {
+            bmp.recycle()
+          }
+        },
+        "ditto-png-io",
+      )
+
+      runCompiledModelSingle(env, decFile, Accelerator.GPU, 4) { decModel ->
+        val dIn = decModel.createInputBuffer("args_0", "serving_default")
+        val dOut = decModel.createOutputBuffer("output_0", "serving_default")
+        val dInMap = mapOf("args_0" to dIn)
+        val dOutMap = mapOf("output_0" to dOut)
+        warpThread.start()
+        ioThread.start()
+        try {
+          var done = 0
+          while (pipeErr.get() == null) {
+            val item = featQueue.take()
+            if (item.first < 0) break
+            dIn.writeFloat(item.second)
+            decModel.run(dInMap, dOutMap, "serving_default")
+            ioQueue.put(item.first to dOut.readFloat())
+            done++
+            if (done % 25 == 0 || done == numFrames) {
+              val elapsedSec = (System.currentTimeMillis() - tDraw) / 1000.0
+              val fpsNow = done / elapsedSec.coerceAtLeast(0.01)
+              val etaSec = ((numFrames - done) / fpsNow.coerceAtLeast(0.01)).toInt()
+              log("    rendered $done/$numFrames frames (${"%.1f".format(Locale.US, elapsedSec)}s, ${"%.2f".format(Locale.US, fpsNow)} fps, ETA ${etaSec}s)")
+            }
+          }
+        } finally {
+          runCatching { ioQueue.put(endSentinel) }
+          warpThread.join()
+          ioThread.join()
+          runCatching { dIn.close() }
+          runCatching { dOut.close() }
+        }
+      }
+      pipeErr.get()?.let { throw it }
+      val orderedFrameFiles = frameFiles.mapIndexed { idx, f -> checkNotNull(f) { "Missing frame $idx" } }
+
+      val mp4File = File(outRoot, "buttered_toast_talking_head.mp4")
+      val tEncMp4 = System.currentTimeMillis()
+      encodeTalkingHeadMp4(
+        frameFiles = orderedFrameFiles,
+        beatStartFrames = beatStartFrames,
+        beatEndFrames = beatEndFrames,
+        pcm44k = fullPcm,
+        fps = DittoHostMath.FPS,
+        outMp4 = mp4File,
+      )
+      log("STAGE 4 [MP4 ENCODE] ${mp4File.name} (${mp4File.length() / 1024} KB) encoded in ${System.currentTimeMillis() - tEncMp4}ms")
+      verifyAndBuildProofSheets(mp4File, fullAudioSec, outRoot, ::log)
+      log("=== TOTAL VIDEO PIPELINE TIME: ${(System.currentTimeMillis() - totalT0) / 1000}s ===")
+    } finally {
+      runCatching { env.close() }
+      File(outRoot, "toast_report.txt").writeText(report.toString())
+    }
+  }
+
+  private fun runRecompositeToast(outRoot: File) {
+    val framesDir = File(outRoot, "frames")
+    val frameFiles = framesDir.listFiles { f -> f.isFile && (f.name.endsWith(".png") || f.name.endsWith(".jpg")) }
+      ?.sortedBy { it.name }
+      ?: error("No rendered frames in ${framesDir.absolutePath}")
+    val fullPcm = PcmAudioResampler.parsePcm16MonoWav(File(outRoot, "full_narration_44k.wav")).samples
+    val frameBounds = File(outRoot, "beat_frames.txt").readLines().filter { it.isNotBlank() }.map {
+      val p = it.split(",")
+      p[0].toInt() to p[1].toInt()
+    }
+    val mp4File = File(outRoot, "buttered_toast_talking_head_v2.mp4")
+    val report = StringBuilder()
+    fun log(msg: String) {
+      println(msg)
+      report.append(msg).append('\n')
+    }
+    val t0 = System.currentTimeMillis()
+    encodeTalkingHeadMp4(
+      frameFiles = frameFiles,
+      beatStartFrames = frameBounds.map { it.first }.toIntArray(),
+      beatEndFrames = frameBounds.map { it.second }.toIntArray(),
+      pcm44k = fullPcm,
+      fps = DittoHostMath.FPS,
+      outMp4 = mp4File,
+    )
+    log("RECOMPOSITED ${mp4File.name} (${mp4File.length() / 1024} KB) in ${System.currentTimeMillis() - t0}ms")
+    verifyAndBuildProofSheets(mp4File, fullPcm.size.toDouble() / HostMath.SAMPLE_RATE, outRoot, ::log)
+  }
+
+  /**
+   * On-device studio broadcast vocal mastering:
+   *  - 75 Hz 1st-order high-pass filter (removes sub-bass rumble / DC offset)
+   *  - Subtle +2 dB presence boost (~3.2 kHz biquad peaking EQ) for studio vocal crispness
+   *  - Broadcast loudness leveling (RMS = 0.145) + soft-knee limiter (-1 dBFS) + 10 ms de-click fades
+   */
+  private fun masterBroadcastSpeech(samples: FloatArray, sampleRate: Int): FloatArray {
+    if (samples.isEmpty()) return samples
+    // 1. 75 Hz high-pass filter
+    val rc = 1.0 / (2.0 * Math.PI * 75.0)
+    val dt = 1.0 / sampleRate
+    val alpha = (rc / (rc + dt)).toFloat()
+    val hp = FloatArray(samples.size)
+    var prevX = 0f
+    var prevY = 0f
+    for (i in samples.indices) {
+      val x = samples[i]
+      val y = alpha * (prevY + x - prevX)
+      hp[i] = y
+      prevX = x
+      prevY = y
+    }
+    // 2. Gentle peaking presence EQ (+1.8 dB @ 3200 Hz, Q = 1.1)
+    val f0 = 3200.0
+    val q = 1.1
+    val dbGain = 1.8
+    val aAmp = Math.pow(10.0, dbGain / 40.0)
+    val w0 = 2.0 * Math.PI * f0 / sampleRate
+    val cosW = kotlin.math.cos(w0)
+    val sinW = kotlin.math.sin(w0)
+    val bwAlpha = sinW / (2.0 * q)
+    val a0 = 1.0 + bwAlpha / aAmp
+    val b0 = ((1.0 + bwAlpha * aAmp) / a0).toFloat()
+    val b1 = ((-2.0 * cosW) / a0).toFloat()
+    val b2 = ((1.0 - bwAlpha * aAmp) / a0).toFloat()
+    val a1 = ((-2.0 * cosW) / a0).toFloat()
+    val a2 = ((1.0 - bwAlpha / aAmp) / a0).toFloat()
+    val eq = FloatArray(hp.size)
+    var x1 = 0f; var x2 = 0f; var y1 = 0f; var y2 = 0f
+    for (i in hp.indices) {
+      val x0 = hp[i]
+      val y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+      eq[i] = y0
+      x2 = x1; x1 = x0; y2 = y1; y1 = y0
+    }
+    // 3. Broadcast RMS leveling + soft-knee tanh peak limiter (-1 dBFS ~ 0.89)
+    val curRms = rms(eq).coerceAtLeast(1e-5)
+    val gain = (0.145 / curRms).toFloat().coerceAtMost(8.0f)
+    val out = FloatArray(eq.size) { i ->
+      val v = eq[i] * gain
+      // Linear up to 0.78, smooth soft-knee limiting above 0.78 -> max 0.92
+      val av = abs(v)
+      if (av <= 0.78f) v else {
+        val sign = if (v >= 0f) 1f else -1f
+        sign * (0.78f + 0.14f * kotlin.math.tanh(((av - 0.78f) / 0.14f).toDouble()).toFloat())
+      }
+    }
+    val fade = minOf((sampleRate * 0.010).toInt(), out.size / 4)
+    for (i in 0 until fade) {
+      val w = 0.5f * (1f - kotlin.math.cos(Math.PI * i / fade).toFloat())
+      out[i] *= w
+      out[out.size - 1 - i] *= w
+    }
+    return out
+  }
 
   private fun runFullToast(
     rawLibDir: String,
@@ -958,7 +1676,7 @@ object XiaomiPipelineRunner {
             val seed = HostMath.DEFAULT_SEED + idx * 17L + attempt * 101L
             val tBeat = System.currentTimeMillis()
             val candidate = ming.synthesizeToPcm(
-              text = beat.narration,
+              text = beat.ttsText,
               languageId = "en",
               ip = null,
               seed = seed,
@@ -989,22 +1707,27 @@ object XiaomiPipelineRunner {
               bestSeed = seed
             }
           }
-          val finalBeat = checkNotNull(chosenPcm) { "Beat ${idx + 1} produced no audio" }
+          val rawBeat = checkNotNull(chosenPcm) { "Beat ${idx + 1} produced no audio" }
+          val finalBeat = levelBeatBroadcast(rawBeat, HostMath.SAMPLE_RATE)
           val wavOut = File(outRoot, "beat_${idx + 1}.wav")
           PcmAudioResampler.writePcm16MonoWav(wavOut, HostMath.SAMPLE_RATE, finalBeat)
           beatPcms += finalBeat
           log(
             "  [BEAT ${idx + 1} LOCKED] seed=$bestSeed file=${wavOut.name} " +
-              "dur=${"%.2f".format(Locale.US, finalBeat.size / 44100.0)}s spkSimToRyan=${"%.4f".format(Locale.US, chosenSim)}",
+              "dur=${"%.2f".format(Locale.US, finalBeat.size / 44100.0)}s rms=${"%.4f".format(Locale.US, rms(finalBeat))} spkSimToRyan=${"%.4f".format(Locale.US, chosenSim)}",
           )
         }
       } finally {
         runCatching { ming.close() }
       }
 
-      // Concatenate all 4 beats with crisp 250ms broadcast pauses
-      val pauseSamples = (HostMath.SAMPLE_RATE * 0.25).toInt()
-      val totalSamples = beatPcms.sumOf { it.size } + pauseSamples * (beatPcms.size - 1)
+      // Concatenate all 4 beats with crisp broadcast pauses (420ms after opening haiku, 320ms between paragraphs)
+      val pauseSizes = intArrayOf(
+        (HostMath.SAMPLE_RATE * 0.42).toInt(),
+        (HostMath.SAMPLE_RATE * 0.32).toInt(),
+        (HostMath.SAMPLE_RATE * 0.32).toInt(),
+      )
+      val totalSamples = beatPcms.sumOf { it.size } + pauseSizes.take((beatPcms.size - 1).coerceAtLeast(0)).sum()
       fullPcm = FloatArray(totalSamples)
       var cursor = 0
       for ((idx, b) in beatPcms.withIndex()) {
@@ -1012,7 +1735,7 @@ object XiaomiPipelineRunner {
         System.arraycopy(b, 0, fullPcm, cursor, b.size)
         cursor += b.size
         beatEndFrames[idx] = ((cursor.toDouble() / HostMath.SAMPLE_RATE) * DittoHostMath.FPS).toInt()
-        if (idx < beatPcms.lastIndex) cursor += pauseSamples
+        if (idx < beatPcms.lastIndex) cursor += pauseSizes[idx]
       }
       val fullWavFile = File(outRoot, "full_narration_44k.wav")
       PcmAudioResampler.writePcm16MonoWav(fullWavFile, HostMath.SAMPLE_RATE, fullPcm)
@@ -1060,10 +1783,11 @@ object XiaomiPipelineRunner {
       val condAll = DittoHostMath.buildCond(audFeat, consts)
       log("  HuBERT audio features done in ${System.currentTimeMillis() - tHub}ms")
 
-      // S5: LMDM motion diffusion (CPU 4t = 80ms/step, faster than NPU 156ms!)
+      // S5: LMDM motion diffusion at full upstream reference 50 DDIM steps (CPU 6t)
       val tLmdm = System.currentTimeMillis()
       val rng = Random(42L)
-      val schedule = DittoHostMath.ddimSchedule(DittoHostMath.DEFAULT_SAMPLING_STEPS)
+      val samplingSteps = 50
+      val schedule = DittoHostMath.ddimSchedule(samplingSteps)
       val windowSize = DittoHostMath.SEQ_FRAMES * DittoHostMath.MOTION_DIM
       val lmdmFile = File(dittoDir, "lmdm_step.tflite")
       val a2m = runCompiledModelSingle(env, lmdmFile, Accelerator.CPU, 6) { model ->
@@ -1098,74 +1822,121 @@ object XiaomiPipelineRunner {
         DittoHostMath.BLINK_OPEN_MIN + rng.nextInt(DittoHostMath.BLINK_OPEN_MAX - DittoHostMath.BLINK_OPEN_MIN + 1)
       }
       val d0 = DittoHostMath.splitMotion(motion, 0)
-      log("  LMDM motion planning (${a2m.windows} windows, ${DittoHostMath.DEFAULT_SAMPLING_STEPS} DDIM steps) done in ${System.currentTimeMillis() - tLmdm}ms")
+      log("  LMDM motion planning (${a2m.windows} windows, $samplingSteps DDIM steps) done in ${System.currentTimeMillis() - tLmdm}ms")
 
-      // S7 + S8: Pick fastest accurate Warp backend (try Mali GPU FP32 first, fallback to CPU 6t) + MT6991 NPU Decoder
-      val warpFile = File(dittoDir, "warp_network_2d_sliced.tflite")
-      val decMtFile = File(dittoMtDir, "decoder_stitch_MediaTek_MT6991.tflite")
-      val decGenFile = File(dittoDir, "decoder_stitch.tflite")
-      val warpProbeGpu = runCatching {
-        val xTest = src.xS.copyOf().also { it[1] += 0.01f }
-        val out = benchWarp("PROBE-GPU", env, warpFile, Accelerator.GPU, 6, fS, xTest, src.xS, 256 * 64 * 64)
-        out.all { it.isFinite() } && rms(out) > 1e-3
-      }.getOrDefault(false)
-      val warpAccel = if (warpProbeGpu) Accelerator.GPU else Accelerator.CPU
-      val decFile = if (decMtFile.isFile) decMtFile else decGenFile
-      val decAccel = if (decMtFile.isFile) Accelerator.NPU else Accelerator.GPU
-      log("  Drawing $numFrames frames with warp=$warpAccel decoder=$decAccel (${decFile.name})")
+      // S7 + S8: 2-thread pipelined CPU-6t INT8 Warp (967ms/f, cos=0.9995) + Mali GPU-FP32 Decoder (1080ms/f, cos=1.0000, zero stripes!)
+      val fastWarpFile = File(modelsRoot, "test_fast/warp_network_dyn_wi8.tflite")
+      val warpFile = if (fastWarpFile.isFile) fastWarpFile else File(dittoDir, "warp_network_2d_sliced.tflite")
+      val decFile = File(dittoDir, "decoder_stitch.tflite")
+      log("  Drawing $numFrames lossless PNG frames pipelined: warp=CPU-6t(${warpFile.name}) || decoder=GPU-FP32(${decFile.name})")
 
       val tDraw = System.currentTimeMillis()
       val size = DittoHostMath.NET_SIZE
-      val frameFiles = ArrayList<File>(numFrames)
-      runCompiledModelSingle(env, warpFile, warpAccel, 6) { warpModel ->
-        runCompiledModelSingle(env, decFile, decAccel, 4) { decModel ->
-          val wIns = (0..2).map { warpModel.createInputBuffer("args_$it", "serving_default") }
-          val wOut = warpModel.createOutputBuffer("output_0", "serving_default")
-          val wInMap = wIns.indices.associate { "args_$it" to wIns[it] }
-          val wOutMap = mapOf("output_0" to wOut)
-          val dIn = decModel.createInputBuffer("args_0", "serving_default")
-          val dOut = decModel.createOutputBuffer("output_0", "serving_default")
-          val dInMap = mapOf("args_0" to dIn)
-          val dOutMap = mapOf("output_0" to dOut)
-          val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+      val frameFiles = Array<File?>(numFrames) { null }
+      val featQueue = java.util.concurrent.ArrayBlockingQueue<Pair<Int, FloatArray>>(3)
+      val ioQueue = java.util.concurrent.ArrayBlockingQueue<Pair<Int, FloatArray>>(3)
+      val endSentinel = -1 to FloatArray(0)
+      val pipeErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+
+      // Thread 1 (CPU-6t): Warp network producer (concurrent with GPU-FP32 decoder!)
+      val warpThread = Thread(
+        {
           try {
-            wIns[0].writeFloat(fS)
-            wIns[2].writeFloat(src.xS)
-            for (i in 0 until numFrames) {
-              val row = blink[i % blink.size]
-              val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
-              val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(motion, i), d0, deltaEye, scaleRatio)
-              wIns[1].writeFloat(xD)
-              warpModel.run(wInMap, wOutMap, "serving_default")
-              val feat = wOut.readFloat()
-              dIn.writeFloat(feat)
-              decModel.run(dInMap, dOutMap, "serving_default")
-              val rgb = dOut.readFloat()
-              val argb = DittoHostMath.renderToArgb(rgb, size, size)
-              bmp.setPixels(argb, 0, size, 0, 0, size, size)
-              val frameFile = File(framesDir, String.format(Locale.US, "%05d.jpg", i))
-              FileOutputStream(frameFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
-              frameFiles += frameFile
-              if ((i + 1) % 50 == 0 || i == numFrames - 1) {
-                val elapsedSec = (System.currentTimeMillis() - tDraw) / 1000.0
-                log("    rendered ${i + 1}/$numFrames frames (${"%.1f".format(Locale.US, elapsedSec)}s, ${"%.2f".format(Locale.US, (i + 1) / elapsedSec.coerceAtLeast(0.01))} fps)")
+            runCompiledModelSingle(env, warpFile, Accelerator.CPU, 6) { warpModel ->
+              val wIns = (0..2).map { warpModel.createInputBuffer("args_$it", "serving_default") }
+              val wOut = warpModel.createOutputBuffer("output_0", "serving_default")
+              val wInMap = wIns.indices.associate { "args_$it" to wIns[it] }
+              val wOutMap = mapOf("output_0" to wOut)
+              try {
+                wIns[0].writeFloat(fS)
+                wIns[2].writeFloat(src.xS)
+                for (i in 0 until numFrames) {
+                  if (pipeErr.get() != null) break
+                  val row = blink[i % blink.size]
+                  val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
+                  val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(motion, i), d0, deltaEye, scaleRatio)
+                  wIns[1].writeFloat(xD)
+                  warpModel.run(wInMap, wOutMap, "serving_default")
+                  featQueue.put(i to wOut.readFloat())
+                }
+              } finally {
+                wIns.forEach { runCatching { it.close() } }
+                runCatching { wOut.close() }
               }
             }
+          } catch (t: Throwable) {
+            pipeErr.compareAndSet(null, t)
+          } finally {
+            runCatching { featQueue.put(endSentinel) }
+          }
+        },
+        "ditto-warp-cpu",
+      )
+
+      // Thread 3 (I/O): Lossless PNG writer
+      val ioThread = Thread(
+        {
+          val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+          try {
+            while (pipeErr.get() == null) {
+              val item = ioQueue.take()
+              if (item.first < 0) break
+              val argb = DittoHostMath.renderToArgb(item.second, size, size)
+              bmp.setPixels(argb, 0, size, 0, 0, size, size)
+              val frameFile = File(framesDir, String.format(Locale.US, "%05d.png", item.first))
+              FileOutputStream(frameFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+              frameFiles[item.first] = frameFile
+            }
+          } catch (t: Throwable) {
+            pipeErr.compareAndSet(null, t)
           } finally {
             bmp.recycle()
-            wIns.forEach { runCatching { it.close() } }
-            runCatching { wOut.close() }
-            runCatching { dIn.close() }
-            runCatching { dOut.close() }
           }
+        },
+        "ditto-png-io",
+      )
+
+      // Main Thread (GPU creator thread affinity): GPU-FP32 decoder
+      runCompiledModelSingle(env, decFile, Accelerator.GPU, 4) { decModel ->
+        val dIn = decModel.createInputBuffer("args_0", "serving_default")
+        val dOut = decModel.createOutputBuffer("output_0", "serving_default")
+        val dInMap = mapOf("args_0" to dIn)
+        val dOutMap = mapOf("output_0" to dOut)
+        warpThread.start()
+        ioThread.start()
+        try {
+          var done = 0
+          while (pipeErr.get() == null) {
+            val item = featQueue.take()
+            if (item.first < 0) break
+            dIn.writeFloat(item.second)
+            decModel.run(dInMap, dOutMap, "serving_default")
+            val rgb = dOut.readFloat()
+            ioQueue.put(item.first to rgb)
+            done++
+            if (done % 25 == 0 || done == numFrames) {
+              val elapsedSec = (System.currentTimeMillis() - tDraw) / 1000.0
+              val fpsNow = done / elapsedSec.coerceAtLeast(0.01)
+              val etaSec = ((numFrames - done) / fpsNow.coerceAtLeast(0.01)).toInt()
+              log("    rendered $done/$numFrames frames (${"%.1f".format(Locale.US, elapsedSec)}s, ${"%.2f".format(Locale.US, fpsNow)} fps, ETA ${etaSec}s)")
+            }
+          }
+        } finally {
+          runCatching { ioQueue.put(endSentinel) }
+          warpThread.join()
+          ioThread.join()
+          runCatching { dIn.close() }
+          runCatching { dOut.close() }
         }
       }
+      pipeErr.get()?.let { throw it }
+      val orderedFrameFiles = frameFiles.mapIndexed { idx, f -> checkNotNull(f) { "Missing frame $idx" } }
 
       // Stage 4: Composite 1080x1920 Studio Broadcast Video + 44.1kHz AAC Audio -> MP4 via MediaCodec + MediaMuxer
       val mp4File = File(outRoot, "buttered_toast_talking_head.mp4")
       val tEncMp4 = System.currentTimeMillis()
       encodeTalkingHeadMp4(
-        frameFiles = frameFiles,
+        frameFiles = orderedFrameFiles,
         beatStartFrames = beatStartFrames,
         beatEndFrames = beatEndFrames,
         pcm44k = fullPcm,
@@ -1181,6 +1952,22 @@ object XiaomiPipelineRunner {
       runCatching { env.close() }
       File(outRoot, "toast_report.txt").writeText(report.toString())
     }
+  }
+
+  private fun levelBeatBroadcast(samples: FloatArray, sampleRate: Int): FloatArray {
+    if (samples.isEmpty()) return samples
+    val curRms = rms(samples).coerceAtLeast(1e-5)
+    val peak = samples.maxOfOrNull { abs(it) }?.coerceAtLeast(1e-5f) ?: 1f
+    val targetRms = 0.135
+    val gain = minOf((targetRms / curRms).toFloat(), 0.92f / peak, 8.0f)
+    val out = FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.98f, 0.98f) }
+    val fade = minOf((sampleRate * 0.010).toInt(), out.size / 4)
+    for (i in 0 until fade) {
+      val w = 0.5f * (1f - kotlin.math.cos(Math.PI * i / fade).toFloat())
+      out[i] *= w
+      out[out.size - 1 - i] *= w
+    }
+    return out
   }
 
   private fun <T> runCompiledModelSingle(
@@ -1215,13 +2002,13 @@ object XiaomiPipelineRunner {
     val muxer = MediaMuxer(outMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
       setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-      setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
+      setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
       setInteger(MediaFormat.KEY_FRAME_RATE, fps)
       setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
     }
     val audioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, HostMath.SAMPLE_RATE, 1).apply {
       setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-      setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+      setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
       setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
     }
 
@@ -1325,52 +2112,69 @@ object XiaomiPipelineRunner {
         Shader.TileMode.CLAMP,
       )
     }
-    val portraitSide = 820f
+    val portraitSide = 860f
     val portraitLeft = (width - portraitSide) / 2f
-    val portraitTop = 260f
+    val portraitTop = 220f
     val portraitRect = RectF(portraitLeft, portraitTop, portraitLeft + portraitSide, portraitTop + portraitSide)
-    val clipPath = Path().apply { addRoundRect(portraitRect, 56f, 56f, Path.Direction.CW) }
+    val clipPath = Path().apply { addRoundRect(portraitRect, 52f, 52f, Path.Direction.CW) }
+    val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = 14f
+      color = Color.argb(38, 196, 248, 42)
+    }
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       style = Paint.Style.STROKE
-      strokeWidth = 5f
-      color = Color.parseColor("#C4F82A")
+      strokeWidth = 3f
+      color = Color.argb(190, 196, 248, 42)
     }
     val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     val accentLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C4F82A") }
+    val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(40, 255, 255, 255) }
     val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#C4F82A")
-      textSize = 48f
+      textSize = 46f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#F4F7F5")
-      textSize = 44f
+      textSize = 42f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     }
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#9BA3A9")
-      textSize = 32f
+      textSize = 30f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
+    val enhancedBmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    val src256 = IntArray(256 * 256)
+    val up512 = IntArray(512 * 512)
+    val sharp512 = IntArray(512 * 512)
 
     try {
       for (i in frameFiles.indices) {
         val activeBeatIdx = beatStartFrames.indices.lastOrNull { i >= beatStartFrames[it] } ?: 0
-        val beat = BUTTERED_TOAST_BEATS[activeBeatIdx]
+        val beat = BUTTERED_TOAST_BEATS[activeBeatIdx.coerceIn(0, BUTTERED_TOAST_BEATS.lastIndex)]
         val faceBmp = BitmapFactory.decodeFile(frameFiles[i].absolutePath) ?: continue
         try {
+          if (faceBmp.width == 256 && faceBmp.height == 256) {
+            faceBmp.getPixels(src256, 0, 256, 0, 0, 256, 256)
+            upscale2xBicubicAndSharpen(src256, up512, sharp512)
+            enhancedBmp.setPixels(sharp512, 0, 512, 0, 0, 512, 512)
+          }
           canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-          canvas.drawText("KITCHEN FLOOR DESK · 8:14 PM", 90f, 185f, titlePaint)
+          canvas.drawText("KITCHEN FLOOR DESK · 8:14 PM", 110f, 168f, titlePaint)
+          canvas.drawRoundRect(portraitRect, 52f, 52f, glowPaint)
           canvas.save()
           canvas.clipPath(clipPath)
-          canvas.drawBitmap(faceBmp, null, portraitRect, bmpPaint)
+          val drawTarget = if (faceBmp.width == 256 && faceBmp.height == 256) enhancedBmp else faceBmp
+          canvas.drawBitmap(drawTarget, null, portraitRect, bmpPaint)
           canvas.restore()
-          canvas.drawRoundRect(portraitRect, 56f, 56f, borderPaint)
+          canvas.drawRoundRect(portraitRect, 52f, 52f, borderPaint)
 
           // Clean broadcast lower-third (zero chips/pills/badges)
-          val textTop = portraitRect.bottom + 84f
-          canvas.drawRect(90f, textTop, 990f, textTop + 4f, accentLinePaint)
-          canvas.drawText(beat.headline, 90f, textTop + 74f, headlinePaint)
+          val textTop = portraitRect.bottom + 76f
+          canvas.drawRect(110f, textTop, 970f, textTop + 4f, accentLinePaint)
+          canvas.drawText(beat.headline, 110f, textTop + 72f, headlinePaint)
 
           // Show active caption window synced to progress within this beat
           val bStart = beatStartFrames[activeBeatIdx]
@@ -1378,18 +2182,24 @@ object XiaomiPipelineRunner {
           val words = beat.narration.split(Regex("\\s+")).filter { it.isNotBlank() }
           val frac = ((i - bStart).toFloat() / (bEnd - bStart).toFloat()).coerceIn(0f, 0.999f)
           val wordIdx = (frac * words.size).toInt()
-          val chunkSize = 10
+          val chunkSize = 11
           val chunkStart = (wordIdx / chunkSize) * chunkSize
           val captionText = words.subList(chunkStart, minOf(chunkStart + chunkSize, words.size)).joinToString(" ")
-          val layout = StaticLayout.Builder.obtain(captionText, 0, captionText.length, captionPaint, width - 180)
+          val layout = StaticLayout.Builder.obtain(captionText, 0, captionText.length, captionPaint, width - 220)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(10f, 1f)
+            .setLineSpacing(12f, 1f)
             .setMaxLines(4)
             .build()
           canvas.save()
-          canvas.translate(90f, textTop + 114f)
+          canvas.translate(110f, textTop + 114f)
           layout.draw(canvas)
           canvas.restore()
+
+          // Subtle 4px broadcast timeline progress bar at bottom
+          val overallFrac = (i.toFloat() / (frameFiles.size - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+          val barY = height - 96f
+          canvas.drawRect(110f, barY, 970f, barY + 4f, progressTrackPaint)
+          canvas.drawRect(110f, barY, 110f + 860f * overallFrac, barY + 4f, accentLinePaint)
         } finally {
           faceBmp.recycle()
         }
@@ -1421,11 +2231,111 @@ object XiaomiPipelineRunner {
       }
       drainEncoder(vCodec, isVideo = true, endOfStream = true)
     } finally {
+      enhancedBmp.recycle()
       canvasBmp.recycle()
       runCatching { vCodec.stop(); vCodec.release() }
       runCatching { aCodec.stop(); aCodec.release() }
       if (muxerStarted) runCatching { muxer.stop() }
       runCatching { muxer.release() }
+    }
+  }
+
+  /**
+   * On-device 2x Catmull-Rom bicubic upscale (256->512) + subtle edge-aware luminance unsharp mask
+   * (amount=0.45, threshold=4) to restore eye, beard, teeth, and lip crispness without ringing.
+   */
+  private fun upscale2xBicubicAndSharpen(src: IntArray, up: IntArray, dst: IntArray) {
+    val sw = 256
+    val sh = 256
+    val dw = 512
+    val dh = 512
+    // Precompute Catmull-Rom weights for the two half-pixel phases (0.25 and 0.75)
+    fun crWeight(t: Float): FloatArray {
+      val t2 = t * t
+      val t3 = t2 * t
+      return floatArrayOf(
+        -0.5f * t + t2 - 0.5f * t3,
+        1.0f - 2.5f * t2 + 1.5f * t3,
+        0.5f * t + 2.0f * t2 - 1.5f * t3,
+        -0.5f * t2 + 0.5f * t3,
+      )
+    }
+    val w25 = crWeight(0.25f)
+    val w75 = crWeight(0.75f)
+    // Horizontal pass: 256x256 -> 512x256 (stored as packed float RGB? Use IntArray temp 512x256)
+    val hR = FloatArray(dw * sh)
+    val hG = FloatArray(dw * sh)
+    val hB = FloatArray(dw * sh)
+    for (y in 0 until sh) {
+      val sRow = y * sw
+      val hRow = y * dw
+      for (x in 0 until sw) {
+        val x0 = (x - 1).coerceAtLeast(0)
+        val x1 = x
+        val x2 = (x + 1).coerceAtMost(sw - 1)
+        val x3 = (x + 2).coerceAtMost(sw - 1)
+        val c0 = src[sRow + x0]; val c1 = src[sRow + x1]; val c2 = src[sRow + x2]; val c3 = src[sRow + x3]
+        val r0 = ((c0 shr 16) and 0xFF).toFloat(); val g0 = ((c0 shr 8) and 0xFF).toFloat(); val b0 = (c0 and 0xFF).toFloat()
+        val r1 = ((c1 shr 16) and 0xFF).toFloat(); val g1 = ((c1 shr 8) and 0xFF).toFloat(); val b1 = (c1 and 0xFF).toFloat()
+        val r2 = ((c2 shr 16) and 0xFF).toFloat(); val g2 = ((c2 shr 8) and 0xFF).toFloat(); val b2 = (c2 and 0xFF).toFloat()
+        val r3 = ((c3 shr 16) and 0xFF).toFloat(); val g3 = ((c3 shr 8) and 0xFF).toFloat(); val b3 = (c3 and 0xFF).toFloat()
+        val dx0 = x shl 1
+        // phase 0.25 (left subpixel: shift back by 0.25 -> sample centered around x-0.25 => use x-1..x+2 at t=0.75? Simpler: exact Catmull-Rom at x+0.25 and x+0.75)
+        hR[hRow + dx0] = r0 * w25[0] + r1 * w25[1] + r2 * w25[2] + r3 * w25[3]
+        hG[hRow + dx0] = g0 * w25[0] + g1 * w25[1] + g2 * w25[2] + g3 * w25[3]
+        hB[hRow + dx0] = b0 * w25[0] + b1 * w25[1] + b2 * w25[2] + b3 * w25[3]
+        hR[hRow + dx0 + 1] = r0 * w75[0] + r1 * w75[1] + r2 * w75[2] + r3 * w75[3]
+        hG[hRow + dx0 + 1] = g0 * w75[0] + g1 * w75[1] + g2 * w75[2] + g3 * w75[3]
+        hB[hRow + dx0 + 1] = b0 * w75[0] + b1 * w75[1] + b2 * w75[2] + b3 * w75[3]
+      }
+    }
+    // Vertical pass: 512x256 -> 512x512
+    for (y in 0 until sh) {
+      val y0 = (y - 1).coerceAtLeast(0) * dw
+      val y1 = y * dw
+      val y2 = (y + 1).coerceAtMost(sh - 1) * dw
+      val y3 = (y + 2).coerceAtMost(sh - 1) * dw
+      val dRow0 = (y shl 1) * dw
+      val dRow1 = ((y shl 1) + 1) * dw
+      for (x in 0 until dw) {
+        val r0 = (hR[y0 + x] * w25[0] + hR[y1 + x] * w25[1] + hR[y2 + x] * w25[2] + hR[y3 + x] * w25[3]).toInt().coerceIn(0, 255)
+        val g0 = (hG[y0 + x] * w25[0] + hG[y1 + x] * w25[1] + hG[y2 + x] * w25[2] + hG[y3 + x] * w25[3]).toInt().coerceIn(0, 255)
+        val b0 = (hB[y0 + x] * w25[0] + hB[y1 + x] * w25[1] + hB[y2 + x] * w25[2] + hB[y3 + x] * w25[3]).toInt().coerceIn(0, 255)
+        up[dRow0 + x] = (0xFF shl 24) or (r0 shl 16) or (g0 shl 8) or b0
+        val r1 = (hR[y0 + x] * w75[0] + hR[y1 + x] * w75[1] + hR[y2 + x] * w75[2] + hR[y3 + x] * w75[3]).toInt().coerceIn(0, 255)
+        val g1 = (hG[y0 + x] * w75[0] + hG[y1 + x] * w75[1] + hG[y2 + x] * w75[2] + hG[y3 + x] * w75[3]).toInt().coerceIn(0, 255)
+        val b1 = (hB[y0 + x] * w75[0] + hB[y1 + x] * w75[1] + hB[y2 + x] * w75[2] + hB[y3 + x] * w75[3]).toInt().coerceIn(0, 255)
+        up[dRow1 + x] = (0xFF shl 24) or (r1 shl 16) or (g1 shl 8) or b1
+      }
+    }
+    // Subtle edge-aware 3x3 luminance Unsharp Mask (sharpens eyes/teeth/lips/beard without color fringing)
+    System.arraycopy(up, 0, dst, 0, dw * dh)
+    val amount = 0.55f
+    for (y in 1 until dh - 1) {
+      val row = y * dw
+      val upRow = (y - 1) * dw
+      val dnRow = (y + 1) * dw
+      for (x in 1 until dw - 1) {
+        val c = up[row + x]
+        val r = (c shr 16) and 0xFF
+        val g = (c shr 8) and 0xFF
+        val b = c and 0xFF
+        val lum = 0.299f * r + 0.587f * g + 0.114f * b
+        fun luma(px: Int): Float = 0.299f * ((px shr 16) and 0xFF) + 0.587f * ((px shr 8) and 0xFF) + 0.114f * (px and 0xFF)
+        val blur = (
+          luma(up[upRow + x - 1]) + 2f * luma(up[upRow + x]) + luma(up[upRow + x + 1]) +
+            2f * luma(up[row + x - 1]) + 4f * lum + 2f * luma(up[row + x + 1]) +
+            luma(up[dnRow + x - 1]) + 2f * luma(up[dnRow + x]) + luma(up[dnRow + x + 1])
+          ) / 16f
+        val diff = lum - blur
+        if (abs(diff) > 2.5f) {
+          val delta = (diff * amount).toInt()
+          val nr = (r + delta).coerceIn(0, 255)
+          val ng = (g + delta).coerceIn(0, 255)
+          val nb = (b + delta).coerceIn(0, 255)
+          dst[row + x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+        }
+      }
     }
   }
 

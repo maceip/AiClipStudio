@@ -171,8 +171,10 @@ class TextFrontend(private val cc: CharClasses) {
     }
     val last = fragments.last()
     val newLen = semanticLength(newText)
+    val lastEndsSentence = last.endsWith("。") || last.endsWith("！") || last.endsWith("？")
+    val newIsPartialClause = newText.endsWith("，") || newText.endsWith(",") || newText.endsWith("；") || newText.endsWith(";")
     if (semanticLength(last) + newLen <= maxLen) {
-      if ((last.endsWith("。") || last.endsWith("！") || last.endsWith("？")) && newLen < minTail) {
+      if (lastEndsSentence && (newLen < minTail || newIsPartialClause)) {
         fragments.add(newText)
       } else {
         val sep = if (!last.endsWith(" ") && alnumStart.containsMatchIn(newText)) " " else ""

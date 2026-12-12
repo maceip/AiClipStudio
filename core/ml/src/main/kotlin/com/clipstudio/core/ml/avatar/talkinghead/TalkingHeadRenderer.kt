@@ -282,13 +282,9 @@ class TalkingHeadRenderer(
         onStage(TalkingHeadStage.DRAWING_FRAMES)
         val size = DittoHostMath.NET_SIZE
         val featFloats = 256 * 64 * 64
-        // Tensor G6 PowerVR OpenCL crashes on warp_network init; non-Tensor-G6 SoCs (e.g. Mali on MT6991)
-        // can attempt GPU FP32 with automatic probeZeroInputs() fallback to CPU.
-        val warpAccel = if (socFamily == DeviceSocFamily.TENSOR_G6) {
-          DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator
-        } else {
-          gpuOrCpu()
-        }
+        // warp_network_2d_sliced contains RELU_0_TO_1 which crashes LiteRT OpenCL GPU delegate
+        // with SIGSEGV on both Tensor G6 PowerVR and MediaTek Mali. Always use defaultAccelerator (CPU).
+        val warpAccel = DittoSubgraphSlot.WARP_NETWORK.defaultAccelerator
         open(
           env,
           DittoSubgraphSlot.WARP_NETWORK,
@@ -302,18 +298,55 @@ class TalkingHeadRenderer(
             warp.writeInput(0, portrait.fS)
             warp.writeInput(2, src.xS)
 
-            // CRITICAL Tensor G6 / OpenCL thread affinity: BOTH warp and decoder MUST execute on
-            // the same thread that created `env` and `decoder` (`clipstudio-talkinghead`).
-            // Pipeline ONLY pure-CPU RGB->ARGB + JPEG/PNG encode + disk I/O on the worker thread.
+            // 3-stage concurrent pipeline:
+            //   1) `clipstudio-talkinghead-warp` (pure CPU XNNPACK): runs warp_network on frame i+1
+            //   2) `clipstudio-talkinghead` (THIS creator thread, strict OpenCL affinity): runs GPU decoder_stitch on frame i
+            //   3) `clipstudio-talkinghead-io`: runs RGB->ARGB + PNG/JPEG write on frame i-1
+            // Keeping decoder strictly on its creator thread eliminates Tensor G6 / Mali OpenCL SIGSEGV
+            // while overlapping CPU warp with GPU decoder cuts wall-clock render time nearly in half.
+            val warpExec = Executors.newSingleThreadExecutor { r ->
+              Thread(r, "clipstudio-talkinghead-warp").apply { isDaemon = true }
+            }
             val pipeExec = Executors.newSingleThreadExecutor { r ->
               Thread(r, "clipstudio-talkinghead-io").apply { isDaemon = true }
             }
+            val warpQueue = java.util.concurrent.ArrayBlockingQueue<PendingWarp>(2)
+            val warpEndSentinel = PendingWarp(-1, -1, END_OF_STREAM)
             val queue = java.util.concurrent.ArrayBlockingQueue<PendingFrame>(2)
             val endSentinel = PendingFrame(-1, -1, END_OF_STREAM)
             val workerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
             val workerCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             val workerBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             var producerCompleted = false
+
+            val warpWorker = warpExec.submit(
+              Runnable {
+                try {
+                  for (item in prepared) {
+                    val d0 = DittoHostMath.splitMotion(item.motion, 0)
+                    for (i in 0 until item.n) {
+                      if (workerCancelled.get() || workerError.get() != null) return@Runnable
+                      val row = item.blink[i % item.blink.size]
+                      val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
+                      val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(item.motion, i), d0, deltaEye, scaleRatio)
+                      for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
+                      val feat = warp.executeSingleInput(1, xD)[0]
+                      val pendingWarp = PendingWarp(item.index, i, feat)
+                      while (!warpQueue.offer(pendingWarp, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        if (workerCancelled.get() || workerError.get() != null) return@Runnable
+                      }
+                    }
+                  }
+                } catch (t: Throwable) {
+                  workerError.compareAndSet(null, t)
+                } finally {
+                  while (!workerCancelled.get()) {
+                    if (warpQueue.offer(warpEndSentinel, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+                  }
+                }
+              },
+            )
+
             val worker = pipeExec.submit(
               Runnable {
                 var globalDone = 0
@@ -339,23 +372,16 @@ class TalkingHeadRenderer(
               },
             )
             try {
-              for (item in prepared) {
-                val d0 = DittoHostMath.splitMotion(item.motion, 0)
-                for (i in 0 until item.n) {
-                  ctx.ensureActive()
+              while (true) {
+                ctx.ensureActive()
+                workerError.get()?.let { throw it }
+                val pw = warpQueue.poll(250, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                if (pw === warpEndSentinel) break
+                val rgb = decoder.execute(pw.feat)[0]
+                val pending = PendingFrame(pw.itemIndex, pw.frameIndex, rgb)
+                while (!queue.offer(pending, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                   workerError.get()?.let { throw it }
-                  val row = item.blink[i % item.blink.size]
-                  val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
-                  val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(item.motion, i), d0, deltaEye, scaleRatio)
-                  for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
-                  val feat = warp.executeSingleInput(1, xD)[0]
                   ctx.ensureActive()
-                  val rgb = decoder.execute(feat)[0]
-                  val pending = PendingFrame(item.index, i, rgb)
-                  while (!queue.offer(pending, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    workerError.get()?.let { throw it }
-                    ctx.ensureActive()
-                  }
                 }
               }
               producerCompleted = true
@@ -366,11 +392,22 @@ class TalkingHeadRenderer(
                 }
               } else {
                 workerCancelled.set(true)
+                warpQueue.clear()
+                warpQueue.offer(warpEndSentinel)
                 queue.clear()
                 queue.offer(endSentinel)
+                warpWorker.cancel(true)
                 worker.cancel(true)
               }
+              warpExec.shutdown()
               pipeExec.shutdown()
+              val warpFinished = runCatching { warpWorker.get(15, java.util.concurrent.TimeUnit.SECONDS) }.isSuccess
+              if (!warpFinished) {
+                workerCancelled.set(true)
+                warpWorker.cancel(true)
+                warpExec.shutdownNow()
+                runCatching { warpExec.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS) }
+              }
               val finished = runCatching {
                 if (producerCompleted && workerError.get() == null) {
                   worker.get()
@@ -753,6 +790,12 @@ class TalkingHeadRenderer(
     var motion: FloatArray = FloatArray(0),
     var motionWindows: Int = 0,
     var blink: IntArray = IntArray(0),
+  )
+
+  private class PendingWarp(
+    val itemIndex: Int,
+    val frameIndex: Int,
+    val feat: FloatArray,
   )
 
   private class PendingFrame(
