@@ -64,6 +64,9 @@ import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmSamplerConfig
 import com.clipstudio.core.model.LlmTokenEvent
 import com.clipstudio.core.model.MotionPreference
+import com.clipstudio.core.model.OperationAction
+import com.clipstudio.core.model.OperationPhase
+import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StoryBeat
 import com.clipstudio.core.model.StudioNavKey
@@ -341,12 +344,12 @@ class Tier2BoundaryF01ToF04Test {
 
   @Test
   fun t2_f02_02_popBackAtStackSize1AndDuplicatePushGuarded() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     assertFalse(controller.popBack())
     assertEquals(1, controller.size)
-    assertEquals(StudioNavKey.Library, controller.current)
+    assertEquals(StudioNavKey.Home, controller.current)
 
     controller.push(StudioNavKey.Editor("clip-1"))
     controller.push(StudioNavKey.Editor("clip-1"))
@@ -360,7 +363,7 @@ class Tier2BoundaryF01ToF04Test {
     assertTrue(controller.popBack())
     assertFalse(controller.popBack())
     assertEquals(1, controller.size)
-    assertEquals(StudioNavKey.Library, controller.current)
+    assertEquals(StudioNavKey.Home, controller.current)
   }
 
   @Test
@@ -409,7 +412,7 @@ class Tier2BoundaryF01ToF04Test {
               androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator(),
             ),
             entryProvider = androidx.navigation3.runtime.entryProvider {
-              entry<StudioNavKey.Library> {
+              entry<StudioNavKey.Home> {
                 LibraryScreenContent(
                   uiState = LibraryUiState(clips = StudioSeedCatalog.starterClips(), isLoading = false),
                   onOpenClip = {},
@@ -682,8 +685,12 @@ class Tier2BoundaryF01ToF04Test {
       "Filtered empty Library state must not keep the previous clips on screen",
       composeRule.onAllNodesWithTag("clip_card_clip-user-solar").fetchSemanticsNodes().isEmpty(),
     )
-    composeRule.onNodeWithTag("empty_library_spark_button").assertIsDisplayed().performClick()
-    assertTrue("The empty state must offer the create action", newSparkTriggered)
+    assertTrue(
+      "The empty state must not add a second Generate next to the create card",
+      composeRule.onAllNodesWithTag("empty_library_spark_button").fetchSemanticsNodes().isEmpty(),
+    )
+    composeRule.onNodeWithTag("header_new_spark_button").assertIsDisplayed().performClick()
+    assertTrue("The create card owns the one create action", newSparkTriggered)
   }
 
   @Test
@@ -796,6 +803,13 @@ class Tier2BoundaryF01ToF04Test {
             draftClipId = clip.id,
             ideaInput = clip.ideaPrompt,
             isGeneratingBeats = true,
+            generateOperation = OperationRecord(
+              id = "op-generate-fallback",
+              targetRevision = clip.id,
+              phase = OperationPhase.PENDING,
+              verb = "Writing four beats…",
+              allowedActions = setOf(OperationAction.CANCEL),
+            ),
             engineState = LlmEngineState(
               isReady = false,
               mode = LlmEngineMode.STRUCTURED_FALLBACK,
@@ -830,7 +844,8 @@ class Tier2BoundaryF01ToF04Test {
     )
     // The create surface stays usable while the fallback engine streams.
     composeRule.onNodeWithTag("spark_idea_input").assertIsDisplayed()
-    composeRule.onNodeWithTag("spark_cancel_button").assertIsDisplayed()
+    // Cancelling is offered by the one operation presenter, never by a feature-owned control.
+    composeRule.onNodeWithTag("operation_action_cancel").assertIsDisplayed()
   }
 
   @Test

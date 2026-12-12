@@ -5,63 +5,35 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Face
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -75,41 +47,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StudioHairlineCard
-import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
-import com.clipstudio.core.designsystem.components.WaveformVisualizer
+import com.clipstudio.core.designsystem.components.StudioCompactAction
+import com.clipstudio.core.designsystem.components.StudioDestructiveAction
+import com.clipstudio.core.designsystem.components.StudioField
+import com.clipstudio.core.designsystem.components.StudioMicRecordButton
+import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioReturnAction
+import com.clipstudio.core.designsystem.components.StudioTextAction
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabs
 import com.clipstudio.core.designsystem.components.formatTimecode
-import com.clipstudio.core.designsystem.theme.ChartreuseElectric
+import com.clipstudio.core.designsystem.icons.StudioGlyphs
+import com.clipstudio.core.designsystem.icons.StudioIcon
+import com.clipstudio.core.designsystem.operation.OperationPlacement
+import com.clipstudio.core.designsystem.operation.StudioOperationPresenter
 import com.clipstudio.core.designsystem.theme.LocalStudioBottomBarClearance
-import com.clipstudio.core.designsystem.theme.StudioDanger
-import com.clipstudio.core.designsystem.theme.StudioInfo
-import com.clipstudio.core.designsystem.theme.StudioSpacing
-import com.clipstudio.core.designsystem.theme.StudioSuccess
-import com.clipstudio.core.designsystem.theme.StudioWarning
+import com.clipstudio.core.designsystem.theme.StudioRadius
+import com.clipstudio.core.designsystem.theme.StudioSize
+import com.clipstudio.core.designsystem.theme.StudioSpace
+import com.clipstudio.core.designsystem.theme.StudioType
+import com.clipstudio.core.designsystem.theme.studioColors
 import com.clipstudio.core.media.audio.OnDeviceTtsEngine
 import com.clipstudio.core.media.audio.VoiceRecorderEngine
 import com.clipstudio.core.media.audio.VoiceRecorderState
@@ -125,13 +108,14 @@ import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.ActivePipelinePhase
 import com.clipstudio.core.model.AudioGenEngineState
-import com.clipstudio.core.model.AudioSynthesisRequest
 import com.clipstudio.core.model.AvatarAccelerator
-import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.BundleDiskStatus
+import com.clipstudio.core.model.AudioSynthesisRequest
 import com.clipstudio.core.model.CreatorCloneProfile
-import com.clipstudio.core.model.DittoSubgraphSlot
 import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.model.OperationAction
+import com.clipstudio.core.model.OperationPhase
+import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.VideoAvatarHarnessState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -153,74 +137,430 @@ import java.io.FileOutputStream
 import java.util.Locale
 import javax.inject.Inject
 
-enum class CloneStudioTab(val label: String) {
-  VOICE("1. Voice Clone"),
-  VIDEO("2. Video Clone"),
+/**
+ * The seven creator-setup states of the story, entries 009 to 015.
+ *
+ * The step is the single source of truth for what the screen shows. The tab only says which of
+ * the two Clones tabs is on top.
+ */
+enum class CreatorSetupStep(val entry: String) {
+  /** 009 - read the sentence and record a sample. */
+  VOICE_SAMPLE("009"),
+
+  /** 010 - the recorder is running: elapsed time and the real input level. */
+  RECORDING("010"),
+
+  /** 011 - name the voice and save it. */
+  NAME_AND_SAVE("011"),
+
+  /** 012 - choose a portrait. */
+  CHOOSE_PORTRAIT("012"),
+
+  /** 013 - the camera with a face guide. */
+  CAMERA("013"),
+
+  /** 014 - check the crop and commit the portrait. */
+  CROP("014"),
+
+  /** 015 - check the voice and portrait together. */
+  AUDITION("015"),
 }
 
-data class CloneStudioUiState(
-  val selectedTab: CloneStudioTab = CloneStudioTab.VOICE,
-  val cloneProfile: CreatorCloneProfile = CreatorCloneProfile(),
-  val recorderState: VoiceRecorderState = VoiceRecorderState(),
-  val audioEngineState: AudioGenEngineState = AudioGenEngineState(),
-  val hasNeuralSpeakerEncoder: Boolean = false,
-  val bundleReadiness: Map<NeuralVoiceOption, BundleDiskStatus?> = emptyMap(),
-  val selectedVoiceEngine: NeuralVoiceOption = NeuralVoiceOption.MING_3_0,
-  val calibrationTranscript: String = DEFAULT_CALIBRATION_SCRIPT,
-  val stagedVoiceWavPath: String? = null,
-  val testPhrase: String = DEFAULT_TEST_PHRASE,
-  val lastSynthesizedTestWavPath: String? = null,
-  val isEnrollingVoice: Boolean = false,
-  val isSynthesizingTest: Boolean = false,
-  val voiceStatusMessage: String? = null,
-  val voiceCloneProgress: Float? = null,
-  /** Cloning model files not on this phone; checked before the user is asked to record. */
-  val missingVoiceCloneFiles: List<String> = emptyList(),
-  // Video clone state
-  val dittoState: VideoAvatarHarnessState = VideoAvatarHarnessState(),
-  val dittoBundleStatus: BundleDiskStatus? = null,
-  val activePhase: ActivePipelinePhase = ActivePipelinePhase.IDLE,
-  val selectedAccelerator: AvatarAccelerator = AvatarAccelerator.GPU,
-  val isCameraActive: Boolean = false,
-  val isCapturingSelfie: Boolean = false,
-  val isEnrollingAvatar: Boolean = false,
-  val isPreviewingTalkingAvatar: Boolean = false,
-  val portraitCropBitmap: Bitmap? = null,
-  val drivenAvatarBitmap: Bitmap? = null,
-  val faceDetectedInCrop: Boolean? = null,
-  val avatarStatusMessage: String? = null,
-  val voiceError: String? = null,
-  val avatarError: String? = null,
-  /** The creator asked for a different photo; the current avatar stays until a new one is built. */
-  val isReplacingAvatar: Boolean = false,
-) {
-  /** A voice counts as cloned only once it has been encoded for the speech model. */
-  val isVoiceCloned: Boolean
-    get() = cloneProfile.hasVoiceClone && cloneProfile.voiceUsesNeuralEncoder
+/** The two Clones tabs. */
+enum class CloneStudioTab(val label: String) {
+  VOICE("Voice"),
+  AVATAR("Avatar"),
 
-  val activeVoiceSamplePath: String?
-    get() = stagedVoiceWavPath?.takeIf { it.isNotBlank() }
-      ?: cloneProfile.voiceRefWavPath?.takeIf { it.isNotBlank() }
+  /** @deprecated the video clone tab is the avatar tab now. */
+  @Deprecated("Use AVATAR")
+  VIDEO("Avatar"),
+}
 
-  val driveableAudioPath: String?
-    get() = lastSynthesizedTestWavPath?.takeIf { it.isNotBlank() }
-      ?: cloneProfile.voiceRefWavPath?.takeIf { it.isNotBlank() }
-      ?: stagedVoiceWavPath?.takeIf { it.isNotBlank() }
+/** The tabs the screen shows. */
+val CLONE_STUDIO_TABS: List<CloneStudioTab> = listOf(CloneStudioTab.VOICE, CloneStudioTab.AVATAR)
 
-  companion object {
-    const val MIN_SAMPLE_MS = 4_000L
-    const val MAX_SAMPLE_MS = 10_000L
-    const val DEFAULT_CALIBRATION_SCRIPT =
-      "Hi, I am recording my studio voice sample for AiClipStudio. Clear pacing and steady breath capture my natural tone cleanly."
-    const val DEFAULT_TEST_PHRASE =
-      "Breaking tonight: night commuter trains now run one hundred percent on banked midday solar energy."
+/**
+ * The distinct steps an imported or captured asset passes through.
+ *
+ * "File copied", "verified", "selected" and "applied" are separate facts and are shown as
+ * separate steps, never collapsed into one "done".
+ */
+enum class AssetTransferStep {
+  NONE,
+  COPIED,
+  VERIFIED,
+  SELECTED,
+  APPLIED,
+}
+
+/** The microphone permission as this screen sees it. */
+enum class MicPermissionState {
+  UNKNOWN,
+  GRANTED,
+  DENIED,
+}
+
+/** Formats a duration in seconds. Plain Kotlin, so it is testable without a device. */
+object VoiceSampleFormat {
+  fun seconds(ms: Long): String = String.format(Locale.US, "%.1f s", ms / 1000f)
+}
+
+/**
+ * What makes a voice sample usable.
+ *
+ * Save Voice stays unavailable until a valid recording or import exists, and the reason is
+ * always next to the action.
+ */
+object VoiceCaptureValidity {
+  const val MIN_SAMPLE_MS = 4_000L
+  const val MAX_SAMPLE_MS = 10_000L
+
+  fun isUsable(durationMs: Long): Boolean = durationMs in MIN_SAMPLE_MS..MAX_SAMPLE_MS
+
+  /** The explanation shown under an unavailable Save Voice. Null when the take is usable. */
+  fun unavailableReason(durationMs: Long, hasTake: Boolean): String? = when {
+    !hasTake || durationMs <= 0L -> "Record or import a take first."
+    durationMs < MIN_SAMPLE_MS ->
+      "That take is ${VoiceSampleFormat.seconds(durationMs)}. Read the whole sentence, at least 4 seconds."
+    durationMs > MAX_SAMPLE_MS ->
+      "That take is ${VoiceSampleFormat.seconds(durationMs)}. Keep it under 10 seconds."
+    else -> null
   }
 }
 
+/** What the recorder may do after a permission event. */
+data class MicPermissionDecision(
+  val state: MicPermissionState,
+  val requestPermission: Boolean,
+  val startRecording: Boolean,
+  val offerSettings: Boolean,
+  val message: String?,
+)
+
+/**
+ * The microphone permission state machine.
+ *
+ * The microphone is asked for just in time, on the tap of the record control. A grant never
+ * starts the recorder: the person taps again. Coming back from the system settings restores the
+ * recorder to idle and never resumes a recording on its own.
+ */
+object MicPermissionFlow {
+  const val DENIED_MESSAGE =
+    "Microphone access is needed to record a voice sample. Open app settings to allow it."
+
+  /** The tap on the record control. */
+  fun onRecordTap(state: MicPermissionState): MicPermissionDecision = when (state) {
+    MicPermissionState.GRANTED ->
+      MicPermissionDecision(MicPermissionState.GRANTED, false, true, false, null)
+    else ->
+      MicPermissionDecision(state, true, false, false, null)
+  }
+
+  /** The answer to the system permission dialog. */
+  fun onRequestResult(granted: Boolean): MicPermissionDecision =
+    if (granted) {
+      MicPermissionDecision(MicPermissionState.GRANTED, false, false, false, null)
+    } else {
+      MicPermissionDecision(MicPermissionState.DENIED, false, false, true, DENIED_MESSAGE)
+    }
+
+  /** Coming back to the screen: the recorder is idle again. */
+  fun onResume(granted: Boolean): MicPermissionDecision =
+    if (granted) {
+      MicPermissionDecision(MicPermissionState.GRANTED, false, false, false, null)
+    } else {
+      MicPermissionDecision(MicPermissionState.DENIED, false, false, true, DENIED_MESSAGE)
+    }
+}
+
+/**
+ * One slow action at a time.
+ *
+ * A repeat tap on a slow action never starts a second operation, and a completion that belongs
+ * to another operation or another revision is stale and is ignored.
+ */
+object OperationDedupe {
+  fun canStart(current: OperationRecord?): Boolean = current?.isActive != true
+
+  fun isStaleCompletion(active: OperationRecord?, completionId: String, completionRevision: String): Boolean =
+    active == null || active.id != completionId || active.targetRevision != completionRevision
+}
+
+/** A crop rectangle in source pixels. Plain integers, so the maths needs no device. */
+data class PortraitFrame(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+  val width: Int get() = right - left
+  val height: Int get() = bottom - top
+}
+
+/**
+ * The framing maths for the crop state.
+ *
+ * Maya aligns the crop so her eyes and mouth stay inside the frame. The face frame is moved by
+ * a pan and clamped inside the source, so the crop can never leave the photo.
+ */
+object PortraitFraming {
+  fun pan(base: PortraitFrame, panX: Int, panY: Int, sourceWidth: Int, sourceHeight: Int): PortraitFrame {
+    val side = base.width.coerceAtMost(minOf(sourceWidth, sourceHeight)).coerceAtLeast(1)
+    val maxLeft = (sourceWidth - side).coerceAtLeast(0)
+    val maxTop = (sourceHeight - side).coerceAtLeast(0)
+    val left = (base.left + panX).coerceIn(0, maxLeft)
+    val top = (base.top + panY).coerceIn(0, maxTop)
+    return PortraitFrame(left, top, left + side, top + side)
+  }
+}
+
+/**
+ * The creator version a project keeps a reference to.
+ *
+ * The id names the exact voice and portrait that were chosen, so a project can point at the
+ * creator version it was built with.
+ */
+data class CreatorVersionRef(
+  val id: String,
+  val profileId: String,
+  val voiceRefWavPath: String?,
+  val portraitPngPath: String?,
+  val createdAtMs: Long,
+) {
+  companion object {
+    fun create(
+      profileId: String,
+      voiceRefWavPath: String?,
+      portraitPngPath: String?,
+      createdAtMs: Long,
+    ): CreatorVersionRef =
+      CreatorVersionRef(
+        id = "$profileId@$createdAtMs",
+        profileId = profileId,
+        voiceRefWavPath = voiceRefWavPath,
+        portraitPngPath = portraitPngPath,
+        createdAtMs = createdAtMs,
+      )
+  }
+}
+
+/** Where a creator change may be written. */
+data class CreatorWriteScope(
+  val writesGlobalCreator: Boolean,
+  val writesProjectReference: Boolean,
+)
+
+/**
+ * The audition is a preview, never a write.
+ *
+ * A project audition shows the saved voice with the saved portrait. It never overwrites the
+ * global avatar and it never changes the creator reference the project already stores.
+ */
+object AuditionIsolation {
+  val PROJECT_AUDITION = CreatorWriteScope(writesGlobalCreator = false, writesProjectReference = false)
+  val PORTRAIT_COMMIT = CreatorWriteScope(writesGlobalCreator = true, writesProjectReference = true)
+}
+
+/** The Clones tab a setup step belongs to. */
+fun tabForStep(step: CreatorSetupStep): CloneStudioTab = when (step) {
+  CreatorSetupStep.VOICE_SAMPLE,
+  CreatorSetupStep.RECORDING,
+  CreatorSetupStep.NAME_AND_SAVE,
+  -> CloneStudioTab.VOICE
+  CreatorSetupStep.CHOOSE_PORTRAIT,
+  CreatorSetupStep.CAMERA,
+  CreatorSetupStep.CROP,
+  CreatorSetupStep.AUDITION,
+  -> CloneStudioTab.AVATAR
+}
+
+/**
+ * The next step of an asset transfer.
+ *
+ * "File copied", "verified", "selected" and "applied" are separate facts: the steps never skip
+ * and the last one stays the last one.
+ */
+fun nextTransferStep(step: AssetTransferStep): AssetTransferStep = when (step) {
+  AssetTransferStep.NONE -> AssetTransferStep.COPIED
+  AssetTransferStep.COPIED -> AssetTransferStep.VERIFIED
+  AssetTransferStep.VERIFIED -> AssetTransferStep.SELECTED
+  AssetTransferStep.SELECTED -> AssetTransferStep.APPLIED
+  AssetTransferStep.APPLIED -> AssetTransferStep.APPLIED
+}
+
+/** The plain-text step a transfer has reached. */
+fun voiceTransferLabel(step: AssetTransferStep): String? = when (step) {
+  AssetTransferStep.NONE -> null
+  AssetTransferStep.COPIED -> "File copied."
+  AssetTransferStep.VERIFIED -> "Audio verified."
+  AssetTransferStep.SELECTED -> "Selected as your take."
+  AssetTransferStep.APPLIED -> "Voice saved."
+}
+
+fun portraitTransferLabel(step: AssetTransferStep): String? = when (step) {
+  AssetTransferStep.NONE -> null
+  AssetTransferStep.COPIED -> "Photo copied."
+  AssetTransferStep.VERIFIED -> "Face found."
+  AssetTransferStep.SELECTED -> "Selected for cropping."
+  AssetTransferStep.APPLIED -> "Portrait saved."
+}
+
+/**
+ * Everything the creator setup screen shows.
+ *
+ * The state carries the step, the assets and the one operation record per slow action. It never
+ * carries a label, a chip or a badge: the screen renders plain text, icons and thin lines.
+ */
+data class CloneStudioUiState(
+  val selectedTab: CloneStudioTab = CloneStudioTab.VOICE,
+  val step: CreatorSetupStep = CreatorSetupStep.VOICE_SAMPLE,
+  val cloneProfile: CreatorCloneProfile = CreatorCloneProfile(),
+  val recorderState: VoiceRecorderState = VoiceRecorderState(),
+  val voiceName: String = "",
+  val stagedVoiceWavPath: String? = null,
+  val stagedVoiceDurationMs: Long = 0L,
+  val voiceTransferStep: AssetTransferStep = AssetTransferStep.NONE,
+  val micPermission: MicPermissionState = MicPermissionState.UNKNOWN,
+  val voiceOperation: OperationRecord? = null,
+  val portraitOperation: OperationRecord? = null,
+  val auditionOperation: OperationRecord? = null,
+  val portraitTransferStep: AssetTransferStep = AssetTransferStep.NONE,
+  val portraitSource: Bitmap? = null,
+  val portraitBaseFrame: PortraitFrame? = null,
+  val portraitFrame: PortraitFrame? = null,
+  val portraitPanX: Int = 0,
+  val portraitPanY: Int = 0,
+  val portraitPreview: Bitmap? = null,
+  val savedPortrait: Bitmap? = null,
+  val faceDetected: Boolean? = null,
+  val isCameraActive: Boolean = false,
+  val isCapturingSelfie: Boolean = false,
+  val creatorVersion: CreatorVersionRef? = null,
+  val projectCreatorVersionId: String? = null,
+  val auditionSamplePath: String? = null,
+  val drivenAvatarBitmap: Bitmap? = null,
+  val isAuditioning: Boolean = false,
+  val message: String? = null,
+  val errorMessage: String? = null,
+  val revision: Int = 0,
+  val setupClipId: String? = null,
+  val setupReturnLabel: String? = null,
+  // ---- legacy fields, kept only so the journey previews still compile ----------------------
+  /** @deprecated the speech engine lives in Settings now. */
+  @Deprecated("The speech engine moved to Settings")
+  val audioEngineState: AudioGenEngineState = AudioGenEngineState(),
+  /** @deprecated the speech engine lives in Settings now. */
+  @Deprecated("The speech engine moved to Settings")
+  val bundleReadiness: Map<NeuralVoiceOption, BundleDiskStatus?> = emptyMap(),
+  /** @deprecated use [message]. */
+  @Deprecated("Use message")
+  val voiceStatusMessage: String? = null,
+  /** @deprecated use [auditionSamplePath]. */
+  @Deprecated("Use auditionSamplePath")
+  val lastSynthesizedTestWavPath: String? = null,
+  /** @deprecated the avatar runtime state is not part of the creator setup any more. */
+  @Deprecated("The avatar runtime state is not part of the creator setup")
+  val dittoState: VideoAvatarHarnessState = VideoAvatarHarnessState(),
+  /** @deprecated the model manager owns the bundle state now. */
+  @Deprecated("The model manager owns the bundle state")
+  val dittoBundleStatus: BundleDiskStatus? = null,
+  /** @deprecated use [savedPortrait]. */
+  @Deprecated("Use savedPortrait")
+  val portraitCropBitmap: Bitmap? = null,
+  /** @deprecated use [faceDetected]. */
+  @Deprecated("Use faceDetected")
+  val faceDetectedInCrop: Boolean? = null,
+  /** @deprecated use [message]. */
+  @Deprecated("Use message")
+  val avatarStatusMessage: String? = null,
+  /** @deprecated the model manager owns the model readiness now. */
+  @Deprecated("The model manager owns the model readiness")
+  val missingVoiceCloneFiles: List<String> = emptyList(),
+  /** @deprecated the enrollment progress is presented by the operation record now. */
+  @Deprecated("The enrollment progress is presented by the operation record")
+  val voiceCloneProgress: Float? = null,
+  /** @deprecated the speech engine lives in Settings now. */
+  @Deprecated("The speech engine moved to Settings")
+  val selectedVoiceEngine: NeuralVoiceOption = NeuralVoiceOption.MING_3_0,
+  /** @deprecated the model manager owns the model readiness now. */
+  @Deprecated("The model manager owns the model readiness")
+  val hasNeuralSpeakerEncoder: Boolean = false,
+) {
+  val hasStagedVoiceTake: Boolean get() = !stagedVoiceWavPath.isNullOrBlank()
+
+  val hasUsableVoiceTake: Boolean
+    get() = hasStagedVoiceTake && VoiceCaptureValidity.isUsable(stagedVoiceDurationMs)
+
+  val hasSavedVoice: Boolean get() = cloneProfile.hasVoiceClone
+
+  val hasSavedPortrait: Boolean get() = cloneProfile.hasVideoClone
+
+  val isInClipSetup: Boolean get() = !setupClipId.isNullOrBlank()
+
+  /**
+   * The creator is ready when the voice, the portrait and the creator version exist.
+   *
+   * In a clip setup the creator version reference also has to be in the project before the
+   * creator can be used in that clip.
+   */
+  val isCreatorReady: Boolean
+    get() = hasSavedVoice && hasSavedPortrait && creatorVersion != null &&
+      (projectCreatorVersionId != null || !isInClipSetup)
+
+  /** @deprecated the enrollment is presented by the operation record now. */
+  @Deprecated("The enrollment is presented by the operation record")
+  val isEnrollingVoice: Boolean
+    get() = voiceOperation?.isActive == true
+
+  /** @deprecated use [errorMessage]. */
+  @Deprecated("Use errorMessage")
+  val voiceError: String?
+    get() = errorMessage
+
+  /** @deprecated use [errorMessage]. */
+  @Deprecated("Use errorMessage")
+  val avatarError: String?
+    get() = errorMessage
+
+  /** @deprecated the enrollment is presented by the operation record now. */
+  @Deprecated("The enrollment is presented by the operation record")
+  val isEnrollingAvatar: Boolean
+    get() = portraitOperation?.isActive == true
+
+  /** @deprecated the audition replaces the talking preview. */
+  @Deprecated("The audition replaces the talking preview")
+  val isPreviewingTalkingAvatar: Boolean
+    get() = isAuditioning
+
+  val voiceNameToShow: String
+    get() = voiceName.ifBlank {
+      cloneProfile.voiceDisplayName.takeIf { it.isNotBlank() && it != UNNAMED_VOICE } ?: ""
+    }
+
+  val saveVoiceUnavailableReason: String?
+    get() = VoiceCaptureValidity.unavailableReason(stagedVoiceDurationMs, hasStagedVoiceTake)
+
+  val activeVoiceSamplePath: String?
+    get() = stagedVoiceWavPath ?: cloneProfile.voiceRefWavPath
+
+  companion object {
+    const val UNNAMED_VOICE = "My Voice Clone"
+
+    /** @deprecated the sentence the creator reads is now fixed by the story. */
+    @Deprecated("Use READ_ALOUD_SENTENCE")
+    const val DEFAULT_CALIBRATION_SCRIPT =
+      "My train leaves at sunset, just as the city lights come on."
+    const val READ_ALOUD_SENTENCE = DEFAULT_CALIBRATION_SCRIPT
+    const val AUDITION_SENTENCE = "This train runs on sunshine."
+  }
+}
+
+/**
+ * The creator setup screen.
+ *
+ * The ViewModel owns the assets and the one operation record per slow action. It never renders
+ * anything itself and it never starts a second operation for the same request.
+ */
 @HiltViewModel
 class CloneStudioViewModel @Inject constructor(
   @ApplicationContext private val appContext: Context,
   private val creatorCloneStore: CreatorCloneStore,
+  private val clipRepository: ClipRepository? = null,
   private val voiceRecorder: VoiceRecorderEngine,
   private val ttsEngine: OnDeviceTtsEngine,
   private val audioGenEngine: AudioGenEngine,
@@ -236,7 +576,7 @@ class CloneStudioViewModel @Inject constructor(
   private var lastLoadedPortraitPath: String? = null
   private var previewLoopJob: Job? = null
   private var isStoppingRecording: Boolean = false
-  private var pendingVoiceDisplayName: String? = null
+  private var pendingImportRetry: Uri? = null
 
   init {
     refreshHardwareReadiness()
@@ -244,18 +584,7 @@ class CloneStudioViewModel @Inject constructor(
       combine(
         creatorCloneStore.profile,
         voiceRecorder.state,
-        audioGenEngine.state,
-        dittoHarness.state,
-        memoryOrchestrator.phase,
-      ) { profile, rec, audioState, dittoState, phase ->
-        listOf(profile, rec, audioState, dittoState, phase)
-      }.collect { tuple ->
-        val profile = tuple[0] as CreatorCloneProfile
-        val rec = tuple[1] as VoiceRecorderState
-        val audioState = tuple[2] as AudioGenEngineState
-        val dittoState = tuple[3] as VideoAvatarHarnessState
-        val phase = tuple[4] as ActivePipelinePhase
-
+      ) { profile, rec -> profile to rec }.collect { (profile, rec) ->
         val finishedTake = rec.lastRecordedTake
         val stagedFromRecorder = if (
           finishedTake != null &&
@@ -264,16 +593,16 @@ class CloneStudioViewModel @Inject constructor(
           finishedTake.filePath != lastHandledRecordedPath
         ) {
           lastHandledRecordedPath = finishedTake.filePath
-          finishedTake.filePath
+          finishedTake
         } else {
           null
         }
 
         val enrolledPortraitPath = profile.avatarPortraitPngPath?.takeIf { File(it).isFile }
-        val loadedPortrait = if (
+        val savedPortrait = if (
           enrolledPortraitPath != null &&
           enrolledPortraitPath != lastLoadedPortraitPath &&
-          _uiState.value.portraitCropBitmap == null
+          _uiState.value.savedPortrait == null
         ) {
           lastLoadedPortraitPath = enrolledPortraitPath
           withContext(Dispatchers.IO) {
@@ -283,102 +612,104 @@ class CloneStudioViewModel @Inject constructor(
           null
         }
 
-        if (rec.isRecording && rec.elapsedMs >= CloneStudioUiState.MAX_SAMPLE_MS) {
+        if (rec.isRecording && rec.elapsedMs >= VoiceCaptureValidity.MAX_SAMPLE_MS) {
           stopRecordingSafely()
         }
 
-        _uiState.update { current ->
-          current.copy(
+        _uiState.update { currentState ->
+          currentState.copy(
             cloneProfile = profile,
             recorderState = rec,
-            audioEngineState = audioState,
-            voiceCloneProgress = audioState.voiceEnrollProgress,
-            dittoState = dittoState,
-            activePhase = phase,
-            stagedVoiceWavPath = stagedFromRecorder ?: current.stagedVoiceWavPath ?: profile.voiceRefWavPath,
-            calibrationTranscript = if (
-              current.calibrationTranscript == CloneStudioUiState.DEFAULT_CALIBRATION_SCRIPT &&
-              profile.voiceRefTranscript.isNotBlank()
-            ) {
-              profile.voiceRefTranscript
+            stagedVoiceWavPath = stagedFromRecorder?.filePath ?: currentState.stagedVoiceWavPath,
+            stagedVoiceDurationMs = stagedFromRecorder?.durationMs ?: currentState.stagedVoiceDurationMs,
+            savedPortrait = savedPortrait ?: currentState.savedPortrait,
+            step = if (stagedFromRecorder != null && currentState.step == CreatorSetupStep.RECORDING) {
+              CreatorSetupStep.NAME_AND_SAVE
             } else {
-              current.calibrationTranscript
+              currentState.step
             },
-            portraitCropBitmap = loadedPortrait ?: current.portraitCropBitmap,
-            faceDetectedInCrop = if (loadedPortrait != null) profile.avatarFaceDetected else current.faceDetectedInCrop,
           )
         }
       }
     }
   }
 
-  fun refreshHardwareReadiness() {
-    viewModelScope.launch {
-      val (readiness, dittoBundle, subgraphs, hasEncoder) = withContext(Dispatchers.IO) {
-        val voiceMap = NeuralVoiceOption.entries.associateWith { option ->
-          val bundleId = when (option) {
-            NeuralVoiceOption.SYSTEM_TTS -> null
-            NeuralVoiceOption.MING_3_0 -> ModelHarnessRegistry.BUNDLE_MING_TTS
-            NeuralVoiceOption.QWEN3_TTS -> {
-              if (harnessRegistry.inspectBundleOnDisk(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B).ready) {
-                ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B
-              } else {
-                ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT
-              }
-            }
-          }
-          bundleId?.let { harnessRegistry.inspectBundleOnDisk(it) }
-        }
-        val ditto = harnessRegistry.inspectBundleOnDisk(ModelHarnessRegistry.BUNDLE_DITTO_LITERT)
-        val subs = dittoHarness.inspectSubgraphs()
-        val enc = audioGenEngine.hasNeuralSpeakerEncoder()
-        listOf(voiceMap, ditto, subs, enc)
-      }
-      @Suppress("UNCHECKED_CAST")
-      val voiceMap = readiness as Map<NeuralVoiceOption, BundleDiskStatus?>
-      val dittoStatus = dittoBundle as BundleDiskStatus
-      val encoderPresent = hasEncoder as Boolean
-      _uiState.update { current ->
-        current.copy(
-          bundleReadiness = voiceMap,
-          dittoBundleStatus = dittoStatus,
-          hasNeuralSpeakerEncoder = encoderPresent,
-          missingVoiceCloneFiles = if (encoderPresent) emptyList() else listOf("voice cloning model"),
-        )
-      }
-    }
+  // ---- setup context --------------------------------------------------------------------
+
+  /** The clip this setup belongs to, or null for the standalone Clones tab. */
+  fun beginSetup(clipId: String?, returnLabel: String?) {
+    _uiState.update { it.copy(setupClipId = clipId, setupReturnLabel = returnLabel) }
   }
 
   fun selectTab(tab: CloneStudioTab) {
-    _uiState.update { it.copy(selectedTab = tab) }
-  }
-
-  fun selectTabByIndex(index: Int) {
-    val tab = if (index == 1) CloneStudioTab.VIDEO else CloneStudioTab.VOICE
-    _uiState.update { it.copy(selectedTab = tab) }
-  }
-
-  fun updateVoiceDisplayName(displayName: String) {
-    val clean = displayName.trim().ifBlank { "My Voice Clone" }
-    pendingVoiceDisplayName = clean
-    viewModelScope.launch {
-      creatorCloneStore.updateVoiceDisplayName(clean)
+    _uiState.update { current ->
+      val step = when (tab) {
+        CloneStudioTab.VOICE ->
+          if (current.hasUsableVoiceTake) CreatorSetupStep.NAME_AND_SAVE else CreatorSetupStep.VOICE_SAMPLE
+        CloneStudioTab.AVATAR,
+        CloneStudioTab.VIDEO,
+        -> CreatorSetupStep.CHOOSE_PORTRAIT
+      }
+      current.copy(selectedTab = tab, step = step)
     }
   }
 
-  fun updateTranscript(text: String) {
-    _uiState.update { it.copy(calibrationTranscript = text) }
+  fun selectTabByIndex(index: Int) {
+    selectTab(if (index == 1) CloneStudioTab.AVATAR else CloneStudioTab.VOICE)
   }
 
-  fun updateTestPhrase(text: String) {
-    _uiState.update { it.copy(testPhrase = text) }
+  private fun goToStep(step: CreatorSetupStep) {
+    _uiState.update { current ->
+      current.copy(step = step, selectedTab = tabForStep(step))
+    }
   }
 
-  fun selectVoiceEngine(option: NeuralVoiceOption) {
-    _uiState.update { it.copy(selectedVoiceEngine = option) }
+  // ---- the microphone --------------------------------------------------------------------
+
+  /** The tap on the record control. The microphone is asked for just in time. */
+  fun onRecordTapped(permissionGranted: Boolean) {
+    val known = if (permissionGranted) MicPermissionState.GRANTED else _uiState.value.micPermission
+    val decision = MicPermissionFlow.onRecordTap(known)
+    _uiState.update { it.copy(micPermission = decision.state, errorMessage = decision.message) }
+    if (decision.requestPermission) return
+    if (decision.startRecording) startRecording()
   }
 
-  internal fun stopRecordingSafely() {
+  /** A denied permission offers the system settings instead of asking again. */
+  fun offerMicSettings() {
+    _uiState.update {
+      it.copy(micPermission = MicPermissionState.DENIED, errorMessage = MicPermissionFlow.DENIED_MESSAGE)
+    }
+  }
+
+  /** The answer to the system permission dialog. A grant never starts the recorder. */
+  fun onPermissionResult(granted: Boolean) {
+    val decision = MicPermissionFlow.onRequestResult(granted)
+    _uiState.update { it.copy(micPermission = decision.state, errorMessage = decision.message) }
+  }
+
+  /** Coming back to the screen: the recorder is idle again and the permission is rechecked. */
+  fun onResumeWithPermission(granted: Boolean) {
+    val decision = MicPermissionFlow.onResume(granted)
+    _uiState.update { it.copy(micPermission = decision.state, errorMessage = decision.message) }
+  }
+
+  fun startRecording() {
+    if (_uiState.value.recorderState.isRecording) return
+    voiceRecorder.stopPreview()
+    voiceRecorder.startRecording(clipId = VOICE_CLONE_CLIP_ID, beatId = "calibration")
+    _uiState.update {
+      it.copy(
+        step = CreatorSetupStep.RECORDING,
+        message = null,
+        errorMessage = null,
+        voiceTransferStep = AssetTransferStep.NONE,
+      )
+    }
+  }
+
+  /** Stops the recorder cleanly. The previously saved voice is never touched. */
+  fun stopRecordingSafely() {
     if (isStoppingRecording || !_uiState.value.recorderState.isRecording) return
     isStoppingRecording = true
     viewModelScope.launch {
@@ -390,46 +721,90 @@ class CloneStudioViewModel @Inject constructor(
     }
   }
 
-  fun startOrStopVoiceSampleRecording() {
-    val rec = _uiState.value.recorderState
-    if (rec.isRecording) {
-      stopRecordingSafely()
-    } else {
-      voiceRecorder.stopPreview()
-      voiceRecorder.startRecording(clipId = VOICE_CLONE_CLIP_ID, beatId = "calibration")
-      _uiState.update { it.copy(voiceStatusMessage = null, voiceError = null) }
-    }
-  }
-
-  fun togglePauseResumeRecording() {
-    val rec = _uiState.value.recorderState
-    if (!rec.isRecording) return
-    if (rec.isPaused) {
-      voiceRecorder.resumeRecording()
-      _uiState.update { it.copy(voiceStatusMessage = "Resumed voice sample recording") }
-    } else {
-      voiceRecorder.pauseRecording()
-      _uiState.update { it.copy(voiceStatusMessage = "Recording paused") }
-    }
-  }
-
-  fun importVoiceWavUri(uri: Uri) {
+  /** Throws the new take away. The saved voice stays exactly as it was. */
+  fun discardRecording() {
     viewModelScope.launch {
-      _uiState.update { it.copy(voiceStatusMessage = "Reading selected audio file…") }
+      val state = _uiState.value
+      if (state.recorderState.isRecording) {
+        runCatching { voiceRecorder.stopRecordingAsync() }
+      }
+      val discarded = state.stagedVoiceWavPath ?: state.recorderState.lastRecordedTake?.filePath
+      if (discarded != null) {
+        lastHandledRecordedPath = discarded
+        runCatching { File(discarded).delete() }
+      }
+      _uiState.update {
+        it.copy(
+          stagedVoiceWavPath = null,
+          stagedVoiceDurationMs = 0L,
+          voiceTransferStep = AssetTransferStep.NONE,
+          step = CreatorSetupStep.VOICE_SAMPLE,
+          selectedTab = CloneStudioTab.VOICE,
+          message = null,
+          errorMessage = null,
+        )
+      }
+    }
+  }
+
+  /** Throws the staged take away and starts over. The saved voice stays exactly as it was. */
+  fun recordAgain() {
+    viewModelScope.launch {
+      val staged = _uiState.value.stagedVoiceWavPath
+      if (staged != null) {
+        lastHandledRecordedPath = staged
+        runCatching { File(staged).delete() }
+      }
+      _uiState.update {
+        it.copy(
+          stagedVoiceWavPath = null,
+          stagedVoiceDurationMs = 0L,
+          voiceTransferStep = AssetTransferStep.NONE,
+          step = CreatorSetupStep.VOICE_SAMPLE,
+          selectedTab = CloneStudioTab.VOICE,
+          message = null,
+          errorMessage = null,
+        )
+      }
+    }
+  }
+
+  // ---- importing a voice sample ----------------------------------------------------------
+
+  /**
+   * Imports a WAV file.
+   *
+   * The file is copied, then verified, then selected. Cancellation or a failure keeps the
+   * previous take, and importing alone never replaces the saved creator.
+   */
+  fun importVoiceWavUri(uri: Uri) {
+    val state = _uiState.value
+    if (!OperationDedupe.canStart(state.voiceOperation)) return
+    val opId = "voice-import-${state.revision}"
+    val revision = state.revision.toString()
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          voiceOperation = OperationRecord.pressed(opId, revision, "Importing voice sample…"),
+          voiceTransferStep = AssetTransferStep.NONE,
+          errorMessage = null,
+        )
+      }
+      _uiState.update {
+        it.copy(
+          voiceOperation = it.voiceOperation?.copy(phase = OperationPhase.PENDING, message = "Copying the file…"),
+          voiceTransferStep = AssetTransferStep.COPIED,
+        )
+      }
       val outcome = withContext(Dispatchers.IO) {
         runCatching {
-          val dir = File(appContext.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}").apply {
-            mkdirs()
-          }
+          val dir = File(appContext.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}").apply { mkdirs() }
           val dest = File(dir, "imported_sample_${System.currentTimeMillis()}.wav")
           try {
             appContext.contentResolver.openInputStream(uri)?.use { input ->
               FileOutputStream(dest).use { out -> input.copyTo(out) }
-            } ?: error("Unable to open selected audio URI")
+            } ?: error("The selected file could not be opened.")
             val decoded = PcmAudioResampler.parsePcm16MonoWav(dest)
-            require(decoded.durationMs >= CloneStudioUiState.MIN_SAMPLE_MS) {
-              "Audio clip is too short (${formatSeconds(decoded.durationMs)}). Pick at least ${CloneStudioUiState.MIN_SAMPLE_MS / 1000} seconds of clear speech."
-            }
             dest to decoded.durationMs
           } catch (t: Throwable) {
             runCatching { dest.delete() }
@@ -438,161 +813,203 @@ class CloneStudioViewModel @Inject constructor(
         }
       }
       outcome.onSuccess { (dest, durationMs) ->
+        if (OperationDedupe.isStaleCompletion(_uiState.value.voiceOperation, opId, revision)) {
+          runCatching { dest.delete() }
+          return@onSuccess
+        }
+        val reason = VoiceCaptureValidity.unavailableReason(durationMs, true)
+        if (reason != null) {
+          runCatching { dest.delete() }
+          pendingImportRetry = uri
+          _uiState.update {
+            it.copy(
+              voiceOperation = failedRecord(
+                opId,
+                revision,
+                "Importing voice sample…",
+                reason,
+                setOf(OperationAction.RETRY, OperationAction.DISMISS),
+              ),
+              voiceTransferStep = nextTransferStep(it.voiceTransferStep),
+              errorMessage = reason,
+            )
+          }
+          return@onSuccess
+        }
         _uiState.update {
           it.copy(
+            voiceOperation = record(
+              opId,
+              revision,
+              OperationPhase.CHECKPOINT,
+              "Importing voice sample…",
+              "File copied. Audio verified.",
+              durable = true,
+            ),
+            voiceTransferStep = nextTransferStep(it.voiceTransferStep),
+          )
+        }
+        _uiState.update {
+          it.copy(
+            voiceOperation = record(
+              opId,
+              revision,
+              OperationPhase.READY,
+              "Importing voice sample…",
+              "Take selected.",
+            ),
+            voiceTransferStep = nextTransferStep(it.voiceTransferStep),
             stagedVoiceWavPath = dest.absolutePath,
-            voiceStatusMessage = "Imported WAV (${String.format(Locale.US, "%.1f", durationMs / 1000f)}s) — tap Save Voice Clone.",
+            stagedVoiceDurationMs = durationMs,
+            step = CreatorSetupStep.NAME_AND_SAVE,
+            selectedTab = CloneStudioTab.VOICE,
           )
         }
       }.onFailure { err ->
+        pendingImportRetry = uri
+        val message = err.message ?: "That file could not be imported."
         _uiState.update {
           it.copy(
-            voiceStatusMessage = err.message ?: "Selected file must be an uncompressed 16-bit PCM WAV file.",
+            voiceOperation = failedRecord(
+              opId,
+              revision,
+              "Importing voice sample…",
+              message,
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            errorMessage = message,
           )
         }
       }
     }
   }
 
-  fun togglePlayback(path: String?) {
+  // ---- naming and saving the voice -------------------------------------------------------
+
+  fun updateVoiceName(name: String) {
+    _uiState.update { it.copy(voiceName = name) }
+  }
+
+  fun playTake(path: String?) {
     if (path.isNullOrBlank()) return
     voiceRecorder.togglePreviewPlayback(path)
   }
 
-  fun saveVoiceClone(displayName: String? = null) {
-    val wavPath = _uiState.value.activeVoiceSamplePath
-    if (wavPath.isNullOrBlank() || !File(wavPath).isFile) return
-    val transcript = _uiState.value.calibrationTranscript.trim()
-    val resolvedName = (displayName ?: pendingVoiceDisplayName ?: _uiState.value.cloneProfile.voiceDisplayName)
-      .trim()
-      .ifBlank { "My Voice Clone" }
+  /**
+   * Saves the name and the usable voice data together.
+   *
+   * From the standalone Clones tab the person stays here and is offered the avatar. In a clip
+   * setup the flow continues to the missing portrait.
+   */
+  fun saveVoice() {
+    val state = _uiState.value
+    val wavPath = state.stagedVoiceWavPath
+    if (wavPath.isNullOrBlank()) return
+    if (!OperationDedupe.canStart(state.voiceOperation)) return
+    val opId = "voice-save-${state.revision}"
+    val revision = state.revision.toString()
+    val displayName = state.voiceNameToShow.ifBlank { CloneStudioUiState.UNNAMED_VOICE }
     viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          voiceOperation = OperationRecord.pressed(opId, revision, "Saving voice…"),
+          errorMessage = null,
+        )
+      }
+      _uiState.update {
+        it.copy(
+          voiceOperation = it.voiceOperation?.copy(phase = OperationPhase.PENDING, message = "Encoding your voice…"),
+        )
+      }
       val sampleMs = withContext(Dispatchers.IO) {
         runCatching { PcmAudioResampler.parsePcm16MonoWav(File(wavPath)).durationMs }.getOrDefault(0L)
       }
-      if (sampleMs < CloneStudioUiState.MIN_SAMPLE_MS) {
+      val reason = VoiceCaptureValidity.unavailableReason(sampleMs, true)
+      if (reason != null) {
         _uiState.update {
           it.copy(
-            voiceError = "That was only ${formatSeconds(sampleMs)}. Read the whole sentence — at least " +
-              "${CloneStudioUiState.MIN_SAMPLE_MS / 1000} seconds.",
+            voiceOperation = failedRecord(
+              opId,
+              revision,
+              "Saving voice…",
+              reason,
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            errorMessage = reason,
           )
         }
         return@launch
       }
-      _uiState.update { it.copy(isEnrollingVoice = true, voiceError = null, voiceStatusMessage = "Cloning your voice…") }
-      val res = audioGenEngine.enrollVoiceReference(
+      audioGenEngine.enrollVoiceReference(
         referenceWavPath = wavPath,
-        referenceTranscript = transcript,
+        referenceTranscript = CloneStudioUiState.READ_ALOUD_SENTENCE,
         profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
-      )
-      res.onSuccess { speakerBin ->
+      ).onSuccess { speakerBin ->
+        if (OperationDedupe.isStaleCompletion(_uiState.value.voiceOperation, opId, revision)) return@onSuccess
         val ref24k = File(speakerBin.parentFile, "ref_44k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
         creatorCloneStore.saveVoiceClone(
           profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
-          displayName = resolvedName,
+          displayName = displayName,
           refWavPath = ref24k,
           speakerBinPath = speakerBin.absolutePath,
-          transcript = transcript,
+          transcript = CloneStudioUiState.READ_ALOUD_SENTENCE,
           durationMs = sampleMs,
           usesNeuralEncoder = true,
         )
         _uiState.update {
           it.copy(
-            isEnrollingVoice = false,
-            stagedVoiceWavPath = ref24k,
-            lastSynthesizedTestWavPath = null,
-            voiceStatusMessage = "Voice clone saved on device.",
+            voiceOperation = record(
+              opId,
+              revision,
+              OperationPhase.CHECKPOINT,
+              "Saving voice…",
+              "Voice saved. Reading it back…",
+              durable = true,
+            ),
+            voiceTransferStep = nextTransferStep(it.voiceTransferStep),
           )
         }
-      }.onFailure { err ->
         _uiState.update {
           it.copy(
-            isEnrollingVoice = false,
-            voiceStatusMessage = null,
-            voiceError = err.message ?: "Your voice could not be cloned.",
+            voiceOperation = record(
+              opId,
+              revision,
+              OperationPhase.READY,
+              "Saving voice…",
+              "Voice active. Existing takes unchanged.",
+            ),
+            stagedVoiceWavPath = null,
+            stagedVoiceDurationMs = 0L,
+            revision = it.revision + 1,
+          )
+        }
+        if (_uiState.value.isInClipSetup) {
+          goToStep(CreatorSetupStep.CHOOSE_PORTRAIT)
+        }
+      }.onFailure { err ->
+        val message = err.message ?: "Your voice could not be saved."
+        _uiState.update {
+          it.copy(
+            voiceOperation = failedRecord(
+              opId,
+              revision,
+              "Saving voice…",
+              "$message Your previous voice is still active.",
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            errorMessage = message,
           )
         }
       }
     }
   }
 
-  fun clearVoiceClone() {
-    viewModelScope.launch {
-      voiceRecorder.stopPreview()
-      creatorCloneStore.clearVoiceClone()
-      _uiState.update {
-        it.copy(
-          stagedVoiceWavPath = null,
-          lastSynthesizedTestWavPath = null,
-          voiceStatusMessage = null,
-          voiceError = null,
-        )
-      }
-    }
+  /** The standalone Clones offer after the voice is saved. */
+  fun offerAvatar() {
+    goToStep(CreatorSetupStep.CHOOSE_PORTRAIT)
   }
 
-  fun renameVoiceClone(newName: String) {
-    val cleaned = newName.trim().ifBlank { "My Voice Clone" }
-    viewModelScope.launch {
-      creatorCloneStore.updateVoiceDisplayName(cleaned)
-    }
-  }
-
-  /** Speaks the test sentence in the cloned voice, or replays it if it was already generated. */
-  fun synthesizeAndPlayTestPhrase() {
-    _uiState.value.lastSynthesizedTestWavPath?.takeIf { File(it).isFile }?.let { existing ->
-      voiceRecorder.togglePreviewPlayback(existing)
-      return
-    }
-    val speakerPath = _uiState.value.cloneProfile.voiceSpeakerBinPath ?: return
-    viewModelScope.launch {
-      _uiState.update {
-        it.copy(isSynthesizingTest = true, voiceError = null, voiceStatusMessage = "Loading the speech model…")
-      }
-      val bundleId = ModelHarnessRegistry.BUNDLE_MING_TTS
-      val engineState = audioGenEngine.state.value
-      if (!engineState.isReady || engineState.activeBundleId != bundleId) {
-        val loadRes = audioGenEngine.loadBundle(bundleId, LlmBackend.GPU)
-        if (loadRes.isFailure) {
-          _uiState.update {
-            it.copy(
-              isSynthesizingTest = false,
-              voiceStatusMessage = null,
-              voiceError = loadRes.exceptionOrNull()?.message ?: "The speech model is not installed.",
-            )
-          }
-          return@launch
-        }
-      }
-      _uiState.update { it.copy(voiceStatusMessage = "Speaking in your voice…") }
-      val req = AudioSynthesisRequest(
-        clipId = "clone_test",
-        beatId = "preview",
-        text = _uiState.value.testPhrase.trim(),
-        languageTag = "en",
-        speakerEmbeddingPath = speakerPath,
-        preferredAccelerator = LlmBackend.GPU,
-      )
-      audioGenEngine.synthesizeBeat(req)
-        .onSuccess { result ->
-          _uiState.update {
-            it.copy(isSynthesizingTest = false, lastSynthesizedTestWavPath = result.wavPath, voiceStatusMessage = null)
-          }
-          voiceRecorder.togglePreviewPlayback(result.wavPath)
-        }
-        .onFailure { err ->
-          _uiState.update {
-            it.copy(
-              isSynthesizingTest = false,
-              voiceStatusMessage = null,
-              voiceError = err.message ?: "Speech could not be generated.",
-            )
-          }
-        }
-    }
-  }
-
-  // ---- Video Clone Actions ----
+  // ---- the portrait ----------------------------------------------------------------------
 
   fun setCameraActive(active: Boolean) {
     _uiState.update { it.copy(isCameraActive = active, isCapturingSelfie = false) }
@@ -603,71 +1020,212 @@ class CloneStudioViewModel @Inject constructor(
   }
 
   fun reportCameraError(message: String) {
-    _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false, avatarError = message) }
+    _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false, errorMessage = message) }
   }
 
   fun onSelfieCaptured(file: File) {
-    onPortraitUriPicked(Uri.fromFile(file))
     _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false) }
+    onPortraitUriPicked(Uri.fromFile(file))
   }
 
+  /**
+   * Reads one photo and looks for a face.
+   *
+   * The photo is copied, then verified, then selected. A photo with no usable face leads to
+   * another selection and the previous portrait stays exactly as it was.
+   */
   fun onPortraitUriPicked(uri: Uri) {
+    val state = _uiState.value
+    if (!OperationDedupe.canStart(state.portraitOperation)) return
+    val opId = "portrait-import-${state.revision}"
+    val revision = state.revision.toString()
     viewModelScope.launch {
       _uiState.update {
-        it.copy(avatarStatusMessage = "Finding your face…", avatarError = null)
+        it.copy(
+          portraitOperation = OperationRecord.pressed(opId, revision, "Reading the photo…"),
+          portraitTransferStep = AssetTransferStep.NONE,
+          errorMessage = null,
+        )
       }
-      val outcome = withContext(Dispatchers.IO) {
+      _uiState.update {
+        it.copy(
+          portraitOperation = it.portraitPending("Copying the photo…"),
+          portraitTransferStep = AssetTransferStep.COPIED,
+        )
+      }
+      val loaded = withContext(Dispatchers.IO) {
+        val preview = decodeScaled(appContext, uri, PORTRAIT_PREVIEW_MAX_DIM)
+        val detected = preview?.let { runCatching { PortraitCropper.cropPortraitWithMetadata(it) }.getOrNull() }
         val enrollDir = File(appContext.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
-        runCatching { PortraitCropper.decodeCropAndPersistSource(appContext, uri, enrollDir) }
+        val persisted = runCatching { PortraitCropper.decodeCropAndPersistSource(appContext, uri, enrollDir) }.getOrNull()
+        Triple(preview, detected, persisted)
       }
-      outcome.onSuccess { cropped ->
-        if (!cropped.faceDetected) {
-          // A photo with no face is never saved as the creator's avatar.
-          _uiState.update {
-            it.copy(
-              avatarStatusMessage = null,
-              avatarError = "We couldn't find a face in that photo. Try one where you face the camera.",
-            )
-          }
-          return@onSuccess
-        }
+      val (preview, detected, persisted) = loaded
+      if (OperationDedupe.isStaleCompletion(_uiState.value.portraitOperation, opId, revision)) return@launch
+      if (preview == null || detected == null) {
+        val message = "That photo could not be read. Choose another one."
         _uiState.update {
           it.copy(
-            portraitCropBitmap = cropped.bitmap256,
-            drivenAvatarBitmap = null,
-            faceDetectedInCrop = cropped.faceDetected,
+            portraitOperation = failedRecord(
+              opId,
+              revision,
+              "Reading the photo…",
+              message,
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            errorMessage = message,
           )
         }
-        enrollVideoClone()
-      }.onFailure { err ->
+        return@launch
+      }
+      if (!detected.faceDetected) {
+        val message = "We could not find a face in that photo. Try one where you face the camera."
         _uiState.update {
-          it.copy(avatarStatusMessage = null, avatarError = err.message ?: "That photo could not be read.")
+          it.copy(
+            portraitOperation = failedRecord(
+              opId,
+              revision,
+              "Reading the photo…",
+              message,
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            portraitTransferStep = nextTransferStep(it.portraitTransferStep),
+            errorMessage = message,
+            step = CreatorSetupStep.CHOOSE_PORTRAIT,
+            selectedTab = CloneStudioTab.AVATAR,
+          )
         }
+        return@launch
+      }
+      val baseFrame = PortraitFrame(
+        left = detected.cropRect.left,
+        top = detected.cropRect.top,
+        right = detected.cropRect.right,
+        bottom = detected.cropRect.bottom,
+      )
+      _uiState.update {
+        it.copy(
+          portraitOperation = record(
+            opId,
+            revision,
+            OperationPhase.CHECKPOINT,
+            "Reading the photo…",
+            "Photo copied. Face found.",
+            durable = true,
+          ),
+          portraitTransferStep = nextTransferStep(it.portraitTransferStep),
+        )
+      }
+      _uiState.update {
+        it.copy(
+          portraitOperation = record(
+            opId,
+            revision,
+            OperationPhase.READY,
+            "Reading the photo…",
+            "Photo selected.",
+          ),
+          portraitTransferStep = nextTransferStep(it.portraitTransferStep),
+          portraitSource = preview,
+          portraitBaseFrame = baseFrame,
+          portraitFrame = baseFrame,
+          portraitPanX = 0,
+          portraitPanY = 0,
+          portraitPreview = cropToSquare(preview, baseFrame) ?: persisted?.bitmap256,
+          faceDetected = true,
+          step = CreatorSetupStep.CROP,
+          selectedTab = CloneStudioTab.AVATAR,
+        )
       }
     }
   }
 
-  fun selectAccelerator(accelerator: AvatarAccelerator) {
-    _uiState.update { it.copy(selectedAccelerator = accelerator) }
+  /** Moves the face frame so Maya can keep her eyes and mouth inside it. */
+  fun panPortrait(dxSourcePx: Float, dySourcePx: Float) {
+    _uiState.update { current ->
+      val source = current.portraitSource ?: return@update current
+      val base = current.portraitBaseFrame ?: return@update current
+      val nextPanX = current.portraitPanX + dxSourcePx.toInt()
+      val nextPanY = current.portraitPanY + dySourcePx.toInt()
+      val frame = PortraitFraming.pan(base, nextPanX, nextPanY, source.width, source.height)
+      current.copy(
+        portraitPanX = nextPanX,
+        portraitPanY = nextPanY,
+        portraitFrame = frame,
+        portraitPreview = cropToSquare(source, frame) ?: current.portraitPreview,
+      )
+    }
   }
 
-  fun enrollVideoClone() {
-    val bmp = _uiState.value.portraitCropBitmap
-    if (bmp == null) {
-      _uiState.update { it.copy(avatarStatusMessage = "Take a selfie or pick a portrait photo first.") }
-      return
-    }
-    val accel = _uiState.value.selectedAccelerator
-    val faceLocked = _uiState.value.faceDetectedInCrop ?: false
-    viewModelScope.launch {
-      _uiState.update { it.copy(isEnrollingAvatar = true, avatarError = null, avatarStatusMessage = "Building your avatar…") }
-      val res = dittoHarness.enrollPortrait(
-        croppedPortraitRgba256 = bmp,
-        profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
-        accelerator = accel,
+  /**
+   * Leaves the camera and restores the portrait choice.
+   *
+   * The camera is released, nothing about the saved portrait changes, and the previous screen
+   * comes back exactly as it was.
+   */
+  fun leaveCamera() {
+    _uiState.update {
+      it.copy(
+        step = CreatorSetupStep.CHOOSE_PORTRAIT,
+        selectedTab = CloneStudioTab.AVATAR,
+        isCameraActive = false,
+        isCapturingSelfie = false,
+        errorMessage = null,
       )
-      refreshHardwareReadiness()
-      res.onSuccess { profile ->
+    }
+  }
+
+  /** Goes back to the portrait choice and keeps the saved portrait. */
+  fun chooseAnotherPhoto() {
+    _uiState.update {
+      it.copy(
+        step = CreatorSetupStep.CHOOSE_PORTRAIT,
+        selectedTab = CloneStudioTab.AVATAR,
+        portraitSource = null,
+        portraitBaseFrame = null,
+        portraitFrame = null,
+        portraitPanX = 0,
+        portraitPanY = 0,
+        portraitPreview = null,
+        faceDetected = null,
+        portraitTransferStep = AssetTransferStep.NONE,
+        errorMessage = null,
+      )
+    }
+  }
+
+  /**
+   * Commits the new portrait.
+   *
+   * The new avatar is committed only after the processing succeeds, and the reference to the
+   * chosen creator version is stored in the project.
+   */
+  fun savePortrait() {
+    val state = _uiState.value
+    val crop = state.portraitPreview
+    if (crop == null) return
+    if (state.faceDetected != true) return
+    if (!OperationDedupe.canStart(state.portraitOperation)) return
+    val opId = "portrait-save-${state.revision}"
+    val revision = state.revision.toString()
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          portraitOperation = OperationRecord.pressed(opId, revision, "Saving portrait…"),
+          errorMessage = null,
+        )
+      }
+      _uiState.update {
+        it.copy(
+          portraitOperation = it.portraitPending("Building your avatar…"),
+        )
+      }
+      dittoHarness.enrollPortrait(
+        croppedPortraitRgba256 = crop,
+        profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+        accelerator = com.clipstudio.core.model.AvatarAccelerator.GPU,
+      ).onSuccess { profile ->
+        if (OperationDedupe.isStaleCompletion(_uiState.value.portraitOperation, opId, revision)) return@onSuccess
         val portraitPng = profile.portraitPngPath
           ?: File(File(profile.fRefPath).parentFile, "cropped_256.png").absolutePath
         lastLoadedPortraitPath = portraitPng
@@ -677,117 +1235,198 @@ class CloneStudioViewModel @Inject constructor(
           fRefPath = profile.fRefPath,
           mRefPath = profile.mRefPath,
           cRefPath = profile.cRefPath,
-          faceDetected = faceLocked,
+          faceDetected = true,
         )
+        val version = CreatorVersionRef.create(
+          profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+          voiceRefWavPath = state.cloneProfile.voiceRefWavPath,
+          portraitPngPath = portraitPng,
+          createdAtMs = System.currentTimeMillis(),
+        )
+        val projectRef = if (AuditionIsolation.PORTRAIT_COMMIT.writesProjectReference) {
+          storeCreatorVersionInProject(version)
+        } else {
+          null
+        }
         _uiState.update {
           it.copy(
-            isEnrollingAvatar = false,
-            isReplacingAvatar = false,
-            avatarStatusMessage = null,
+            portraitOperation = record(
+              opId,
+              revision,
+              OperationPhase.CHECKPOINT,
+              "Saving portrait…",
+              "Portrait saved. Reading it back…",
+              durable = true,
+            ),
+            portraitTransferStep = nextTransferStep(it.portraitTransferStep),
+          )
+        }
+        _uiState.update {
+          it.copy(
+            portraitOperation = record(
+              opId,
+              revision,
+              OperationPhase.READY,
+              "Saving portrait…",
+              "Portrait active. Your previous portrait is unchanged.",
+            ),
+            creatorVersion = version,
+            projectCreatorVersionId = projectRef,
+            savedPortrait = it.portraitPreview ?: it.savedPortrait,
+            revision = it.revision + 1,
+            step = CreatorSetupStep.AUDITION,
+            selectedTab = CloneStudioTab.AVATAR,
           )
         }
       }.onFailure { err ->
-        val saved = savedPortraitBitmap()
+        val message = err.message ?: "Your avatar could not be built."
         _uiState.update {
           it.copy(
-            isEnrollingAvatar = false,
-            avatarStatusMessage = null,
-            // The picture shown is always the avatar that is really saved.
-            portraitCropBitmap = saved ?: it.portraitCropBitmap.takeIf { _ -> !it.cloneProfile.hasVideoClone },
-            avatarError = err.message ?: "Your avatar could not be built.",
+            portraitOperation = failedRecord(
+              opId,
+              revision,
+              "Saving portrait…",
+              "$message Your previous portrait is still active.",
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            errorMessage = message,
           )
         }
       }
     }
   }
 
-  private suspend fun savedPortraitBitmap(): Bitmap? {
-    val path = _uiState.value.cloneProfile.avatarPortraitPngPath?.takeIf { File(it).isFile } ?: return null
-    return withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
-  }
-
-  /** Opens the photo chooser. The current avatar is kept until a new one has been built. */
-  fun startReplacingAvatar() {
-    stopTalkingPreview()
-    _uiState.update { it.copy(isReplacingAvatar = true, avatarError = null, avatarStatusMessage = null) }
-  }
-
-  fun keepCurrentAvatar() {
-    viewModelScope.launch {
-      val saved = savedPortraitBitmap()
-      _uiState.update {
-        it.copy(
-          isReplacingAvatar = false,
-          isCameraActive = false,
-          avatarError = null,
-          portraitCropBitmap = saved ?: it.portraitCropBitmap,
-        )
-      }
+  /** Stores the creator version reference in the project the setup belongs to. */
+  private suspend fun storeCreatorVersionInProject(version: CreatorVersionRef): String? {
+    val clipId = _uiState.value.setupClipId ?: return null
+    val repository = clipRepository ?: return null
+    val clip = repository.getClip(clipId) ?: return null
+    if (clip.avatarProfileId != version.id) {
+      repository.saveClip(clip.copy(avatarProfileId = version.id))
     }
+    return version.id
   }
 
-  fun clearVideoClone() {
-    stopTalkingPreview()
-    viewModelScope.launch {
-      creatorCloneStore.clearAvatarClone()
-      lastLoadedPortraitPath = null
-      _uiState.update {
-        it.copy(
-          portraitCropBitmap = null,
-          drivenAvatarBitmap = null,
-          faceDetectedInCrop = null,
-          avatarStatusMessage = null,
-          avatarError = null,
-        )
-      }
-    }
-  }
+  // ---- the audition ----------------------------------------------------------------------
 
-  fun toggleTalkingClonePreview() {
-    if (_uiState.value.isPreviewingTalkingAvatar) {
-      stopTalkingPreview()
+  /**
+   * Builds and plays a short sample with the saved voice.
+   *
+   * The sample is a short operation of its own: it is not a full video render. A project
+   * audition never overwrites the global avatar.
+   */
+  fun startAudition() {
+    val state = _uiState.value
+    val speakerPath = state.cloneProfile.voiceSpeakerBinPath
+    if (speakerPath.isNullOrBlank()) {
+      _uiState.update { it.copy(errorMessage = "Save a voice before you check the pairing.") }
       return
     }
+    if (!OperationDedupe.canStart(state.auditionOperation)) return
+    val opId = "audition-${state.revision}"
+    val revision = state.revision.toString()
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          auditionOperation = OperationRecord.pressed(opId, revision, "Building the sample…"),
+          auditionSamplePath = null,
+          errorMessage = null,
+        )
+      }
+      _uiState.update {
+        it.copy(
+          auditionOperation = it.auditionOperation?.copy(phase = OperationPhase.PENDING, message = "Speaking in your voice…"),
+        )
+      }
+      val engineState = audioGenEngine.state.value
+      if (!engineState.isReady || engineState.activeBundleId != ModelHarnessRegistry.BUNDLE_MING_TTS) {
+        val load = audioGenEngine.loadBundle(ModelHarnessRegistry.BUNDLE_MING_TTS, LlmBackend.GPU)
+        if (load.isFailure) {
+          val message = load.exceptionOrNull()?.message ?: "The speech model is not installed."
+          _uiState.update {
+            it.copy(
+              auditionOperation = failedRecord(
+                opId,
+                revision,
+                "Building the sample…",
+                message,
+                setOf(OperationAction.RETRY, OperationAction.DISMISS),
+              ),
+              errorMessage = message,
+            )
+          }
+          return@launch
+        }
+      }
+      val request = AudioSynthesisRequest(
+        clipId = "creator_audition",
+        beatId = "audition",
+        text = CloneStudioUiState.AUDITION_SENTENCE,
+        languageTag = "en",
+        speakerEmbeddingPath = speakerPath,
+        preferredAccelerator = LlmBackend.GPU,
+      )
+      audioGenEngine.synthesizeBeat(request).onSuccess { result ->
+        if (OperationDedupe.isStaleCompletion(_uiState.value.auditionOperation, opId, revision)) return@onSuccess
+        _uiState.update {
+          it.copy(
+            auditionOperation = record(
+              opId,
+              revision,
+              OperationPhase.READY,
+              "Building the sample…",
+              "Sample ready.",
+            ),
+            auditionSamplePath = result.wavPath,
+            isAuditioning = true,
+          )
+        }
+        playAuditionSample(result.wavPath, opId, revision)
+      }.onFailure { err ->
+        val message = err.message ?: "The sample could not be built."
+        _uiState.update {
+          it.copy(
+            auditionOperation = failedRecord(
+              opId,
+              revision,
+              "Building the sample…",
+              message,
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+            errorMessage = message,
+          )
+        }
+      }
+    }
+  }
+
+  /**
+   * Plays the sample with the saved portrait.
+   *
+   * The portrait is only drawn: nothing is written back, so the global avatar is never replaced
+   * by a project audition.
+   */
+  private fun playAuditionSample(wavPath: String, opId: String, revision: String) {
     val clone = _uiState.value.cloneProfile
-    val fRef = clone.avatarFRefPath?.takeIf { File(it).isFile }
-    val mRef = clone.avatarMRefPath?.takeIf { File(it).isFile }
-    val cRef = clone.avatarCRefPath?.orEmpty()
-    if (fRef == null || mRef == null) {
-      _uiState.update {
-        it.copy(avatarStatusMessage = "Enroll your Video Clone first before running the talking preview.")
-      }
-      return
-    }
-    val audioPath = _uiState.value.driveableAudioPath
-    val wavFile = audioPath?.let(::File)?.takeIf { it.isFile && it.length() > 44L }
-    if (wavFile == null) {
-      _uiState.update {
-        it.copy(avatarStatusMessage = "Record or generate a Voice sample in Tab 1 first to drive your Video Clone.")
-      }
-      return
-    }
-
-    val profileDir = File(fRef).parentFile
-    if (profileDir == null || !profileDir.isDirectory) {
-      _uiState.update { it.copy(avatarStatusMessage = "Enrolled portrait files are missing.") }
+    val profileDir = clone.avatarFRefPath?.let { File(it).parentFile }
+    val hasProfile = profileDir != null &&
+      profileDir.isDirectory &&
+      File(profileDir, "f_ref.bin").isFile &&
+      File(profileDir, "m_ref.bin").isFile
+    val wavFile = File(wavPath).takeIf { it.isFile && it.length() > 44L }
+    if (wavFile == null || !hasProfile || profileDir == null) {
+      // The portrait stays visible and the sample still plays.
+      voiceRecorder.togglePreviewPlayback(wavPath)
       return
     }
     previewLoopJob?.cancel()
-    _uiState.update {
-      it.copy(
-        isPreviewingTalkingAvatar = true,
-        avatarStatusMessage = "Preparing talking-head preview…",
-      )
-    }
-    val previewOutDir = File(appContext.cacheDir, "talkinghead_preview/clone_studio")
+    val previewOutDir = File(appContext.cacheDir, "talkinghead_preview/creator_audition")
     val previewWavFile = File(previewOutDir, "preview_clip.wav")
     val metaFile = File(previewOutDir, "render.meta")
     val expectedSignature = "${wavFile.absolutePath}:${wavFile.length()}:${wavFile.lastModified()}:${File(profileDir, "f_ref.bin").lastModified()}:v2"
     previewLoopJob = viewModelScope.launch {
       var previewPlayer: android.media.MediaPlayer? = null
       try {
-        // Limit Clone Studio quick preview to 4.0s of active speech so "See it talk" finishes fast
-        // instead of rendering 10+ seconds (250+ frames) for a quick test.
         val driveWav = withContext(Dispatchers.IO) {
           previewOutDir.mkdirs()
           val decoded = PcmAudioResampler.parsePcm16MonoWav(wavFile)
@@ -830,19 +1469,21 @@ class CloneStudioViewModel @Inject constructor(
               frameFormat = TalkingHeadFrameFormat.JPEG,
               onStage = { stage ->
                 val label = when (stage) {
-                  TalkingHeadStage.READING_AUDIO -> "Reading voice sample…"
-                  TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
-                  TalkingHeadStage.LISTENING -> "Analyzing speech…"
-                  TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
-                  TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
+                  TalkingHeadStage.READING_AUDIO -> "Reading the sample…"
+                  TalkingHeadStage.LOADING_PORTRAIT -> "Loading the portrait…"
+                  TalkingHeadStage.LISTENING -> "Listening to the sample…"
+                  TalkingHeadStage.PLANNING_MOTION -> "Planning the mouth…"
+                  TalkingHeadStage.DRAWING_FRAMES -> "Drawing the sample…"
                 }
-                _uiState.update { it.copy(avatarStatusMessage = label, avatarError = null) }
+                _uiState.update {
+                  it.copy(auditionOperation = it.auditionOperation?.copy(message = label))
+                }
               },
               onProgress = { done, total ->
                 if (total > 0) {
-                  val pct = (done * 100 / total).coerceIn(0, 100)
+                  val fraction = (done * 100 / total).coerceIn(0, 100) / 100f
                   val liveBmp = if (done >= 1) {
-                    val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
+                    val latestFile = File(previewOutDir, String.format(Locale.US, "%05d.jpg", done - 1))
                     runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
                   } else {
                     null
@@ -850,7 +1491,7 @@ class CloneStudioViewModel @Inject constructor(
                   _uiState.update {
                     it.copy(
                       drivenAvatarBitmap = liveBmp ?: it.drivenAvatarBitmap,
-                      avatarStatusMessage = "Rendering face · $pct% ($done/$total)",
+                      auditionOperation = it.auditionOperation?.copy(measuredFraction = fraction),
                     )
                   }
                 }
@@ -864,9 +1505,15 @@ class CloneStudioViewModel @Inject constructor(
             if (err is CancellationException) throw err
             _uiState.update {
               it.copy(
-                isPreviewingTalkingAvatar = false,
-                avatarStatusMessage = null,
-                avatarError = err.message ?: "Talking-head render failed",
+                auditionOperation = failedRecord(
+                  opId,
+                  revision,
+                  "Building the sample…",
+                  err.message ?: "The sample could not be played.",
+                  setOf(OperationAction.RETRY, OperationAction.DISMISS),
+                ),
+                isAuditioning = false,
+                errorMessage = err.message ?: "The sample could not be played.",
               )
             }
             return@launch
@@ -876,16 +1523,9 @@ class CloneStudioViewModel @Inject constructor(
           fps = rendered.fps.coerceAtLeast(1)
         }
         if (frameFiles.isEmpty()) {
-          _uiState.update {
-            it.copy(
-              isPreviewingTalkingAvatar = false,
-              avatarStatusMessage = null,
-              avatarError = "No talking-head frames were rendered.",
-            )
-          }
+          _uiState.update { it.copy(isAuditioning = false) }
           return@launch
         }
-
         voiceRecorder.stopPreview()
         previewPlayer = runCatching {
           android.media.MediaPlayer().apply {
@@ -896,51 +1536,38 @@ class CloneStudioViewModel @Inject constructor(
         }.getOrNull()
         val playStartNs = System.nanoTime()
         var lastShown = -1
-        while (isActive && _uiState.value.isPreviewingTalkingAvatar) {
+        while (isActive && _uiState.value.isAuditioning) {
           val elapsedMs = if (previewPlayer != null && runCatching { previewPlayer.isPlaying }.getOrDefault(false)) {
             previewPlayer.currentPosition.toLong()
           } else {
             (System.nanoTime() - playStartNs) / 1_000_000L
           }
-          val idx = (elapsedMs * fps / 1_000L).toInt()
+          val idx = (elapsedMs * fps / 1000L).toInt()
           if (idx >= frameFiles.size) break
           if (idx != lastShown) {
             lastShown = idx
-            val bmp = withContext(Dispatchers.IO) {
-              BitmapFactory.decodeFile(frameFiles[idx].absolutePath)
-            }
+            val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(frameFiles[idx].absolutePath) }
             if (bmp != null) {
-              _uiState.update {
-                it.copy(
-                  drivenAvatarBitmap = bmp,
-                  avatarStatusMessage = null,
-                  avatarError = null,
-                )
-              }
+              _uiState.update { it.copy(drivenAvatarBitmap = bmp) }
             }
           }
           delay(20L)
         }
-        _uiState.update {
-          it.copy(
-            isPreviewingTalkingAvatar = false,
-            avatarStatusMessage = null,
-          )
-        }
+        _uiState.update { it.copy(isAuditioning = false) }
       } catch (c: CancellationException) {
-        _uiState.update {
-          it.copy(
-            isPreviewingTalkingAvatar = false,
-            avatarStatusMessage = null,
-          )
-        }
+        _uiState.update { it.copy(isAuditioning = false) }
         throw c
       } catch (t: Throwable) {
         _uiState.update {
           it.copy(
-            isPreviewingTalkingAvatar = false,
-            avatarStatusMessage = null,
-            avatarError = t.message ?: "Talking clone preview failed",
+            isAuditioning = false,
+            auditionOperation = failedRecord(
+              opId,
+              revision,
+              "Building the sample…",
+              t.message ?: "The sample could not be played.",
+              setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
           )
         }
       } finally {
@@ -951,15 +1578,168 @@ class CloneStudioViewModel @Inject constructor(
     }
   }
 
-  internal fun stopTalkingPreview() {
+  fun stopAudition() {
     previewLoopJob?.cancel()
     previewLoopJob = null
     voiceRecorder.stopPreview()
-    _uiState.update { it.copy(isPreviewingTalkingAvatar = false) }
+    _uiState.update { it.copy(isAuditioning = false) }
+  }
+
+  // ---- operation actions -----------------------------------------------------------------
+
+  /** Retry only the operation that failed. Every other result stays as it was. */
+  fun onOperationAction(scope: OperationScope, action: OperationAction) {
+    if (action != OperationAction.RETRY) return
+    when (scope) {
+      OperationScope.VOICE -> {
+        val failed = _uiState.value.voiceOperation ?: return
+        _uiState.update { it.copy(voiceOperation = null) }
+        if (failed.id.startsWith("voice-import")) {
+          pendingImportRetry?.let { uri ->
+            pendingImportRetry = null
+            importVoiceWavUri(uri)
+          }
+        } else if (failed.id.startsWith("voice-save")) {
+          saveVoice()
+        }
+      }
+      OperationScope.PORTRAIT -> {
+        _uiState.update { it.copy(portraitOperation = null) }
+        savePortrait()
+      }
+      OperationScope.AUDITION -> {
+        _uiState.update { it.copy(auditionOperation = null) }
+        startAudition()
+      }
+    }
+  }
+
+  // ---- legacy actions -------------------------------------------------------------------
+  //
+  // The older end-to-end checks still call these names. They forward to the new actions.
+
+  /** @deprecated use [saveVoice]. */
+  @Deprecated("Use saveVoice")
+  fun saveVoiceClone(displayName: String? = null) {
+    if (!displayName.isNullOrBlank()) updateVoiceName(displayName)
+    saveVoice()
+  }
+
+  /** @deprecated clear the voice through the creator store. */
+  @Deprecated("Clear the voice through the creator store")
+  fun clearVoiceClone() {
+    viewModelScope.launch {
+      voiceRecorder.stopPreview()
+      creatorCloneStore.clearVoiceClone()
+      _uiState.update {
+        it.copy(
+          stagedVoiceWavPath = null,
+          stagedVoiceDurationMs = 0L,
+          voiceTransferStep = AssetTransferStep.NONE,
+          message = null,
+          errorMessage = null,
+        )
+      }
+    }
+  }
+
+  /** @deprecated clear the portrait through the creator store. */
+  @Deprecated("Clear the portrait through the creator store")
+  fun clearVideoClone() {
+    viewModelScope.launch {
+      stopAudition()
+      creatorCloneStore.clearAvatarClone()
+      lastLoadedPortraitPath = null
+      _uiState.update {
+        it.copy(
+          savedPortrait = null,
+          portraitPreview = null,
+          portraitSource = null,
+          portraitBaseFrame = null,
+          portraitFrame = null,
+          faceDetected = null,
+          creatorVersion = null,
+          projectCreatorVersionId = null,
+          message = null,
+          errorMessage = null,
+        )
+      }
+    }
+  }
+
+  /** @deprecated use [startAudition]. */
+  @Deprecated("Use startAudition")
+  fun synthesizeAndPlayTestPhrase() {
+    startAudition()
+  }
+
+  /** @deprecated use [startRecording] and [stopRecordingSafely]. */
+  @Deprecated("Use startRecording")
+  fun startOrStopVoiceSampleRecording() {
+    if (_uiState.value.recorderState.isRecording) stopRecordingSafely() else startRecording()
+  }
+
+  /** @deprecated use [startAudition] and [stopAudition]. */
+  @Deprecated("Use startAudition")
+  fun toggleTalkingClonePreview() {
+    if (_uiState.value.isAuditioning) stopAudition() else startAudition()
+  }
+
+  /** @deprecated use [updateVoiceName]. */
+  @Deprecated("Use updateVoiceName")
+  fun updateVoiceDisplayName(displayName: String) {
+    updateVoiceName(displayName)
+  }
+
+  /** @deprecated the speech engine lives in Settings now. */
+  @Deprecated("The speech engine moved to Settings")
+  fun selectVoiceEngine(option: NeuralVoiceOption) {
+    _uiState.update { it.copy(selectedVoiceEngine = option) }
+  }
+
+  /** @deprecated use [savePortrait]. */
+  @Deprecated("Use savePortrait")
+  fun enrollVideoClone() {
+    savePortrait()
+  }
+
+  /**
+   * Reads the model readiness on disk.
+   *
+   * The model manager owns the model downloads now; the creator setup only needs to know
+   * whether the speech model is there.
+   */
+  fun refreshHardwareReadiness() {
+    viewModelScope.launch {
+      val readiness = withContext(Dispatchers.IO) {
+        val voiceMap = NeuralVoiceOption.entries.associateWith { option ->
+          val bundleId = when (option) {
+            NeuralVoiceOption.SYSTEM_TTS -> null
+            NeuralVoiceOption.MING_3_0 -> ModelHarnessRegistry.BUNDLE_MING_TTS
+            NeuralVoiceOption.QWEN3_TTS ->
+              if (harnessRegistry.inspectBundleOnDisk(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B).ready) {
+                ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B
+              } else {
+                ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT
+              }
+          }
+          bundleId?.let { harnessRegistry.inspectBundleOnDisk(it) }
+        }
+        voiceMap to audioGenEngine.hasNeuralSpeakerEncoder()
+      }
+      val (voiceMap, encoderPresent) = readiness
+      _uiState.update {
+        it.copy(
+          bundleReadiness = voiceMap,
+          hasNeuralSpeakerEncoder = encoderPresent,
+          missingVoiceCloneFiles = if (encoderPresent) emptyList() else listOf("voice cloning model"),
+        )
+      }
+    }
   }
 
   override fun onCleared() {
-    stopTalkingPreview()
+    stopAudition()
     voiceRecorder.stopRecording()
     ttsEngine.stopSpeaking()
     super.onCleared()
@@ -967,20 +1747,146 @@ class CloneStudioViewModel @Inject constructor(
 
   companion object {
     private const val VOICE_CLONE_CLIP_ID = "creator_voice_clone"
+    private const val PORTRAIT_PREVIEW_MAX_DIM = 1024
   }
 }
 
+/** Which operation a presenter action belongs to. */
+enum class OperationScope { VOICE, PORTRAIT, AUDITION }
+
+private fun record(
+  id: String,
+  revision: String,
+  phase: OperationPhase,
+  verb: String,
+  message: String? = null,
+  durable: Boolean = false,
+  actions: Set<OperationAction> = emptySet(),
+): OperationRecord = OperationRecord(
+  id = id,
+  targetRevision = revision,
+  phase = phase,
+  verb = verb,
+  message = message,
+  checkpointDurable = durable,
+  allowedActions = actions,
+)
+
+private fun failedRecord(
+  id: String,
+  revision: String,
+  verb: String,
+  message: String,
+  actions: Set<OperationAction>,
+): OperationRecord = OperationRecord(
+  id = id,
+  targetRevision = revision,
+  phase = OperationPhase.FAILED,
+  verb = verb,
+  message = message,
+  allowedActions = actions,
+)
+
+private fun CloneStudioUiState.portraitPending(message: String): OperationRecord =
+  portraitOperation?.copy(phase = OperationPhase.PENDING, message = message)
+    ?: OperationRecord(
+      id = "portrait-${revision}",
+      targetRevision = revision.toString(),
+      phase = OperationPhase.PENDING,
+      verb = "Reading the photo…",
+      message = message,
+    )
+
+private suspend fun decodeScaled(context: Context, uri: Uri, maxDim: Int): Bitmap? =
+  withContext(Dispatchers.IO) {
+    runCatching {
+      val source = ImageDecoder.createSource(context.contentResolver, uri)
+      ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.isMutableRequired = false
+        val width = info.size.width
+        val height = info.size.height
+        val longest = maxOf(width, height)
+        if (longest > maxDim && longest > 0) {
+          decoder.setTargetSize(
+            (width * maxDim / longest).coerceAtLeast(1),
+            (height * maxDim / longest).coerceAtLeast(1),
+          )
+        }
+      }
+    }.getOrNull()
+  }
+
+private fun cropToSquare(source: Bitmap, frame: PortraitFrame): Bitmap? = runCatching {
+  val width = frame.width.coerceIn(1, source.width)
+  val height = frame.height.coerceIn(1, source.height)
+  val left = frame.left.coerceIn(0, source.width - width)
+  val top = frame.top.coerceIn(0, source.height - height)
+  val crop = Bitmap.createBitmap(source, left, top, width, height)
+  Bitmap.createScaledBitmap(crop, 256, 256, true)
+}.getOrNull()
+
+/**
+ * Everything the creator setup screen can do.
+ *
+ * The screen holds no state of its own: the ViewModel owns the assets and the operations, and
+ * the callbacks are the only way out.
+ */
+data class CloneStudioActions(
+  val onSelectTab: (CloneStudioTab) -> Unit = {},
+  val onOpenSettings: () -> Unit = {},
+  val onReturn: () -> Unit = {},
+  val onOpenAppSettings: () -> Unit = {},
+  val onRecordTapped: () -> Unit = {},
+  val onStopRecording: () -> Unit = {},
+  val onDiscardRecording: () -> Unit = {},
+  val onImportWav: () -> Unit = {},
+  val onPlayTake: (String?) -> Unit = {},
+  val onVoiceNameChange: (String) -> Unit = {},
+  val onSaveVoice: () -> Unit = {},
+  val onRecordAgain: () -> Unit = {},
+  val onOfferAvatar: () -> Unit = {},
+  val onPickPhoto: () -> Unit = {},
+  val onTakeSelfie: () -> Unit = {},
+  val onCaptureSelfie: () -> Unit = {},
+  val onCloseCamera: () -> Unit = {},
+  val onLeaveCamera: () -> Unit = {},
+  val onPanPortrait: (Float, Float) -> Unit = { _, _ -> },
+  val onSavePortrait: () -> Unit = {},
+  val onChooseAnotherPhoto: () -> Unit = {},
+  val onStartAudition: () -> Unit = {},
+  val onStopAudition: () -> Unit = {},
+  val onUseInClip: () -> Unit = {},
+  val onTryAnotherPhoto: () -> Unit = {},
+  val onBackToClones: () -> Unit = {},
+  val onVoiceOperationAction: (OperationAction) -> Unit = {},
+  val onPortraitOperationAction: (OperationAction) -> Unit = {},
+  val onAuditionOperationAction: (OperationAction) -> Unit = {},
+)
+
+/**
+ * The creator setup screen.
+ *
+ * [setupClipId] is set when the setup was opened from a clip: the draft and the return address
+ * are kept, the creator version is stored in that project, and the named return is always
+ * visible.
+ */
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun CloneStudioScreen(
   initialTab: Int = 0,
-  onOpenModelManager: () -> Unit,
-  onOpenSpark: () -> Unit,
+  onOpenModelManager: () -> Unit = {},
+  onOpenSpark: () -> Unit = {},
   onOpenSettings: () -> Unit = {},
+  setupClipId: String? = null,
+  setupReturnLabel: String? = null,
+  onSetupFinished: (clipId: String) -> Unit = {},
+  onSetupCancelled: () -> Unit = {},
   viewModel: CloneStudioViewModel = hiltViewModel(),
 ) {
-  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val cameraSession = remember(context) { CameraCaptureSession(context) }
 
   var lastAppliedInitialTab by rememberSaveable { mutableIntStateOf(-1) }
@@ -989,41 +1895,39 @@ fun CloneStudioScreen(
       lastAppliedInitialTab = initialTab
       viewModel.selectTabByIndex(initialTab)
     }
-    viewModel.refreshHardwareReadiness()
+  }
+
+  LaunchedEffect(setupClipId, setupReturnLabel) {
+    viewModel.beginSetup(setupClipId, setupReturnLabel)
   }
 
   DisposableEffect(cameraSession, viewModel) {
     onDispose {
       cameraSession.unbind()
-      viewModel.stopTalkingPreview()
+      viewModel.stopAudition()
       viewModel.stopRecordingSafely()
     }
   }
 
-  var hasMicPermission by remember {
-    mutableStateOf(
-      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-        PackageManager.PERMISSION_GRANTED,
-    )
-  }
+  var hasMicPermission by remember { mutableStateOf(checkMicPermission(context)) }
   val micPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasMicPermission = granted
-    if (granted) viewModel.startOrStopVoiceSampleRecording()
+    // A grant never starts the recorder: the person taps the record control again.
+    viewModel.onPermissionResult(granted)
   }
 
-  var hasCameraPermission by remember {
-    mutableStateOf(
-      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-        PackageManager.PERMISSION_GRANTED,
-    )
-  }
+  var hasCameraPermission by remember { mutableStateOf(checkCameraPermission(context)) }
   val cameraPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasCameraPermission = granted
-    if (granted) viewModel.setCameraActive(true)
+    if (granted) {
+      viewModel.setCameraActive(true)
+    } else {
+      viewModel.reportCameraError(CAMERA_PERMISSION_MESSAGE)
+    }
   }
 
   val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -1038,64 +1942,114 @@ fun CloneStudioScreen(
     if (uri != null) viewModel.importVoiceWavUri(uri)
   }
 
+  // Stop cleanly on an interruption and recheck the permission on resume.
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_PAUSE -> viewModel.stopRecordingSafely()
+        Lifecycle.Event.ON_RESUME -> {
+          val granted = checkMicPermission(context)
+          hasMicPermission = granted
+          viewModel.onResumeWithPermission(granted)
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  // Back never silently cancels a running job. On the camera it releases the camera first.
+  BackHandler(enabled = uiState.isInClipSetup || uiState.step == CreatorSetupStep.CAMERA) {
+    if (uiState.step == CreatorSetupStep.CAMERA && !uiState.isCapturingSelfie) {
+      cameraSession.unbind()
+      viewModel.leaveCamera()
+      return@BackHandler
+    }
+    val busy = uiState.voiceOperation?.isActive == true ||
+      uiState.portraitOperation?.isActive == true ||
+      uiState.auditionOperation?.isActive == true
+    if (!busy) onSetupCancelled()
+  }
+
   CloneStudioScreenContent(
     uiState = uiState,
-    onSelectTab = viewModel::selectTab,
-    onOpenModelManager = onOpenModelManager,
-    onOpenSpark = onOpenSpark,
-    onOpenSettings = onOpenSettings,
-    onToggleRecordVoice = {
-      if (hasMicPermission || uiState.recorderState.isRecording) {
-        viewModel.startOrStopVoiceSampleRecording()
-      } else {
-        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-      }
-    },
-    onTogglePauseRecord = viewModel::togglePauseResumeRecording,
-    onImportWav = { wavPickerLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/*")) },
-    onPlayAudioPath = viewModel::togglePlayback,
-    onTranscriptChange = viewModel::updateTranscript,
-    onRenameVoice = viewModel::updateVoiceDisplayName,
-    onSaveVoiceClone = { viewModel.saveVoiceClone() },
-    onClearVoiceClone = viewModel::clearVoiceClone,
-    onSelectVoiceEngine = viewModel::selectVoiceEngine,
-    onTestPhraseChange = viewModel::updateTestPhrase,
-    onSynthesizeAndPlayTest = viewModel::synthesizeAndPlayTestPhrase,
-    onToggleCamera = {
-      if (uiState.isCameraActive) {
+    actions = CloneStudioActions(
+      onSelectTab = viewModel::selectTab,
+      onOpenSettings = onOpenSettings,
+      onReturn = onSetupCancelled,
+      onOpenAppSettings = { openAppSettings(context) },
+      onRecordTapped = {
+        when (uiState.micPermission) {
+          MicPermissionState.GRANTED -> viewModel.onRecordTapped(true)
+          MicPermissionState.DENIED -> viewModel.offerMicSettings()
+          MicPermissionState.UNKNOWN -> {
+            if (hasMicPermission) {
+              viewModel.onRecordTapped(true)
+            } else {
+              micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+          }
+        }
+      },
+      onStopRecording = viewModel::stopRecordingSafely,
+      onDiscardRecording = viewModel::discardRecording,
+      onImportWav = { wavPickerLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/*")) },
+      onPlayTake = viewModel::playTake,
+      onVoiceNameChange = viewModel::updateVoiceName,
+      onSaveVoice = viewModel::saveVoice,
+      onRecordAgain = viewModel::recordAgain,
+      onOfferAvatar = viewModel::offerAvatar,
+      onPickPhoto = {
+        photoPickerLauncher.launch(
+          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+      },
+      onTakeSelfie = {
+        viewModel.setCameraActive(true)
+        if (!hasCameraPermission) {
+          cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+      },
+      onCaptureSelfie = {
+        viewModel.setCapturingSelfie(true)
+        val outDir = File(context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
+        val outFile = File(outDir, "selfie_${System.currentTimeMillis()}.jpg")
+        cameraSession.captureSelfiePhoto(outFile) { result ->
+          result
+            .onSuccess { captured ->
+              cameraSession.unbind()
+              viewModel.onSelfieCaptured(captured)
+            }
+            .onFailure { err ->
+              viewModel.setCapturingSelfie(false)
+              viewModel.reportCameraError(err.message ?: "The photo could not be taken.")
+            }
+        }
+      },
+      onCloseCamera = {
         cameraSession.unbind()
         viewModel.setCameraActive(false)
-      } else if (hasCameraPermission) {
-        viewModel.setCameraActive(true)
-      } else {
-        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-      }
-    },
-    onCaptureSelfie = {
-      viewModel.setCapturingSelfie(true)
-      val outDir = File(context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
-      val outFile = File(outDir, "selfie_${System.currentTimeMillis()}.jpg")
-      cameraSession.captureSelfiePhoto(outFile) { result ->
-        result
-          .onSuccess { captured ->
-            cameraSession.unbind()
-            viewModel.onSelfieCaptured(captured)
-          }
-          .onFailure { err ->
-            viewModel.setCapturingSelfie(false)
-            viewModel.reportCameraError(err.message ?: "The selfie could not be taken.")
-          }
-      }
-    },
-    onPickPhoto = {
-      photoPickerLauncher.launch(
-        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-      )
-    },
-    onSelectAccelerator = viewModel::selectAccelerator,
-    onEnrollVideoClone = viewModel::enrollVideoClone,
-    onClearVideoClone = viewModel::clearVideoClone,
-    onToggleTalkingPreview = viewModel::toggleTalkingClonePreview,
+      },
+      onLeaveCamera = {
+        cameraSession.unbind()
+        viewModel.leaveCamera()
+      },
+      onPanPortrait = viewModel::panPortrait,
+      onSavePortrait = viewModel::savePortrait,
+      onChooseAnotherPhoto = viewModel::chooseAnotherPhoto,
+      onStartAudition = viewModel::startAudition,
+      onStopAudition = viewModel::stopAudition,
+      onUseInClip = { setupClipId?.let(onSetupFinished) },
+      onTryAnotherPhoto = viewModel::chooseAnotherPhoto,
+      onBackToClones = {
+        viewModel.selectTab(CloneStudioTab.VOICE)
+        viewModel.recordAgain()
+      },
+      onVoiceOperationAction = { viewModel.onOperationAction(OperationScope.VOICE, it) },
+      onPortraitOperationAction = { viewModel.onOperationAction(OperationScope.PORTRAIT, it) },
+      onAuditionOperationAction = { viewModel.onOperationAction(OperationScope.AUDITION, it) },
+    ),
     cameraViewContent = {
       var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
       DisposableEffect(uiState.isCameraActive, previewViewRef, lifecycleOwner) {
@@ -1120,8 +2074,585 @@ fun CloneStudioScreen(
   )
 }
 
-internal fun formatSeconds(ms: Long): String = String.format(Locale.US, "%.1f s", ms / 1000f)
+private const val CAMERA_PERMISSION_MESSAGE =
+  "Camera access is needed to take a photo. Open app settings to allow it."
 
+private fun checkMicPermission(context: Context): Boolean =
+  ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+    PackageManager.PERMISSION_GRANTED
+
+private fun checkCameraPermission(context: Context): Boolean =
+  ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+    PackageManager.PERMISSION_GRANTED
+
+private fun openAppSettings(context: Context) {
+  val intent = android.content.Intent(
+    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+    Uri.fromParts("package", context.packageName, null),
+  ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+  runCatching { context.startActivity(intent) }
+}
+
+/**
+ * The creator setup screen.
+ *
+ * The state decides what is on screen. There is one filled primary per state, plain text for
+ * every other fact, and no label, chip, badge or callout box anywhere.
+ */
+@Composable
+fun CloneStudioScreenContent(
+  uiState: CloneStudioUiState,
+  actions: CloneStudioActions = CloneStudioActions(),
+  modifier: Modifier = Modifier,
+  cameraViewContent: (@Composable () -> Unit)? = null,
+) {
+  val colors = studioColors()
+  val bottomBarClearance = LocalStudioBottomBarClearance.current
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .background(colors.canvas)
+      .windowInsetsPadding(WindowInsets.statusBars)
+      .navigationBarsPadding()
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = StudioSpace.s20)
+      .padding(bottom = bottomBarClearance + StudioSpace.s32)
+      .testTag("clone_studio_screen"),
+    verticalArrangement = Arrangement.spacedBy(StudioSpace.s20),
+  ) {
+    CreatorTopBar(selectedTab = uiState.selectedTab, actions = actions)
+
+    if (uiState.isInClipSetup) {
+      val label = uiState.setupReturnLabel
+      if (!label.isNullOrBlank()) {
+        StudioReturnAction(
+          returnLabel = label,
+          onReturn = actions.onReturn,
+          testTag = "clone_setup_return",
+        )
+      }
+    }
+
+    when (uiState.step) {
+      CreatorSetupStep.VOICE_SAMPLE -> VoiceSampleStep(uiState, actions)
+      CreatorSetupStep.RECORDING -> RecordingStep(uiState, actions)
+      CreatorSetupStep.NAME_AND_SAVE -> NameAndSaveStep(uiState, actions)
+      CreatorSetupStep.CHOOSE_PORTRAIT -> ChoosePortraitStep(uiState, actions)
+      CreatorSetupStep.CAMERA -> CameraStep(uiState, actions, cameraViewContent)
+      CreatorSetupStep.CROP -> CropStep(uiState, actions)
+      CreatorSetupStep.AUDITION -> AuditionStep(uiState, actions)
+    }
+  }
+}
+
+@Composable
+private fun CreatorTopBar(selectedTab: CloneStudioTab, actions: CloneStudioActions) {
+  val colors = studioColors()
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    StudioUnderlineTabs(
+      options = CLONE_STUDIO_TABS,
+      selectedOption = if (selectedTab == CloneStudioTab.VIDEO) CloneStudioTab.AVATAR else selectedTab,
+      labelProvider = { it.label },
+      onSelect = actions.onSelectTab,
+      modifier = Modifier.weight(1f),
+      testTagPrefix = "clone_studio_tab",
+    )
+    Box(
+      modifier = Modifier
+        .size(StudioSize.minTarget)
+        .semantics {
+          role = Role.Button
+          contentDescription = "Settings"
+        }
+        .clickable(onClick = actions.onOpenSettings)
+        .testTag("clone_studio_settings_button"),
+      contentAlignment = Alignment.Center,
+    ) {
+      StudioGlyphs["settings"]?.let { glyph ->
+        StudioIcon(
+          glyph = glyph,
+          contentDescription = null,
+          objectColor = colors.ink,
+          operationColor = colors.ink,
+        )
+      }
+    }
+  }
+}
+
+/** 009 - read the sentence and record a sample. */
+@Composable
+private fun VoiceSampleStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
+  val colors = studioColors()
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Text(
+      text = "Read this aloud at your normal pace.",
+      style = StudioType.body,
+      color = colors.muted,
+    )
+    Text(
+      text = CloneStudioUiState.READ_ALOUD_SENTENCE,
+      style = StudioType.script,
+      color = colors.ink,
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceEvenly,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      StudioTextAction(
+        label = "Import WAV",
+        onClick = actions.onImportWav,
+        testTag = "clone_voice_import",
+      )
+      StudioMicRecordButton(
+        capturing = false,
+        onToggle = actions.onRecordTapped,
+        testTag = "clone_voice_record",
+      )
+      StudioTextAction(
+        label = "Avatar",
+        onClick = { actions.onSelectTab(CloneStudioTab.AVATAR) },
+        testTag = "clone_voice_avatar_link",
+      )
+    }
+    StudioCompactAction(
+      label = "Save Voice",
+      onClick = actions.onSaveVoice,
+      enabled = uiState.hasUsableVoiceTake,
+      unavailableReason = uiState.saveVoiceUnavailableReason,
+      testTag = "clone_voice_save",
+    )
+    StudioOperationPresenter(
+      record = uiState.voiceOperation,
+      onAction = actions.onVoiceOperationAction,
+      placement = OperationPlacement.BELOW_ACTION,
+      testTag = "clone_voice_operation",
+    )
+    voiceTransferLabel(uiState.voiceTransferStep)?.let { label ->
+      Text(text = label, style = StudioType.helper, color = colors.muted)
+    }
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+    if (uiState.micPermission == MicPermissionState.DENIED) {
+      StudioTextAction(
+        label = "Open app settings",
+        onClick = actions.onOpenAppSettings,
+        testTag = "clone_mic_settings",
+      )
+    }
+  }
+}
+
+/** 010 - the recorder is running. */
+@Composable
+private fun RecordingStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
+  val colors = studioColors()
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Text(
+      text = CloneStudioUiState.READ_ALOUD_SENTENCE,
+      style = StudioType.script,
+      color = colors.ink,
+    )
+    Text(
+      text = formatTimecode(uiState.recorderState.elapsedMs),
+      style = StudioType.time,
+      color = colors.muted,
+      modifier = Modifier.testTag("recording_elapsed"),
+    )
+    StudioMicRecordButton(
+      capturing = true,
+      onToggle = actions.onStopRecording,
+      level = uiState.recorderState.currentAmplitude,
+      testTag = "clone_voice_record",
+    )
+    StudioPrimaryAction(
+      label = "Stop recording",
+      onClick = actions.onStopRecording,
+      testTag = "clone_voice_stop",
+    )
+    StudioDestructiveAction(
+      label = "Discard",
+      onClick = actions.onDiscardRecording,
+      testTag = "clone_voice_discard",
+    )
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+  }
+}
+
+/** 011 - name the voice and save it. */
+@Composable
+private fun NameAndSaveStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
+  val colors = studioColors()
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(StudioSpace.s12),
+    ) {
+      StudioField(
+        value = uiState.voiceNameToShow,
+        onValueChange = actions.onVoiceNameChange,
+        placeholder = "Name this voice",
+        modifier = Modifier.weight(1f),
+        testTag = "clone_voice_name_field",
+      )
+      StudioGlyphs["edit-text"]?.let { glyph ->
+        StudioIcon(
+          glyph = glyph,
+          contentDescription = null,
+          objectColor = colors.muted,
+          operationColor = colors.muted,
+        )
+      }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s24)) {
+      StudioTextAction(
+        label = "Play take",
+        onClick = { actions.onPlayTake(uiState.activeVoiceSamplePath) },
+        testTag = "clone_voice_play",
+      )
+      StudioTextAction(
+        label = "Record again",
+        onClick = actions.onRecordAgain,
+        testTag = "clone_voice_record_again",
+      )
+    }
+    StudioCompactAction(
+      label = "Save Voice",
+      onClick = actions.onSaveVoice,
+      enabled = uiState.hasUsableVoiceTake,
+      unavailableReason = uiState.saveVoiceUnavailableReason,
+      testTag = "clone_voice_save",
+    )
+    StudioOperationPresenter(
+      record = uiState.voiceOperation,
+      onAction = actions.onVoiceOperationAction,
+      placement = OperationPlacement.BELOW_ACTION,
+      testTag = "clone_voice_operation",
+    )
+    voiceTransferLabel(uiState.voiceTransferStep)?.let { label ->
+      Text(text = label, style = StudioType.helper, color = colors.muted)
+    }
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+    if (uiState.voiceOperation?.phase == OperationPhase.READY && !uiState.isInClipSetup) {
+      StudioPrimaryAction(
+        label = "Set up your portrait",
+        onClick = actions.onOfferAvatar,
+        testTag = "clone_voice_offer_avatar",
+      )
+    }
+  }
+}
+
+/** 012 - choose a portrait. The saved portrait stays until a new one succeeds. */
+@Composable
+private fun ChoosePortraitStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
+  val colors = studioColors()
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Text(
+      text = "Use a clear photo of yourself.",
+      style = StudioType.script,
+      color = colors.ink,
+    )
+    PortraitSurface(
+      bitmap = uiState.savedPortrait,
+      description = "Your saved portrait",
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(280.dp),
+    )
+    StudioPrimaryAction(
+      label = "Pick photo",
+      onClick = actions.onPickPhoto,
+      testTag = "clone_portrait_pick",
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s24)) {
+      StudioTextAction(
+        label = "Take selfie",
+        onClick = actions.onTakeSelfie,
+        testTag = "clone_portrait_selfie",
+      )
+      StudioTextAction(
+        label = "Voice",
+        onClick = { actions.onSelectTab(CloneStudioTab.VOICE) },
+        testTag = "clone_portrait_voice_link",
+      )
+    }
+    StudioOperationPresenter(
+      record = uiState.portraitOperation,
+      onAction = actions.onPortraitOperationAction,
+      placement = OperationPlacement.BELOW_ACTION,
+      testTag = "clone_portrait_operation",
+    )
+    portraitTransferLabel(uiState.portraitTransferStep)?.let { label ->
+      Text(text = label, style = StudioType.helper, color = colors.muted)
+    }
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+  }
+}
+
+/** 013 - the live camera with a face guide. The saved portrait does not change yet. */
+@Composable
+private fun CameraStep(
+  uiState: CloneStudioUiState,
+  actions: CloneStudioActions,
+  cameraViewContent: (@Composable () -> Unit)?,
+) {
+  val colors = studioColors()
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Text(
+      text = "Face the camera in even light.",
+      style = StudioType.script,
+      color = colors.ink,
+    )
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(380.dp)
+        .clip(RoundedCornerShape(StudioRadius.preview))
+        .background(colors.surface),
+    ) {
+      cameraViewContent?.invoke()
+      FaceGuide(modifier = Modifier.fillMaxSize())
+    }
+    StudioPrimaryAction(
+      label = "Take photo",
+      onClick = actions.onCaptureSelfie,
+      enabled = !uiState.isCapturingSelfie,
+      unavailableReason = if (uiState.isCapturingSelfie) "Taking the photo…" else null,
+      testTag = "clone_camera_capture",
+    )
+    StudioTextAction(
+      label = "Back",
+      onClick = actions.onLeaveCamera,
+      enabled = !uiState.isCapturingSelfie,
+      testTag = "clone_camera_back",
+    )
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+    if (uiState.errorMessage != null) {
+      StudioTextAction(
+        label = "Open app settings",
+        onClick = actions.onOpenAppSettings,
+        testTag = "clone_camera_settings",
+      )
+    }
+  }
+}
+
+/** 014 - check the crop and commit the portrait. */
+@Composable
+private fun CropStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
+  val colors = studioColors()
+  var previewWidthPx by remember { mutableIntStateOf(0) }
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Text(
+      text = "Keep your eyes and mouth inside the frame.",
+      style = StudioType.script,
+      color = colors.ink,
+    )
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(320.dp)
+        .clip(RoundedCornerShape(StudioRadius.preview))
+        .background(colors.surface),
+    ) {
+      uiState.portraitPreview?.let { bitmap ->
+        Image(
+          bitmap = bitmap.asImageBitmap(),
+          contentDescription = "Your portrait, aligned",
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { previewWidthPx = it.width }
+            .pointerInput(uiState.portraitBaseFrame) {
+              detectDragGestures { _, dragAmount ->
+                val sourceWidth = uiState.portraitSource?.width ?: 0
+                val scale = if (previewWidthPx > 0 && sourceWidth > 0) {
+                  sourceWidth.toFloat() / previewWidthPx.toFloat()
+                } else {
+                  1f
+                }
+                actions.onPanPortrait(dragAmount.x * scale, dragAmount.y * scale)
+              }
+            }
+            .testTag("clone_portrait_crop"),
+        )
+      }
+      CropGuides(modifier = Modifier.fillMaxSize())
+    }
+    StudioPrimaryAction(
+      label = "Save portrait",
+      onClick = actions.onSavePortrait,
+      testTag = "clone_portrait_save",
+    )
+    StudioTextAction(
+      label = "Choose another",
+      onClick = actions.onChooseAnotherPhoto,
+      testTag = "clone_portrait_choose_another",
+    )
+    StudioOperationPresenter(
+      record = uiState.portraitOperation,
+      onAction = actions.onPortraitOperationAction,
+      placement = OperationPlacement.BELOW_ACTION,
+      testTag = "clone_portrait_operation",
+    )
+    portraitTransferLabel(uiState.portraitTransferStep)?.let { label ->
+      Text(text = label, style = StudioType.helper, color = colors.muted)
+    }
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+  }
+}
+
+/** 015 - check the voice and the portrait together. */
+@Composable
+private fun AuditionStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
+  val colors = studioColors()
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
+    Text(
+      text = CloneStudioUiState.AUDITION_SENTENCE,
+      style = StudioType.script,
+      color = colors.ink,
+    )
+    PortraitSurface(
+      bitmap = uiState.drivenAvatarBitmap ?: uiState.savedPortrait ?: uiState.portraitPreview,
+      description = "Your portrait with your voice",
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(300.dp),
+    )
+    StudioTextAction(
+      label = if (uiState.isAuditioning) "Stop sample" else "Play sample",
+      onClick = { if (uiState.isAuditioning) actions.onStopAudition() else actions.onStartAudition() },
+      testTag = "clone_audition_play",
+    )
+    StudioOperationPresenter(
+      record = uiState.auditionOperation,
+      onAction = actions.onAuditionOperationAction,
+      placement = OperationPlacement.BELOW_ACTION,
+      testTag = "clone_audition_operation",
+    )
+    if (uiState.isInClipSetup) {
+      StudioPrimaryAction(
+        label = "Use in this clip",
+        onClick = actions.onUseInClip,
+        enabled = uiState.isCreatorReady,
+        unavailableReason = if (uiState.isCreatorReady) null else "This creator is not saved in this clip yet.",
+        testTag = "clone_audition_use",
+      )
+    } else {
+      StudioReturnAction(
+        returnLabel = "Back to Clones",
+        onReturn = actions.onBackToClones,
+        testTag = "clone_audition_back",
+      )
+    }
+    StudioTextAction(
+      label = "Try another photo",
+      onClick = actions.onTryAnotherPhoto,
+      testTag = "clone_audition_another",
+    )
+    uiState.errorMessage?.let { message ->
+      Text(text = message, style = StudioType.helper, color = colors.error)
+    }
+  }
+}
+
+/** A portrait, cropped to a rounded preview. */
+@Composable
+private fun PortraitSurface(
+  bitmap: Bitmap?,
+  description: String,
+  modifier: Modifier = Modifier,
+) {
+  val colors = studioColors()
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(StudioRadius.preview))
+      .background(colors.surface),
+    contentAlignment = Alignment.Center,
+  ) {
+    if (bitmap != null) {
+      Image(
+        bitmap = bitmap.asImageBitmap(),
+        contentDescription = description,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+      )
+    } else {
+      Text(
+        text = "No portrait yet.",
+        style = StudioType.helper,
+        color = colors.muted,
+      )
+    }
+  }
+}
+
+/** The face guide drawn over the live camera. */
+@Composable
+private fun FaceGuide(modifier: Modifier = Modifier) {
+  val colors = studioColors()
+  Canvas(modifier = modifier) {
+    val ovalWidth = size.width * 0.44f
+    val ovalHeight = size.height * 0.68f
+    drawOval(
+      color = colors.accent.copy(alpha = 0.78f),
+      topLeft = Offset((size.width - ovalWidth) / 2f, (size.height - ovalHeight) / 2f),
+      size = Size(ovalWidth, ovalHeight),
+      style = Stroke(width = StudioSize.iconStroke.toPx()),
+    )
+  }
+}
+
+/** The eye line and the mouth line, so Maya can check the crop. */
+@Composable
+private fun CropGuides(modifier: Modifier = Modifier) {
+  val colors = studioColors()
+  Canvas(modifier = modifier) {
+    val stroke = StudioSize.iconStroke.toPx()
+    val eyeLine = size.height * 0.38f
+    val mouthLine = size.height * 0.66f
+    drawLine(
+      color = colors.accent.copy(alpha = 0.5f),
+      start = Offset(size.width * 0.18f, eyeLine),
+      end = Offset(size.width * 0.82f, eyeLine),
+      strokeWidth = stroke,
+    )
+    drawLine(
+      color = colors.accent.copy(alpha = 0.5f),
+      start = Offset(size.width * 0.26f, mouthLine),
+      end = Offset(size.width * 0.74f, mouthLine),
+      strokeWidth = stroke,
+    )
+  }
+}
+
+/**
+ * The old creator setup surface.
+ *
+ * The journey previews in the app module still call the creator setup with the previous
+ * parameter list. This shim keeps them compiling while they are moved to the new state. It
+ * renders the new screen and forwards the actions it still knows.
+ *
+ * @deprecated use [CloneStudioScreenContent] with a [CloneStudioUiState].
+ */
+@Deprecated("Use CloneStudioScreenContent(uiState, actions)")
 @Composable
 fun CloneStudioScreenContent(
   uiState: CloneStudioUiState,
@@ -1146,536 +2677,36 @@ fun CloneStudioScreenContent(
   onEnrollVideoClone: () -> Unit,
   onClearVideoClone: () -> Unit,
   onToggleTalkingPreview: () -> Unit,
-  onRenameVoice: (String) -> Unit = {},
   showNextStepActions: Boolean = false,
   cameraViewContent: (@Composable () -> Unit)? = null,
 ) {
-  val clone = uiState.cloneProfile
-  val bottomBarClearance = LocalStudioBottomBarClearance.current
-  var voiceName by remember(clone.voiceDisplayName) {
-    mutableStateOf(clone.voiceDisplayName.ifBlank { "My Voice Clone" })
-  }
-  var isEditingName by remember { mutableStateOf(false) }
-
-  Scaffold(
-    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    containerColor = MaterialTheme.colorScheme.background,
-  ) { innerPadding ->
-    LazyColumn(
-      contentPadding = PaddingValues(
-        start = StudioSpacing.md,
-        end = StudioSpacing.md,
-        top = StudioSpacing.sm,
-        bottom = maxOf(bottomBarClearance + StudioSpacing.sm, 112.dp),
-      ),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding)
-        .windowInsetsPadding(WindowInsets.statusBars)
-        .testTag("clone_studio_screen"),
-    ) {
-      item {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          StudioUnderlineTabBar(
-            options = CloneStudioTab.entries,
-            selectedOption = uiState.selectedTab,
-            labelProvider = { tab ->
-              when (tab) {
-                CloneStudioTab.VOICE -> "Voice"
-                CloneStudioTab.VIDEO -> "Avatar"
-              }
-            },
-            onSelect = onSelectTab,
-            testTagPrefix = "clone_studio_tab",
-            largeStyle = true,
-            modifier = Modifier.weight(1f),
-          )
-          IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("clone_studio_settings_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Settings,
-              contentDescription = "Settings",
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-        }
-      }
-
-      if (uiState.selectedTab == CloneStudioTab.VOICE) {
-        item {
-          val rec = uiState.recorderState
-          val stagedPath = uiState.activeVoiceSamplePath
-          val hasNewTake = !rec.isRecording &&
-            !uiState.stagedVoiceWavPath.isNullOrBlank() &&
-            (!clone.hasVoiceClone || uiState.stagedVoiceWavPath != clone.voiceRefWavPath)
-          val canSave = !uiState.isEnrollingVoice && hasNewTake
-          val isPlayingSample = rec.isPlayingPreview && rec.playingPath == stagedPath
-
-          Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
-          ) {
-            // Inline Rename Voice row (replaces static Creator Voice Profile wall)
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              if (isEditingName) {
-                OutlinedTextField(
-                  value = voiceName,
-                  onValueChange = { voiceName = it },
-                  singleLine = true,
-                  keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                  keyboardActions = KeyboardActions(
-                    onDone = {
-                      isEditingName = false
-                      onRenameVoice(voiceName)
-                    },
-                  ),
-                  trailingIcon = {
-                    IconButton(
-                      onClick = {
-                        isEditingName = false
-                        onRenameVoice(voiceName)
-                      },
-                      modifier = Modifier.testTag("clone_voice_rename_done_button"),
-                    ) {
-                      Icon(Icons.Outlined.VerifiedUser, contentDescription = "Done")
-                    }
-                  },
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("clone_voice_rename_input"),
-                )
-              } else {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  modifier = Modifier
-                    .weight(1f)
-                    .clickable { isEditingName = true }
-                    .testTag("clone_voice_rename_trigger"),
-                ) {
-                  Text(
-                    text = voiceName,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = "Rename voice clone",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              }
-              val displayedDurationMs = when {
-                rec.isRecording -> rec.elapsedMs
-                stagedPath == null -> 0L
-                rec.elapsedMs > 0L -> rec.elapsedMs
-                else -> clone.voiceRefDurationMs
-              }
-              Text(
-                text = formatTimecode(displayedDurationMs),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-
-            StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(StudioSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-              ) {
-                OutlinedTextField(
-                  value = uiState.calibrationTranscript,
-                  onValueChange = onTranscriptChange,
-                  minLines = 2,
-                  maxLines = 4,
-                  modifier = Modifier.fillMaxWidth(),
-                )
-
-                WaveformVisualizer(
-                  amplitudes = if (rec.isRecording || stagedPath != null) rec.waveformHistory else emptyList(),
-                  activeColor = when {
-                    rec.isRecording && rec.isPaused -> StudioWarning
-                    rec.isRecording -> StudioDanger
-                    else -> MaterialTheme.colorScheme.primary
-                  },
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                )
-              }
-            }
-
-            // Large circular Mic Record button flanked by Import WAV & Play Take
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-              horizontalArrangement = Arrangement.SpaceEvenly,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "Import WAV",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                  .clickable(enabled = !rec.isRecording, onClick = onImportWav)
-                  .padding(10.dp)
-                  .testTag("clone_voice_import_button"),
-              )
-
-              Button(
-                onClick = onToggleRecordVoice,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                  containerColor = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.primary,
-                  contentColor = if (rec.isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
-                ),
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier
-                  .size(80.dp)
-                  .testTag("clone_voice_record_button"),
-              ) {
-                Icon(
-                  imageVector = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
-                  contentDescription = if (rec.isRecording) "Stop recording" else "Record voice sample",
-                  modifier = Modifier.size(34.dp),
-                )
-              }
-
-              Text(
-                text = if (isPlayingSample) "Stop" else "Play Take",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (!stagedPath.isNullOrBlank()) {
-                  MaterialTheme.colorScheme.onSurface
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                },
-                modifier = Modifier
-                  .clickable(enabled = !stagedPath.isNullOrBlank() && !rec.isRecording) {
-                    onPlayAudioPath(stagedPath)
-                  }
-                  .padding(10.dp),
-              )
-            }
-
-            // Compact Emerald Save Voice Clone (active ONLY after recording/import, distinct from Record)
-            Box(
-              modifier = Modifier.fillMaxWidth(),
-              contentAlignment = Alignment.Center,
-            ) {
-              Button(
-                onClick = {
-                  if (isEditingName) {
-                    isEditingName = false
-                  }
-                  onRenameVoice(voiceName)
-                  onSaveVoiceClone()
-                },
-                enabled = canSave,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                  containerColor = Color(0xFF147D5B),
-                  contentColor = Color(0xFFECFDF5),
-                  disabledContainerColor = Color(0xFF1B231F),
-                  disabledContentColor = Color(0xFF6B7872),
-                ),
-                modifier = Modifier
-                  .height(42.dp)
-                  .testTag("clone_voice_save_button"),
-              ) {
-                Text(
-                  text = if (uiState.isEnrollingVoice) "Saving…" else "Save Voice Clone",
-                  style = MaterialTheme.typography.labelLarge,
-                )
-              }
-            }
-
-            if (clone.hasVoiceClone) {
-              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                  text = "Clear Saved Voice",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier
-                    .clickable(onClick = onClearVoiceClone)
-                    .padding(6.dp),
-                )
-              }
-            }
-
-            if (uiState.isEnrollingVoice) {
-              ExpressiveWavyProgressBar(
-                progress = uiState.voiceCloneProgress,
-                modifier = Modifier.fillMaxWidth(),
-              )
-            }
-
-            uiState.voiceError?.let { err ->
-              Text(
-                text = err,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-              )
-            }
-
-            uiState.voiceStatusMessage?.let { msg ->
-              Text(
-                text = msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-
-            if (showNextStepActions && clone.hasVoiceClone) {
-              ExpressivePrimaryButton(
-                text = "Next: Create Avatar",
-                icon = Icons.AutoMirrored.Outlined.ArrowForward,
-                onClick = { onSelectTab(CloneStudioTab.VIDEO) },
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("clone_voice_continue_avatar_button"),
-              )
-            }
-          }
-        }
-      } else {
-        // VIDEO CLONE TAB (Ditto TalkingHead — zero status pills, zero manual download wall)
-        item {
-          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(276.dp)
-                  .background(Color(0xFF0E1410)),
-              ) {
-                when {
-                  uiState.isCameraActive && cameraViewContent != null -> {
-                    cameraViewContent()
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                      val ovalW = size.width * 0.44f
-                      val ovalH = size.height * 0.68f
-                      drawOval(
-                        color = ChartreuseElectric.copy(alpha = 0.78f),
-                        topLeft = Offset((size.width - ovalW) / 2f, (size.height - ovalH) / 2f),
-                        size = Size(ovalW, ovalH),
-                        style = Stroke(width = 3.dp.toPx()),
-                      )
-                    }
-                  }
-                  uiState.drivenAvatarBitmap != null -> {
-                    Image(
-                      bitmap = uiState.drivenAvatarBitmap.asImageBitmap(),
-                      contentDescription = "Animated avatar clone",
-                      contentScale = ContentScale.Fit,
-                      modifier = Modifier
-                        .fillMaxSize()
-                        .padding(StudioSpacing.md)
-                        .testTag("clone_video_driven_preview"),
-                    )
-                  }
-                  uiState.portraitCropBitmap != null -> {
-                    Column(
-                      modifier = Modifier
-                        .fillMaxSize()
-                        .padding(StudioSpacing.md),
-                      horizontalAlignment = Alignment.CenterHorizontally,
-                      verticalArrangement = Arrangement.Center,
-                    ) {
-                      Image(
-                        bitmap = uiState.portraitCropBitmap.asImageBitmap(),
-                        contentDescription = "256x256 portrait crop",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                          .size(188.dp)
-                          .clip(RoundedCornerShape(22.dp))
-                          .border(2.dp, ChartreuseElectric, RoundedCornerShape(22.dp)),
-                      )
-                      Spacer(Modifier.height(StudioSpacing.xs))
-                      Text(
-                        text = if (clone.hasVideoClone) "Avatar enrolled" else "Portrait ready",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                      )
-                    }
-                  }
-                  else -> {
-                    Column(
-                      modifier = Modifier
-                        .fillMaxSize()
-                        .padding(StudioSpacing.lg),
-                      horizontalAlignment = Alignment.CenterHorizontally,
-                      verticalArrangement = Arrangement.Center,
-                    ) {
-                      Icon(
-                        imageVector = Icons.Outlined.Face,
-                        contentDescription = null,
-                        tint = ChartreuseElectric,
-                        modifier = Modifier.size(56.dp),
-                      )
-                      Spacer(Modifier.height(StudioSpacing.xs))
-                      Text(
-                        text = "Take a selfie or pick a portrait photo",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.88f),
-                      )
-                    }
-                  }
-                }
-                if (uiState.isEnrollingAvatar || uiState.dittoState.isLoading) {
-                  Box(
-                    modifier = Modifier
-                      .align(Alignment.TopEnd)
-                      .padding(StudioSpacing.sm),
-                  ) {
-                    ExpressiveLoadingBadge(contained = true)
-                  }
-                }
-              }
-
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(StudioSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-              ) {
-                if (uiState.isCameraActive) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                  ) {
-                    ExpressivePrimaryButton(
-                      text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
-                      icon = Icons.Outlined.CameraAlt,
-                      enabled = !uiState.isCapturingSelfie,
-                      onClick = onCaptureSelfie,
-                      modifier = Modifier.weight(1f),
-                    )
-                    ExpressiveOutlinedPillButton(
-                      text = "Close",
-                      icon = Icons.Outlined.Close,
-                      onClick = onToggleCamera,
-                    )
-                  }
-                } else {
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                  ) {
-                    ExpressivePrimaryButton(
-                      text = "Take Selfie",
-                      icon = Icons.Outlined.CameraAlt,
-                      onClick = onToggleCamera,
-                      modifier = Modifier
-                        .weight(1f)
-                        .testTag("clone_video_selfie_button"),
-                    )
-                    ExpressiveOutlinedPillButton(
-                      text = "Pick Photo",
-                      icon = Icons.Outlined.PhotoLibrary,
-                      onClick = onPickPhoto,
-                      modifier = Modifier
-                        .weight(1f)
-                        .testTag("clone_video_pick_photo_button"),
-                    )
-                  }
-                }
-
-                if (!showNextStepActions || !clone.hasVideoClone || uiState.isReplacingAvatar) {
-                  ExpressivePrimaryButton(
-                    text = if (uiState.isEnrollingAvatar) "Saving Avatar…" else "Save Avatar Clone",
-                    icon = Icons.Outlined.Face,
-                    enabled = !uiState.isEnrollingAvatar && !uiState.dittoState.isLoading && uiState.portraitCropBitmap != null,
-                    onClick = onEnrollVideoClone,
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .testTag("clone_video_enroll_button"),
-                  )
-                }
-
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                ) {
-                  if (showNextStepActions && clone.hasVideoClone) {
-                    ExpressiveOutlinedPillButton(
-                      text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking",
-                      icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
-                      onClick = onToggleTalkingPreview,
-                      modifier = Modifier
-                        .weight(1f)
-                        .testTag("clone_video_preview_talking_button"),
-                    )
-                  } else {
-                    ExpressivePrimaryButton(
-                      text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking Avatar",
-                      icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
-                      enabled = clone.hasVideoClone && uiState.driveableAudioPath != null && !uiState.dittoState.isLoading,
-                      onClick = onToggleTalkingPreview,
-                      modifier = Modifier
-                        .weight(1f)
-                        .testTag("clone_video_preview_talking_button"),
-                    )
-                  }
-                  if (clone.hasVideoClone) {
-                    ExpressiveOutlinedPillButton(
-                      text = "Reset",
-                      icon = Icons.Outlined.DeleteOutline,
-                      onClick = onClearVideoClone,
-                    )
-                  }
-                }
-
-                if (showNextStepActions && clone.hasVideoClone) {
-                  ExpressivePrimaryButton(
-                    text = "Use Voice & Avatar in Clip",
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
-                    onClick = onOpenSpark,
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .testTag("clone_video_use_in_clip_button"),
-                  )
-                }
-
-                uiState.avatarError?.let { err ->
-                  Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                  )
-                }
-
-                uiState.avatarStatusMessage?.let { msg ->
-                  Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+  CloneStudioScreenContent(
+    uiState = uiState.asCreatorSetupState(),
+    actions = CloneStudioActions(
+      onSelectTab = { tab ->
+        onSelectTab(if (tab == CloneStudioTab.AVATAR) CloneStudioTab.VIDEO else tab)
+      },
+      onOpenSettings = onOpenSettings,
+      onRecordTapped = onToggleRecordVoice,
+      onImportWav = onImportWav,
+      onPlayTake = onPlayAudioPath,
+      onSaveVoice = onSaveVoiceClone,
+      onPickPhoto = onPickPhoto,
+      onTakeSelfie = onToggleCamera,
+      onCaptureSelfie = onCaptureSelfie,
+      onSavePortrait = onEnrollVideoClone,
+      onStartAudition = onSynthesizeAndPlayTest,
+    ),
+    cameraViewContent = cameraViewContent,
+  )
 }
+
+/** Maps the legacy fields of the old state onto the creator setup state. */
+@Suppress("DEPRECATION")
+private fun CloneStudioUiState.asCreatorSetupState(): CloneStudioUiState = copy(
+  message = message ?: voiceStatusMessage ?: avatarStatusMessage,
+  savedPortrait = savedPortrait ?: portraitCropBitmap,
+  faceDetected = faceDetected ?: faceDetectedInCrop,
+  auditionSamplePath = auditionSamplePath ?: lastSynthesizedTestWavPath,
+  step = if (selectedTab == CloneStudioTab.VIDEO) CreatorSetupStep.CHOOSE_PORTRAIT else step,
+)

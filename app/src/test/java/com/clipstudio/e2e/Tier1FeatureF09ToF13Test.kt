@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -45,6 +46,8 @@ import com.clipstudio.feature.editor.AvatarPreviewUiState
 import com.clipstudio.feature.editor.AvatarPreviewViewModel
 import com.clipstudio.feature.editor.BrollLibraryViewModel
 import com.clipstudio.feature.editor.CloneStudioScreenContent
+import com.clipstudio.feature.editor.CloneStudioActions
+import com.clipstudio.feature.editor.CreatorSetupStep
 import com.clipstudio.feature.editor.CloneStudioTab
 import com.clipstudio.feature.editor.CloneStudioUiState
 import com.clipstudio.feature.editor.CloneStudioViewModel
@@ -184,100 +187,64 @@ class Tier1FeatureF09ToF13Test {
   fun t1_f09_03_cloneStudioScreenContentTab1EnablesPreSavePlayAndSaveControls() {
     val stagedWav = E2eFixtures.writeValidPcm16MonoWav(
       File(container.context.cacheDir, "staged_take.wav"),
-      durationMs = 1_200L,
-    )
-    val uiState = CloneStudioUiState(
-      selectedTab = CloneStudioTab.VOICE,
-      stagedVoiceWavPath = stagedWav.absolutePath,
+      durationMs = 5_000L,
     )
 
+    var staged by mutableStateOf(false)
     composeRule.setContent {
       E2eThemedSurface {
-        CloneStudioScreenContent(
-          uiState = uiState,
-          onSelectTab = {},
-          onOpenModelManager = {},
-          onOpenSpark = {},
-          onToggleRecordVoice = {},
-          onTogglePauseRecord = {},
-          onImportWav = {},
-          onPlayAudioPath = {},
-          onTranscriptChange = {},
-          onSaveVoiceClone = {},
-          onClearVoiceClone = {},
-          onSelectVoiceEngine = {},
-          onTestPhraseChange = {},
-          onSynthesizeAndPlayTest = {},
-          onToggleCamera = {},
-          onCaptureSelfie = {},
-          onPickPhoto = {},
-          onSelectAccelerator = {},
-          onEnrollVideoClone = {},
-          onClearVideoClone = {},
-          onToggleTalkingPreview = {},
-        )
+        if (staged) {
+          // 011: a valid take is staged, so the name, the playback and the save are live.
+          CloneStudioScreenContent(
+            uiState = CloneStudioUiState(
+              step = CreatorSetupStep.NAME_AND_SAVE,
+              stagedVoiceWavPath = stagedWav.absolutePath,
+              stagedVoiceDurationMs = 5_000L,
+              voiceName = "Maya Chen",
+            ),
+            actions = CloneStudioActions(),
+          )
+        } else {
+          // 009: nothing is captured yet, so Save Voice stays unavailable.
+          CloneStudioScreenContent(
+            uiState = CloneStudioUiState(step = CreatorSetupStep.VOICE_SAMPLE),
+            actions = CloneStudioActions(),
+          )
+        }
       }
     }
+    composeRule.onNodeWithTag("clone_voice_import").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_voice_record").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_voice_save").assertIsNotEnabled()
 
-    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_save_button"))
-    composeRule.onNodeWithTag("clone_voice_import_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("clone_voice_record_button").assertIsDisplayed().assertIsEnabled()
-    composeRule.onNodeWithTag("clone_voice_save_button").assertIsDisplayed().assertIsEnabled()
-    // The staged take plays from the row beside the circular Mic button.
-    composeRule.onNodeWithText("Play Take").assertIsDisplayed()
+    staged = true
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("clone_voice_name_field").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_voice_play").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_voice_record_again").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_voice_save").assertIsDisplayed().assertIsEnabled()
   }
+
 
   @Test
   fun t1_f09_04_cloneStudioScreenContentTab2DisplaysAvatarCloneControls() {
-    val crop256 = E2eFixtures.createValidPortraitBitmap(256, 256)
-    val dittoReadyStatus = BundleDiskStatus(
-      bundleId = ModelHarnessRegistry.BUNDLE_DITTO_LITERT,
-      rootPath = File(container.context.filesDir, "models/ditto-talkinghead-litert").absolutePath,
-      ready = true,
-      presentFiles = 6,
-      totalFiles = 6,
-      missingFiles = emptyList(),
-      presentBytes = 1024L,
-      totalBytes = 1024L,
-    )
-    val uiState = CloneStudioUiState(
-      selectedTab = CloneStudioTab.VIDEO,
-      dittoBundleStatus = dittoReadyStatus,
-      portraitCropBitmap = crop256,
-    )
-
     composeRule.setContent {
       E2eThemedSurface {
         CloneStudioScreenContent(
-          uiState = uiState,
-          onSelectTab = {},
-          onOpenModelManager = {},
-          onOpenSpark = {},
-          onToggleRecordVoice = {},
-          onTogglePauseRecord = {},
-          onImportWav = {},
-          onPlayAudioPath = {},
-          onTranscriptChange = {},
-          onSaveVoiceClone = {},
-          onClearVoiceClone = {},
-          onSelectVoiceEngine = {},
-          onTestPhraseChange = {},
-          onSynthesizeAndPlayTest = {},
-          onToggleCamera = {},
-          onCaptureSelfie = {},
-          onPickPhoto = {},
-          onSelectAccelerator = {},
-          onEnrollVideoClone = {},
-          onClearVideoClone = {},
-          onToggleTalkingPreview = {},
+          uiState = CloneStudioUiState(
+            selectedTab = CloneStudioTab.AVATAR,
+            step = CreatorSetupStep.CHOOSE_PORTRAIT,
+          ),
+          actions = CloneStudioActions(),
         )
       }
     }
 
-    composeRule.onNodeWithTag("clone_video_selfie_button").assertIsDisplayed().assertIsEnabled()
-    composeRule.onNodeWithTag("clone_video_pick_photo_button").assertIsDisplayed().assertIsEnabled()
-    composeRule.onNodeWithTag("clone_video_enroll_button").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_portrait_pick").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_portrait_selfie").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_portrait_voice_link").assertIsDisplayed()
   }
+
 
   @Test
   fun t1_f09_05_cloneStudioTabSwitchPersistsAndClearsProfilesCleanly() {

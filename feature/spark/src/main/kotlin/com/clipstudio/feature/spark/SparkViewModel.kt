@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.ModelRepository
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.ml.llm.LlmEngine
@@ -11,6 +12,9 @@ import com.clipstudio.core.ml.llm.SparkScriptParser
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmTokenEvent
+import com.clipstudio.core.model.OperationAction
+import com.clipstudio.core.model.OperationPhase
+import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StoryBeat
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -38,6 +42,33 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
+/** The dictation state. A transcript is always a draft the person reviews; nothing is submitted. */
+data class DictationState(
+  val capturing: Boolean = false,
+  val draft: String = "",
+  val ready: Boolean = false,
+  val unavailableReason: String? = null,
+)
+
+/** A rewrite the model proposed. It is inert until the person accepts it. */
+data class RewriteProposal(
+  val beatId: String,
+  val tone: RewriteTone,
+  val original: String,
+  val proposed: String,
+  val streaming: Boolean,
+)
+
+/** The sentence currently being typed, and the wording it started from. */
+data class SentenceEditState(
+  val beatId: String,
+  val sentenceIndex: Int,
+  val baseline: String,
+)
+
+/** One reorder, kept so it can be undone. */
+data class MoveRecord(val fromIndex: Int, val toIndex: Int)
+
 data class SparkUiState(
   val draftClipId: String = "clip_${UUID.randomUUID().toString().take(8)}",
   val ideaInput: String = "",
@@ -53,6 +84,31 @@ data class SparkUiState(
   val queuedRewriteBeatIds: Set<String> = emptySet(),
   val activeRewriteTones: Map<String, RewriteTone> = emptyMap(),
   val beatErrors: Map<String, String> = emptyMap(),
+  // The one operation pattern: every slow action is presented by the shared presenter.
+  val generateOperation: OperationRecord? = null,
+  val anglesOperation: OperationRecord? = null,
+  val saveOperation: OperationRecord? = null,
+  val rewriteOperations: Map<String, OperationRecord> = emptyMap(),
+  // 002 Speak the idea
+  val dictation: DictationState = DictationState(),
+  // 003 Choose an opening
+  val anglesVisible: Boolean = false,
+  val angleProposals: List<String> = emptyList(),
+  val anglesSourceIdea: String = "",
+  // 006 Make it speakable
+  val sentenceEdit: SentenceEditState? = null,
+  // 006/007: the wording each beat was generated with, so only changed words are highlighted
+  val originalNarrations: Map<String, String> = emptyMap(),
+  // 007 Accept a rewrite
+  val rewriteProposals: Map<String, RewriteProposal> = emptyMap(),
+  val narrationHistory: Map<String, List<String>> = emptyMap(),
+  // 005 Move a beat
+  val moveHistory: List<MoveRecord> = emptyList(),
+  // 008 Bring your own voice
+  val identityPromptVisible: Boolean = false,
+  val creatorReady: Boolean = false,
+  val hasSavedCreator: Boolean = false,
+  val creatorDisplayName: String = "",
 )
 
 sealed interface SparkIntent {
@@ -71,11 +127,50 @@ sealed interface SparkIntent {
   data object SaveAndRecordVoice : SparkIntent
   data object StartNewStory : SparkIntent
   data object DismissError : SparkIntent
+
+  // 002 Speak the idea
+  data object StartDictation : SparkIntent
+  data class DictationPartial(val text: String) : SparkIntent
+  data class DictationFinished(val text: String) : SparkIntent
+  data class DictationFailed(val reason: String) : SparkIntent
+  data object DictationPermissionDenied : SparkIntent
+  data class UpdateDictationDraft(val text: String) : SparkIntent
+  data object UseDictatedWords : SparkIntent
+  data object DiscardDictation : SparkIntent
+
+  // 003 Choose an opening
+  data object OpenAngles : SparkIntent
+  data object CloseAngles : SparkIntent
+  data class UseAngle(val index: Int) : SparkIntent
+  data object RestoreOriginalIdea : SparkIntent
+
+  // 005 Move a beat
+  data object UndoMove : SparkIntent
+
+  // 006 Make it speakable
+  data class BeginSentenceEdit(val beatId: String, val sentenceIndex: Int) : SparkIntent
+  data class EditSentence(val beatId: String, val sentenceIndex: Int, val text: String) : SparkIntent
+  data object EndSentenceEdit : SparkIntent
+  data class SplitSentenceHere(val beatId: String, val sentenceIndex: Int, val caret: Int? = null) : SparkIntent
+
+  // 007 Accept a rewrite
+  data class AcceptRewrite(val beatId: String) : SparkIntent
+  data class RejectRewrite(val beatId: String) : SparkIntent
+  data class RestorePreviousVersion(val beatId: String) : SparkIntent
+
+  // 008 Bring your own voice
+  data object MakeMyClip : SparkIntent
+  data object SetUpMyVoice : SparkIntent
+  data object UseSavedCreator : SparkIntent
+  data object BackToScript : SparkIntent
 }
 
 sealed interface SparkEffect {
   data class NavigateToEditor(val clipId: String) : SparkEffect
   data class NavigateToVoice(val clipId: String) : SparkEffect
+
+  /** Open the missing creator setup step from the project, keeping the draft and the return address. */
+  data class OpenCreatorSetup(val clipId: String) : SparkEffect
 }
 
 private data class QueuedRewriteRequest(
@@ -93,6 +188,7 @@ class SparkViewModel : ViewModel {
   private val draftStore: SparkDraftStore
   private val modelRepository: ModelRepository?
   private val settingsRepository: SettingsRepository?
+  private val creatorCloneStore: CreatorCloneStore?
 
   private val json = Json { ignoreUnknownKeys = true }
 
@@ -105,6 +201,7 @@ class SparkViewModel : ViewModel {
   private var sparkGenerationJob: Job? = null
   private var activeRewriteJob: Job? = null
   private var activeRewritingBeatId: String? = null
+  private var anglesJob: Job? = null
   private var generationEpoch: Long = 0L
   private var isDraftClearedOnExit: Boolean = false
   private var isPersisting: Boolean = false
@@ -122,6 +219,7 @@ class SparkViewModel : ViewModel {
     draftStore: SparkDraftStore,
     modelRepository: ModelRepository,
     settingsRepository: SettingsRepository,
+    creatorCloneStore: CreatorCloneStore,
   ) : super() {
     this.llmEngine = llmEngine
     this.clipRepository = clipRepository
@@ -129,6 +227,7 @@ class SparkViewModel : ViewModel {
     this.draftStore = draftStore
     this.modelRepository = modelRepository
     this.settingsRepository = settingsRepository
+    this.creatorCloneStore = creatorCloneStore
     this._uiState = MutableStateFlow(restoreState(savedStateHandle, draftStore))
     this.uiState = _uiState.asStateFlow()
     initializeViewModel()
@@ -139,6 +238,7 @@ class SparkViewModel : ViewModel {
     clipRepository: ClipRepository,
     savedStateHandle: SavedStateHandle,
     draftStore: SparkDraftStore,
+    creatorCloneStore: CreatorCloneStore? = null,
   ) : super() {
     this.llmEngine = llmEngine
     this.clipRepository = clipRepository
@@ -146,6 +246,7 @@ class SparkViewModel : ViewModel {
     this.draftStore = draftStore
     this.modelRepository = null
     this.settingsRepository = null
+    this.creatorCloneStore = creatorCloneStore
     this._uiState = MutableStateFlow(restoreState(savedStateHandle, draftStore))
     this.uiState = _uiState.asStateFlow()
     initializeViewModel()
@@ -156,6 +257,17 @@ class SparkViewModel : ViewModel {
     viewModelScope.launch {
       llmEngine.state.collect { engine ->
         updateState(persist = false) { it.copy(engineState = engine) }
+      }
+    }
+    viewModelScope.launch {
+      creatorCloneStore?.profile?.collect { profile ->
+        updateState(persist = false) {
+          it.copy(
+            creatorReady = profile.hasVoiceClone && profile.hasVideoClone,
+            hasSavedCreator = profile.hasVoiceClone || profile.hasVideoClone,
+            creatorDisplayName = profile.voiceDisplayName,
+          )
+        }
       }
     }
     viewModelScope.launch {
@@ -235,6 +347,8 @@ class SparkViewModel : ViewModel {
               } else {
                 state.activeRewriteTones
               },
+              rewriteProposals = state.rewriteProposals - request.beatId,
+              rewriteOperations = state.rewriteOperations - request.beatId,
             )
           }
           continue
@@ -251,8 +365,10 @@ class SparkViewModel : ViewModel {
           continue
         }
 
+        // The proposal starts from the wording as it is now. Nothing is applied until it is accepted.
         val originalNarration = currentTarget.narration
         val runEpoch = generationEpoch
+        val operationId = "rewrite-${request.beatId}-${request.requestId}"
         activeRewritingBeatId = request.beatId
         updateState(persist = false) { state ->
           val nextRewriting = state.rewritingBeatIds + request.beatId
@@ -263,6 +379,24 @@ class SparkViewModel : ViewModel {
             activeRewriteTones = state.activeRewriteTones + (request.beatId to request.tone),
             beatErrors = state.beatErrors - request.beatId,
             error = null,
+            rewriteProposals = state.rewriteProposals + (
+              request.beatId to RewriteProposal(
+                beatId = request.beatId,
+                tone = request.tone,
+                original = originalNarration,
+                proposed = "",
+                streaming = true,
+              )
+              ),
+            rewriteOperations = state.rewriteOperations + (
+              request.beatId to OperationRecord(
+                id = operationId,
+                targetRevision = state.draftClipId,
+                phase = OperationPhase.PENDING,
+                verb = "Writing a ${request.tone.label.lowercase()} version…",
+                allowedActions = setOf(OperationAction.CANCEL),
+              )
+              ),
           )
         }
 
@@ -278,9 +412,7 @@ class SparkViewModel : ViewModel {
                   val rawSoFar = streamed.toString()
                   val previewText = SparkScriptParser.stripThinkingAndMarkdown(rawSoFar)
                   if (previewText.isNotBlank()) {
-                    updateBeat(request.beatId, persist = false) { it.copy(narration = previewText) }
-                  } else if (rawSoFar.contains("</think>", ignoreCase = true)) {
-                    updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+                    updateProposal(request.beatId) { it.copy(proposed = previewText, streaming = true) }
                   }
                 }
                 is LlmTokenEvent.Completed -> {
@@ -288,41 +420,52 @@ class SparkViewModel : ViewModel {
                     event.fullText.ifBlank { streamed.toString() },
                   ).ifBlank { originalNarration }
                   succeeded = true
-                  if (cleaned != originalNarration) {
-                    narrationModifiedBeatIds.add(request.beatId)
-                  }
-                  updateBeat(request.beatId, persist = true) { beat ->
-                    beat.copy(
-                      narration = cleaned,
-                      voiceoverPath = if (cleaned != originalNarration) null else beat.voiceoverPath,
+                  updateProposal(request.beatId) { it.copy(proposed = cleaned, streaming = false) }
+                  updateState(persist = false) { state ->
+                    state.copy(
+                      rewriteOperations = state.rewriteOperations - request.beatId,
                     )
                   }
                 }
                 is LlmTokenEvent.Failed -> {
                   failed = true
-                  updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
                   updateState(persist = false) { state ->
-                    state.copy(beatErrors = state.beatErrors + (request.beatId to event.message))
+                    state.copy(
+                      beatErrors = state.beatErrors + (request.beatId to event.message),
+                      rewriteProposals = state.rewriteProposals - request.beatId,
+                      rewriteOperations = state.rewriteOperations + (
+                        request.beatId to OperationRecord(
+                          id = operationId,
+                          targetRevision = state.draftClipId,
+                          phase = OperationPhase.FAILED,
+                          verb = "Writing a ${request.tone.label.lowercase()} version…",
+                          message = "Couldn’t write that version. Your wording is unchanged.",
+                          allowedActions = setOf(OperationAction.RETRY, OperationAction.DISMISS),
+                        )
+                        ),
+                    )
                   }
                 }
               }
             }
             if (!succeeded && !failed && generationEpoch == runEpoch) {
-              updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+              updateState(persist = false) { state ->
+                state.copy(rewriteProposals = state.rewriteProposals - request.beatId)
+              }
             }
           } catch (c: CancellationException) {
             if (!succeeded && generationEpoch == runEpoch) {
-              updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
+              updateState(persist = false) { state ->
+                state.copy(rewriteProposals = state.rewriteProposals - request.beatId)
+              }
             }
             throw c
           } catch (t: Throwable) {
             if (!succeeded) {
-              if (generationEpoch == runEpoch) {
-                updateBeat(request.beatId, persist = false) { it.copy(narration = originalNarration) }
-              }
               updateState(persist = false) { state ->
                 state.copy(
                   beatErrors = state.beatErrors + (request.beatId to (t.message ?: "Rewrite failed")),
+                  rewriteProposals = state.rewriteProposals - request.beatId,
                 )
               }
             }
@@ -337,6 +480,7 @@ class SparkViewModel : ViewModel {
                 rewritingBeatIds = nextRewriting,
                 rewritingBeatId = nextRewriting.firstOrNull(),
                 activeRewriteTones = if (stillQueued) state.activeRewriteTones else state.activeRewriteTones - request.beatId,
+                rewriteOperations = if (succeeded) state.rewriteOperations - request.beatId else state.rewriteOperations,
               )
             }
           }
@@ -344,6 +488,13 @@ class SparkViewModel : ViewModel {
         activeRewriteJob = job
         job.join()
       }
+    }
+  }
+
+  private fun updateProposal(beatId: String, transform: (RewriteProposal) -> RewriteProposal) {
+    updateState(persist = false) { state ->
+      val current = state.rewriteProposals[beatId] ?: return@updateState state
+      state.copy(rewriteProposals = state.rewriteProposals + (beatId to transform(current)))
     }
   }
 
@@ -363,6 +514,9 @@ class SparkViewModel : ViewModel {
                 SparkUiState(
                   ideaInput = trimmed,
                   engineState = it.engineState,
+                  creatorReady = it.creatorReady,
+                  hasSavedCreator = it.hasSavedCreator,
+                  creatorDisplayName = it.creatorDisplayName,
                 )
               }
             } else {
@@ -379,7 +533,14 @@ class SparkViewModel : ViewModel {
         cancelAllGenerationAndRewrites()
         narrationModifiedBeatIds.clear()
         draftStore.clear()
-        updateState { SparkUiState(engineState = it.engineState) }
+        updateState {
+          SparkUiState(
+            engineState = it.engineState,
+            creatorReady = it.creatorReady,
+            hasSavedCreator = it.hasSavedCreator,
+            creatorDisplayName = it.creatorDisplayName,
+          )
+        }
       }
       is SparkIntent.UpdateIdea -> {
         isDraftClearedOnExit = false
@@ -429,7 +590,230 @@ class SparkViewModel : ViewModel {
       }
       SparkIntent.SaveAndOpenEditor -> persistAndNavigate(toVoice = false)
       SparkIntent.SaveAndRecordVoice -> persistAndNavigate(toVoice = true)
-      SparkIntent.DismissError -> updateState(persist = false) { it.copy(error = null) }
+      SparkIntent.DismissError -> updateState(persist = false) { it.copy(error = null, generateOperation = null) }
+
+      // 002 Speak the idea --------------------------------------------------------------
+      SparkIntent.StartDictation -> updateState(persist = false) {
+        it.copy(dictation = DictationState(capturing = true, draft = "", ready = false, unavailableReason = null))
+      }
+      is SparkIntent.DictationPartial -> updateState(persist = false) { state ->
+        if (!state.dictation.capturing) state
+        else state.copy(dictation = state.dictation.copy(draft = intent.text))
+      }
+      is SparkIntent.DictationFinished -> updateState(persist = false) { state ->
+        state.copy(
+          dictation = DictationState(
+            capturing = false,
+            draft = intent.text.trim(),
+            ready = intent.text.isNotBlank(),
+            unavailableReason = null,
+          ),
+        )
+      }
+      is SparkIntent.DictationFailed -> updateState(persist = false) { state ->
+        state.copy(dictation = state.dictation.copy(capturing = false, unavailableReason = intent.reason))
+      }
+      SparkIntent.DictationPermissionDenied -> updateState(persist = false) { state ->
+        state.copy(
+          dictation = state.dictation.copy(
+            capturing = false,
+            unavailableReason = "Microphone access is off. Allow it in Android settings, or type instead.",
+          ),
+        )
+      }
+      is SparkIntent.UpdateDictationDraft -> updateState(persist = false) { state ->
+        state.copy(dictation = state.dictation.copy(draft = intent.text, ready = intent.text.isNotBlank()))
+      }
+      SparkIntent.UseDictatedWords -> {
+        val words = _uiState.value.dictation.draft.trim()
+        if (words.isNotBlank()) {
+          // Typed text is never replaced: the transcript is appended to what is already there.
+          updateState { state ->
+            val existing = state.ideaInput.trim()
+            val merged = if (existing.isBlank()) words else "$existing $words"
+            state.copy(ideaInput = merged, error = null, dictation = DictationState())
+          }
+        } else {
+          updateState(persist = false) { it.copy(dictation = DictationState()) }
+        }
+      }
+      SparkIntent.DiscardDictation -> updateState(persist = false) { it.copy(dictation = DictationState()) }
+
+      // 003 Choose an opening ------------------------------------------------------------
+      SparkIntent.OpenAngles -> openAngles()
+      SparkIntent.CloseAngles -> updateState(persist = false) {
+        it.copy(anglesVisible = false, angleProposals = emptyList(), anglesOperation = null)
+      }
+      is SparkIntent.UseAngle -> {
+        val proposal = _uiState.value.angleProposals.getOrNull(intent.index)
+        if (proposal != null) {
+          val hadBeats = _uiState.value.beats.isNotEmpty()
+          updateState { state ->
+            state.copy(
+              ideaInput = proposal,
+              anglesVisible = false,
+              angleProposals = emptyList(),
+              anglesOperation = null,
+              error = null,
+            )
+          }
+          // The first angle leads straight to the beats. With beats already written, the opening is
+          // only substituted: replacing a script is never silent.
+          if (!hadBeats) generateFourBeats()
+        }
+      }
+      SparkIntent.RestoreOriginalIdea -> updateState { state ->
+        if (state.anglesSourceIdea.isBlank()) state
+        else state.copy(ideaInput = state.anglesSourceIdea, anglesVisible = false, angleProposals = emptyList())
+      }
+
+      // 005 Move a beat ------------------------------------------------------------------
+      SparkIntent.UndoMove -> {
+        val last = _uiState.value.moveHistory.lastOrNull()
+        if (last != null) {
+          updateState { it.copy(moveHistory = it.moveHistory.dropLast(1)) }
+          moveBeat(last.toIndex, last.fromIndex, record = false)
+        }
+      }
+
+      // 006 Make it speakable ------------------------------------------------------------
+      is SparkIntent.BeginSentenceEdit -> {
+        val beat = _uiState.value.beats.firstOrNull { it.id == intent.beatId }
+        val span = beat?.let { splitSentences(it.narration).getOrNull(intent.sentenceIndex) }
+        if (span != null) {
+          updateState(persist = false) {
+            it.copy(sentenceEdit = SentenceEditState(intent.beatId, intent.sentenceIndex, span.text))
+          }
+        }
+      }
+      is SparkIntent.EditSentence -> {
+        val beat = _uiState.value.beats.firstOrNull { it.id == intent.beatId } ?: return
+        val spans = splitSentences(beat.narration)
+        val span = spans.getOrNull(intent.sentenceIndex) ?: return
+        val updated = replaceSentence(beat.narration, span, intent.text)
+        if (updated != beat.narration) {
+          narrationModifiedBeatIds.add(intent.beatId)
+          updateBeat(intent.beatId) { it.copy(narration = updated, voiceoverPath = null) }
+        }
+      }
+      SparkIntent.EndSentenceEdit -> updateState(persist = false) { it.copy(sentenceEdit = null) }
+      is SparkIntent.SplitSentenceHere -> {
+        val beat = _uiState.value.beats.firstOrNull { it.id == intent.beatId } ?: return
+        val span = splitSentences(beat.narration).getOrNull(intent.sentenceIndex) ?: return
+        val updated = splitSentenceAt(beat.narration, span, intent.caret)
+        if (updated != beat.narration) {
+          narrationModifiedBeatIds.add(intent.beatId)
+          updateBeat(intent.beatId) { it.copy(narration = updated, voiceoverPath = null) }
+        }
+        // The beat count never changes; the sentence indexes do, so the editor closes.
+        updateState(persist = false) { it.copy(sentenceEdit = null) }
+      }
+
+      // 007 Accept a rewrite -------------------------------------------------------------
+      is SparkIntent.AcceptRewrite -> {
+        val proposal = _uiState.value.rewriteProposals[intent.beatId] ?: return
+        narrationModifiedBeatIds.add(intent.beatId)
+        updateBeat(intent.beatId) { beat ->
+          beat.copy(narration = proposal.proposed, voiceoverPath = null)
+        }
+        updateState { state ->
+          state.copy(
+            rewriteProposals = state.rewriteProposals - intent.beatId,
+            rewriteOperations = state.rewriteOperations - intent.beatId,
+            narrationHistory = state.narrationHistory +
+              (intent.beatId to (state.narrationHistory[intent.beatId].orEmpty() + proposal.original)),
+          )
+        }
+      }
+      is SparkIntent.RejectRewrite -> updateState { state ->
+        // Rejecting a proposal leaves the project exactly as it was.
+        state.copy(
+          rewriteProposals = state.rewriteProposals - intent.beatId,
+          rewriteOperations = state.rewriteOperations - intent.beatId,
+        )
+      }
+      is SparkIntent.RestorePreviousVersion -> {
+        val previous = _uiState.value.narrationHistory[intent.beatId]?.lastOrNull() ?: return
+        val beat = _uiState.value.beats.firstOrNull { it.id == intent.beatId } ?: return
+        narrationModifiedBeatIds.add(intent.beatId)
+        updateBeat(intent.beatId) { it.copy(narration = previous, voiceoverPath = null) }
+        updateState { state ->
+          state.copy(
+            narrationHistory = state.narrationHistory +
+              (intent.beatId to (state.narrationHistory[intent.beatId].orEmpty().dropLast(1) + beat.narration)),
+          )
+        }
+      }
+
+      // 008 Bring your own voice ---------------------------------------------------------
+      SparkIntent.MakeMyClip -> {
+        val state = _uiState.value
+        if (state.beats.isEmpty() || state.isGeneratingBeats) return
+        if (state.creatorReady) {
+          // A returning creator with a working voice and portrait goes straight to generation.
+          persistAndNavigate(toVoice = true)
+        } else {
+          updateState(persist = false) { it.copy(identityPromptVisible = true) }
+        }
+      }
+      SparkIntent.SetUpMyVoice -> {
+        updateState(persist = false) { it.copy(identityPromptVisible = false) }
+        viewModelScope.launch { _effects.emit(SparkEffect.OpenCreatorSetup(_uiState.value.draftClipId)) }
+      }
+      SparkIntent.UseSavedCreator -> {
+        if (!_uiState.value.hasSavedCreator) return
+        updateState(persist = false) { it.copy(identityPromptVisible = false) }
+        persistAndNavigate(toVoice = true)
+      }
+      SparkIntent.BackToScript -> updateState(persist = false) { it.copy(identityPromptVisible = false) }
+    }
+  }
+
+  private fun openAngles() {
+    val idea = _uiState.value.ideaInput.trim()
+    if (idea.isBlank()) {
+      updateState(persist = false) { it.copy(error = "Enter a one-sentence story spark first.") }
+      return
+    }
+    anglesJob?.cancel()
+    updateState(persist = false) {
+      it.copy(
+        anglesVisible = true,
+        anglesSourceIdea = it.ideaInput,
+        angleProposals = emptyList(),
+        anglesOperation = OperationRecord(
+          id = "angles-${UUID.randomUUID()}",
+          targetRevision = it.draftClipId,
+          phase = OperationPhase.PENDING,
+          verb = "Writing three openings…",
+          allowedActions = setOf(OperationAction.CANCEL),
+        ),
+      )
+    }
+    anglesJob = viewModelScope.launch {
+      var proposals = emptyList<String>()
+      try {
+        llmEngine.streamCompletion(
+          prompt = "Idea: $idea\nWrite three different one-sentence openings for a short vertical explainer, " +
+            "each with a different emphasis. One line each. No bullets, no numbering, no quotes.",
+          systemInstruction = "You write short, plain openings for a vertical video script.",
+        ).collect { event ->
+          if (event is LlmTokenEvent.Completed) {
+            proposals = SparkAngles.parse(event.fullText)
+          }
+        }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (_: Throwable) {
+        proposals = emptyList()
+      }
+      if (proposals.size < 2) {
+        // The model is not available or answered badly: the deterministic rewrites keep the state usable.
+        proposals = SparkAngles.fallback(idea)
+      }
+      updateState(persist = false) {
+        it.copy(angleProposals = proposals, anglesOperation = null)
+      }
     }
   }
 
@@ -440,6 +824,7 @@ class SparkViewModel : ViewModel {
     llmEngine.cancelGeneration()
     sparkGenerationJob?.cancel()
     activeRewriteJob?.cancel()
+    anglesJob?.cancel()
     updateState(persist = false) {
       it.copy(
         isGeneratingBeats = false,
@@ -447,6 +832,10 @@ class SparkViewModel : ViewModel {
         rewritingBeatIds = emptySet(),
         queuedRewriteBeatIds = emptySet(),
         activeRewriteTones = emptyMap(),
+        rewriteProposals = emptyMap(),
+        rewriteOperations = emptyMap(),
+        generateOperation = null,
+        anglesOperation = null,
       )
     }
   }
@@ -460,6 +849,8 @@ class SparkViewModel : ViewModel {
       updateState(persist = false) { state ->
         state.copy(
           queuedRewriteBeatIds = state.queuedRewriteBeatIds - beatId,
+          rewriteProposals = state.rewriteProposals - beatId,
+          rewriteOperations = state.rewriteOperations - beatId,
         )
       }
     } else {
@@ -467,12 +858,14 @@ class SparkViewModel : ViewModel {
         state.copy(
           queuedRewriteBeatIds = state.queuedRewriteBeatIds - beatId,
           activeRewriteTones = state.activeRewriteTones - beatId,
+          rewriteProposals = state.rewriteProposals - beatId,
+          rewriteOperations = state.rewriteOperations - beatId,
         )
       }
     }
   }
 
-  private fun moveBeat(fromIndex: Int, toIndex: Int) {
+  private fun moveBeat(fromIndex: Int, toIndex: Int, record: Boolean = true) {
     val current = _uiState.value.beats
     if (fromIndex == toIndex) return
     if (fromIndex !in current.indices || toIndex !in current.indices) return
@@ -480,7 +873,12 @@ class SparkViewModel : ViewModel {
     val moved = mutable.removeAt(fromIndex)
     mutable.add(toIndex, moved)
     val reindexed = mutable.mapIndexed { idx, beat -> beat.copy(orderIndex = idx) }
-    updateState { it.copy(beats = reindexed) }
+    updateState {
+      it.copy(
+        beats = reindexed,
+        moveHistory = if (record) it.moveHistory + MoveRecord(fromIndex, toIndex) else it.moveHistory,
+      )
+    }
   }
 
   private fun generateFourBeats() {
@@ -493,6 +891,7 @@ class SparkViewModel : ViewModel {
     generationEpoch += 1L
     val clipId = _uiState.value.draftClipId
     val suggestedTitle = idea.split(" ").take(8).joinToString(" ").replaceFirstChar { it.uppercase() }
+    val operationId = "generate-$clipId-$generationEpoch"
     updateState {
       it.copy(
         isGeneratingBeats = true,
@@ -500,6 +899,15 @@ class SparkViewModel : ViewModel {
         clipTitle = suggestedTitle,
         error = null,
         beatErrors = emptyMap(),
+        sentenceEdit = null,
+        rewriteProposals = emptyMap(),
+        generateOperation = OperationRecord(
+          id = operationId,
+          targetRevision = clipId,
+          phase = OperationPhase.PENDING,
+          verb = if (it.engineState.isLoading) "Loading the writing model…" else "Writing four beats…",
+          allowedActions = setOf(OperationAction.CANCEL),
+        ),
       )
     }
 
@@ -526,12 +934,29 @@ class SparkViewModel : ViewModel {
                   isGeneratingBeats = false,
                   streamingPreview = "",
                   error = incompleteScriptError(parsed.size),
+                  generateOperation = null,
+                  moveHistory = emptyList(),
+                  narrationHistory = emptyMap(),
+                  originalNarrations = parsed.associate { beat -> beat.id to beat.narration },
                 )
               }
             }
             is LlmTokenEvent.Failed -> {
               completedOrFailed = true
-              updateState(persist = false) { it.copy(isGeneratingBeats = false, error = event.message) }
+              updateState(persist = false) {
+                it.copy(
+                  isGeneratingBeats = false,
+                  error = event.message,
+                  generateOperation = OperationRecord(
+                    id = operationId,
+                    targetRevision = clipId,
+                    phase = OperationPhase.FAILED,
+                    verb = "Writing four beats…",
+                    message = "Couldn’t write the beats. ${event.message}",
+                    allowedActions = setOf(OperationAction.RETRY, OperationAction.DISMISS),
+                  ),
+                )
+              }
             }
           }
         }
@@ -545,19 +970,30 @@ class SparkViewModel : ViewModel {
                 isGeneratingBeats = false,
                 streamingPreview = "",
                 error = incompleteScriptError(parsed.size),
+                generateOperation = null,
+                originalNarrations = parsed.associate { beat -> beat.id to beat.narration },
               )
             }
           } else {
-            updateState(persist = false) {
-              it.copy(isGeneratingBeats = false, streamingPreview = "")
-            }
+            updateState(persist = false) { it.copy(isGeneratingBeats = false, streamingPreview = "", generateOperation = null) }
           }
         }
       } catch (c: CancellationException) {
         throw c
       } catch (t: Throwable) {
         updateState(persist = false) {
-          it.copy(isGeneratingBeats = false, error = t.message ?: "Spark generation failed")
+          it.copy(
+            isGeneratingBeats = false,
+            error = t.message ?: "Spark generation failed",
+            generateOperation = OperationRecord(
+              id = operationId,
+              targetRevision = clipId,
+              phase = OperationPhase.FAILED,
+              verb = "Writing four beats…",
+              message = "Couldn’t write the beats. Your draft is safe.",
+              allowedActions = setOf(OperationAction.RETRY, OperationAction.DISMISS),
+            ),
+          )
         }
       }
     }
@@ -618,6 +1054,17 @@ class SparkViewModel : ViewModel {
     if (settledState.beats.isEmpty()) return
     isPersisting = true
     val modifiedBeatIdsSnapshot = narrationModifiedBeatIds.toSet()
+    val saveOperationId = "save-${settledState.draftClipId}-${System.currentTimeMillis()}"
+    updateState(persist = false) {
+      it.copy(
+        saveOperation = OperationRecord(
+          id = saveOperationId,
+          targetRevision = it.draftClipId,
+          phase = OperationPhase.PENDING,
+          verb = "Saving your script…",
+        ),
+      )
+    }
     viewModelScope.launch {
       try {
         val safeBeats = settledState.beats.map { beat ->
@@ -645,18 +1092,25 @@ class SparkViewModel : ViewModel {
           )
         }
         narrationModifiedBeatIds.removeAll(modifiedBeatIdsSnapshot)
+        updateState(persist = false) { it.copy(saveOperation = null) }
         if (toVoice) {
           _effects.emit(SparkEffect.NavigateToVoice(saved.id))
         } else {
           isDraftClearedOnExit = true
           draftStore.clear()
           _effects.emit(SparkEffect.NavigateToEditor(saved.id))
-          val fresh = SparkUiState(engineState = _uiState.value.engineState)
+          val fresh = SparkUiState(
+            engineState = _uiState.value.engineState,
+            creatorReady = _uiState.value.creatorReady,
+            hasSavedCreator = _uiState.value.hasSavedCreator,
+            creatorDisplayName = _uiState.value.creatorDisplayName,
+          )
           _uiState.value = fresh
           persistToSavedState(fresh)
         }
       } finally {
         isPersisting = false
+        updateState(persist = false) { it.copy(saveOperation = null) }
       }
     }
   }
@@ -718,6 +1172,16 @@ class SparkViewModel : ViewModel {
         activeRewriteTones = emptyMap(),
         error = null,
         beatErrors = emptyMap(),
+        generateOperation = null,
+        anglesOperation = null,
+        saveOperation = null,
+        rewriteOperations = emptyMap(),
+        rewriteProposals = emptyMap(),
+        sentenceEdit = null,
+        dictation = DictationState(),
+        anglesVisible = false,
+        angleProposals = emptyList(),
+        identityPromptVisible = false,
       )
       persistToSavedState(restored)
       return restored
@@ -752,6 +1216,8 @@ class SparkViewModel : ViewModel {
             rewritingBeatIds = emptySet(),
             queuedRewriteBeatIds = emptySet(),
             activeRewriteTones = emptyMap(),
+            generateOperation = null,
+            rewriteOperations = emptyMap(),
           ),
         )
       }

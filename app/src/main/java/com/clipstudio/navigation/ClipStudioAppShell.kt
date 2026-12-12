@@ -157,8 +157,17 @@ internal fun shouldHideNavigationSuite(
 internal fun routeOf(key: NavKey): String = key::class.simpleName ?: "unknown"
 
 /** Builds the request a detour issues before it leaves its origin. */
-internal fun detourRequest(origin: String, returnLabel: String, id: String = "$origin-${System.currentTimeMillis()}") =
-  ReturnRequest(id = id, originRoute = origin, returnLabel = returnLabel)
+internal fun detourRequest(
+  origin: String,
+  returnLabel: String,
+  id: String = "$origin-${System.currentTimeMillis()}",
+  projectId: String? = null,
+) = ReturnRequest(
+  id = id,
+  originRoute = origin,
+  returnLabel = returnLabel,
+  projectId = projectId,
+)
 
 private const val LIST_DETAIL_SCENE_KEY = "clipstudio-list-detail"
 private const val SUPPORTING_PANE_SCENE_KEY = "clipstudio-supporting-pane"
@@ -170,7 +179,7 @@ private const val SUPPORTING_PANE_SCENE_KEY = "clipstudio-supporting-pane"
 )
 @Composable
 fun ClipStudioAppShell() {
-  val backStack = rememberNavBackStack(StudioNavKey.Library)
+  val backStack = rememberNavBackStack(StudioNavKey.Home)
   val navController = remember(backStack) { ClipStudioBackStackController(backStack) }
   val motion = LocalStudioMotion.current
   val windowConfig = LocalStudioWindowConfiguration.current
@@ -338,22 +347,22 @@ fun ClipStudioAppShell() {
                   fadeOut(animationSpec = motion.effectsSpec()))
             },
             entryProvider = entryProvider {
-              entry<StudioNavKey.Library>(
+              entry<StudioNavKey.Home>(
                 metadata = ListDetailSceneStrategy.listPane(
                   sceneKey = LIST_DETAIL_SCENE_KEY,
                   detailPlaceholder = {
-                    LibraryDetailPlaceholder(
-                      onStartSpark = { navController.push(StudioNavKey.Spark) },
-                    )
+                    LibraryDetailPlaceholder(onStartSpark = {})
                   },
-                ),
+                ) + SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
               ) {
                 CompositionLocalProvider(
                   LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
                 ) {
+                  // Home is one surface: the Spark create card and beats on top, search and past
+                  // clips below. The draft lives in the Spark view model of this entry.
                   LibraryScreen(
                     onOpenClip = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
-                    onNewSpark = { navController.push(StudioNavKey.Spark) },
+                    onNewSpark = {},
                     onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
                     onOpenCloneStudio = { navController.switchTab(StudioRootTab.CLONES) },
                     onOpenSettings = {
@@ -361,11 +370,41 @@ fun ClipStudioAppShell() {
                       // shows its named return while the detour is open.
                       openDetour(detourRequest("Home", "Return to Home"), StudioNavKey.Settings)
                     },
+                    createSection = {
+                      SparkScreen(
+                        initialIdea = "",
+                        onOpenEditor = { clipId -> navController.replaceTop(StudioNavKey.Editor(clipId)) },
+                        onOpenVoice = { clipId -> navController.push(StudioNavKey.VoiceRecord(clipId)) },
+                        onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                        // The live preview is reachable at every width; on a tablet it opens as
+                        // the supporting pane instead of a full screen.
+                        onOpenPreview = { navController.push(StudioNavKey.SparkPreview) },
+                        onBack = null,
+                        onOpenCreatorSetup = { clipId ->
+                          openDetour(
+                            detourRequest(
+                              origin = "Home",
+                              returnLabel = "Return to your script",
+                              projectId = clipId,
+                            ),
+                            StudioNavKey.CloneStudio(initialTab = 0),
+                          )
+                        },
+                        embedded = true,
+                      )
+                    },
                   )
                 }
               }
 
               entry<StudioNavKey.CloneStudio> { key ->
+                // Creator setup opened from a clip is a detour: the request carries the project and
+                // the named return, and finishing setup resolves exactly that request.
+                val setupRequest = openRequests.firstOrNull { request ->
+                  request.isOpen &&
+                    request.projectId != null &&
+                    request.openedRoutes.lastOrNull() == routeOf(key)
+                }
                 CloneStudioScreen(
                   initialTab = key.initialTab,
                   onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
@@ -373,6 +412,10 @@ fun ClipStudioAppShell() {
                   onOpenSettings = {
                     openDetour(detourRequest("CloneStudio", "Return to Clones"), StudioNavKey.Settings)
                   },
+                  setupClipId = setupRequest?.projectId,
+                  setupReturnLabel = setupRequest?.returnLabel,
+                  onSetupFinished = { _ -> setupRequest?.let { resolveDetour(it.id) } },
+                  onSetupCancelled = { setupRequest?.let { resolveDetour(it.id) } },
                 )
               }
 
@@ -389,15 +432,23 @@ fun ClipStudioAppShell() {
                     },
                     onOpenVoice = { clipId -> navController.push(StudioNavKey.VoiceRecord(clipId)) },
                     onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
-                    onOpenPreview = if (windowConfig.isExpandedDesktopOrTablet) {
-                      null
-                    } else {
-                      { navController.push(StudioNavKey.SparkPreview) }
-                    },
+                    // The live preview is reachable at every width; on a tablet it opens as the
+                    // supporting pane instead of a full screen.
+                    onOpenPreview = { navController.push(StudioNavKey.SparkPreview) },
                     onBack = if (windowConfig.isExpandedDesktopOrTablet) {
                       null
                     } else {
                       { navController.popBack() }
+                    },
+                    onOpenCreatorSetup = { clipId ->
+                      openDetour(
+                        detourRequest(
+                          origin = "Spark",
+                          returnLabel = "Return to your script",
+                          projectId = clipId,
+                        ),
+                        StudioNavKey.CloneStudio(initialTab = 0),
+                      )
                     },
                   )
                 }

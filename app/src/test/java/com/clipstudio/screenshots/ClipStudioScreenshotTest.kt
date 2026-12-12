@@ -102,7 +102,7 @@ class ClipStudioScreenshotTest {
   @Composable
   private fun AdaptiveLibraryDetailHarness(forceTwoPanes: Boolean) {
     val first = starterClips.first()
-    val backStack = rememberNavBackStack(StudioNavKey.Library, StudioNavKey.Editor(first.id))
+    val backStack = rememberNavBackStack(StudioNavKey.Home, StudioNavKey.Editor(first.id))
     val adaptiveInfo = currentWindowAdaptiveInfo()
     val directive = remember(adaptiveInfo, forceTwoPanes) {
       val base = calculatePaneScaffoldDirective(adaptiveInfo)
@@ -120,7 +120,7 @@ class ClipStudioScreenshotTest {
       onBack = {},
       sceneStrategies = listOf(listDetailStrategy),
       entryProvider = entryProvider {
-        entry<StudioNavKey.Library>(metadata = ListDetailSceneStrategy.listPane()) {
+        entry<StudioNavKey.Home>(metadata = ListDetailSceneStrategy.listPane()) {
           LibraryScreenContent(
             uiState = sampleLibraryState(),
             onOpenClip = {},

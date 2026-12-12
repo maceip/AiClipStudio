@@ -47,9 +47,8 @@ class ClipStudioBackStackController(
   fun snapshot(): List<NavKey> = backStack.toList()
 
   fun rootStackFor(tab: StudioRootTab): List<NavKey> = when (tab) {
-    // Home is the unified Spark surface. The route keeps its historical key until the view step
-    // renames it; the tab label is Spark.
-    StudioRootTab.SPARK -> listOf(StudioNavKey.Library)
+    // Home is the unified Spark surface: the create card and beats on top, past clips below.
+    StudioRootTab.SPARK -> listOf(StudioNavKey.Home)
     StudioRootTab.CLONES -> listOf(StudioNavKey.CloneStudio())
     StudioRootTab.RENDER -> listOf(StudioNavKey.RenderQueue)
   }

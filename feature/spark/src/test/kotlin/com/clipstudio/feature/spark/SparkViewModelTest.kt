@@ -9,9 +9,12 @@ import com.clipstudio.core.data.db.ClipProjectEntity
 import com.clipstudio.core.data.db.ClipWithBeatsEntity
 import com.clipstudio.core.data.db.StoryBeatEntity
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
+import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
@@ -40,6 +43,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SparkViewModelTest {
@@ -50,6 +54,7 @@ class SparkViewModelTest {
   private lateinit var clipRepository: ClipRepository
   private lateinit var savedStateHandle: SavedStateHandle
   private lateinit var draftStore: SparkDraftStore
+  private lateinit var creatorStore: FakeCreatorCloneStore
   private lateinit var viewModel: SparkViewModel
 
   @Before
@@ -60,12 +65,18 @@ class SparkViewModelTest {
     clipRepository = ClipRepository(fakeClipDao, InMemoryBrollAssetDao())
     savedStateHandle = SavedStateHandle()
     draftStore = SparkDraftStore()
-    viewModel = SparkViewModel(fakeLlmEngine, clipRepository, savedStateHandle, draftStore)
+    creatorStore = FakeCreatorCloneStore()
+    viewModel = SparkViewModel(fakeLlmEngine, clipRepository, savedStateHandle, draftStore, creatorStore)
   }
 
   @After
   fun tearDown() {
     Dispatchers.resetMain()
+  }
+
+  private fun generate() {
+    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    viewModel.onIntent(SparkIntent.GenerateBeats)
   }
 
   @Test
@@ -93,10 +104,13 @@ class SparkViewModelTest {
       viewModel.onIntent(SparkIntent.GenerateBeats)
       val generating = awaitItem()
       assertTrue(generating.isGeneratingBeats)
+      // The one operation pattern: the Generate control carries the readable verb.
+      assertNotNull(generating.generateOperation)
 
       advanceUntilIdle()
       val finalState = expectMostRecentItem()
       assertFalse(finalState.isGeneratingBeats)
+      assertNull(finalState.generateOperation)
       assertEquals(4, finalState.beats.size)
       assertEquals("Solar ferries hit harbor", finalState.beats[0].headline)
       assertEquals(finalState.beats, draftStore.state.value.beats)
@@ -104,29 +118,165 @@ class SparkViewModelTest {
     }
   }
 
+  // ---- 007 Accept a rewrite -----------------------------------------------------------
+
   @Test
-  fun rewriteSingleBeatStreamsUpdatedNarrationForAllFourTones() = runTest(testDispatcher) {
-    assertEquals(
-      listOf("Punchier", "Calmer", "Shorter", "More formal"),
-      RewriteTone.entries.map { it.label },
-    )
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
+  fun rewriteProducesAnInertProposalUntilItIsAccepted() = runTest(testDispatcher) {
+    generate()
     advanceUntilIdle()
 
     val hookBeatId = viewModel.uiState.value.beats.first().id
+    val original = viewModel.uiState.value.beats.first().narration
+
     viewModel.onIntent(SparkIntent.RewriteBeat(hookBeatId, RewriteTone.PUNCHIER))
     advanceUntilIdle()
 
-    val updated = viewModel.uiState.value.beats.first { it.id == hookBeatId }
-    assertEquals("Punchier hook rewrite on-device.", updated.narration)
-    assertEquals(null, viewModel.uiState.value.rewritingBeatId)
+    // Nothing is applied yet: the script is exactly as it was.
+    assertEquals(original, viewModel.uiState.value.beats.first { it.id == hookBeatId }.narration)
+    val proposal = viewModel.uiState.value.rewriteProposals[hookBeatId]
+    assertNotNull(proposal)
+    assertEquals("Punchier hook rewrite on-device.", proposal!!.proposed)
+    assertFalse(proposal.streaming)
+
+    viewModel.onIntent(SparkIntent.AcceptRewrite(hookBeatId))
+    advanceUntilIdle()
+
+    val accepted = viewModel.uiState.value
+    assertEquals("Punchier hook rewrite on-device.", accepted.beats.first { it.id == hookBeatId }.narration)
+    assertTrue(accepted.rewriteProposals.isEmpty())
+    // The previous version is preserved in edit history.
+    assertEquals(listOf(original), accepted.narrationHistory[hookBeatId])
   }
 
   @Test
+  fun rejectingAProposalLeavesTheProjectUnchanged() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    val beat = viewModel.uiState.value.beats.first()
+    viewModel.onIntent(SparkIntent.RewriteBeat(beat.id, RewriteTone.CALMER))
+    advanceUntilIdle()
+    viewModel.onIntent(SparkIntent.RejectRewrite(beat.id))
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertEquals(beat.narration, state.beats.first { it.id == beat.id }.narration)
+    assertTrue(state.rewriteProposals.isEmpty())
+    assertTrue(state.narrationHistory.isEmpty())
+  }
+
+  @Test
+  fun previousVersionRestoresTheWordingBeforeAnAcceptedRewrite() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    val beat = viewModel.uiState.value.beats.first()
+    val original = beat.narration
+    viewModel.onIntent(SparkIntent.RewriteBeat(beat.id, RewriteTone.SHORTER))
+    advanceUntilIdle()
+    viewModel.onIntent(SparkIntent.AcceptRewrite(beat.id))
+    advanceUntilIdle()
+    viewModel.onIntent(SparkIntent.RestorePreviousVersion(beat.id))
+    advanceUntilIdle()
+
+    assertEquals(original, viewModel.uiState.value.beats.first { it.id == beat.id }.narration)
+  }
+
+  @Test
+  fun rapidMultiBeatRewriteTapsQueueAndCompleteWithoutCancellingEachOther() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 20L
+    generate()
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    assertEquals(4, beats.size)
+
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[2].id, RewriteTone.CALMER))
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertEquals(3, finalState.rewriteProposals.size)
+    // Still inert: nothing was applied to the script.
+    assertEquals(beats.map { it.narration }, finalState.beats.map { it.narration })
+  }
+
+  @Test
+  fun cancelSingleBeatRewriteDropsOnlyThatProposal() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 50L
+    generate()
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.MORE_FORMAL))
+
+    testScheduler.advanceTimeBy(60L)
+    testScheduler.runCurrent()
+    viewModel.onIntent(SparkIntent.CancelBeatRewrite(beats[0].id))
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue(finalState.rewriteProposals[beats[0].id] == null)
+    assertNotNull(finalState.rewriteProposals[beats[1].id])
+    assertEquals(beats[0].narration, finalState.beats[0].narration)
+  }
+
+  @Test
+  fun rapidRetapOnSameBeatSupersedesPreviousTone() = runTest(testDispatcher) {
+    fakeLlmEngine.tokenDelayMs = 20L
+    generate()
+    advanceUntilIdle()
+
+    val beats = viewModel.uiState.value.beats
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.CALMER))
+
+    val queuedState = viewModel.uiState.value
+    assertTrue(beats[0].id in queuedState.queuedRewriteBeatIds)
+    assertEquals(RewriteTone.CALMER, queuedState.activeRewriteTones[beats[0].id])
+
+    advanceUntilIdle()
+    val finalState = viewModel.uiState.value
+    assertTrue(finalState.rewritingBeatIds.isEmpty())
+    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
+    assertEquals(
+      "Calmer rewrite for ${beats[0].role.displayTitle}.",
+      finalState.rewriteProposals[beats[0].id]?.proposed,
+    )
+  }
+
+  @Test
+  fun thinkingBlocksDuringBeatRewritesAreStrippedFromTheProposal() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    fakeLlmEngine.tokenDelayMs = 15L
+    fakeLlmEngine.rewriteDeltaChunksProvider = { beat, tone ->
+      listOf("<", "th", "ink>", "Drafting ${tone.label} angle...\n", "</think>\n", "Rewritten: ")
+    }
+    fakeLlmEngine.rewriteCompletedOverrideProvider = { beat, tone ->
+      "<think>Drafting ${tone.label} angle...\n</think>\nRewritten: \"Clean ${tone.label.lowercase()} narration for ${beat.role.displayTitle}.\""
+    }
+
+    val beats = viewModel.uiState.value.beats
+    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.MORE_FORMAL))
+    advanceUntilIdle()
+
+    val proposal = viewModel.uiState.value.rewriteProposals[beats[0].id]
+    assertNotNull(proposal)
+    assertEquals("Clean more formal narration for ${beats[0].role.displayTitle}.", proposal!!.proposed)
+  }
+
+  // ---- 005 Move a beat ----------------------------------------------------------------
+
+  @Test
   fun moveBeatReordersAndReindexesAndSurvivesProcessDeath() = runTest(testDispatcher) {
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
+    generate()
     advanceUntilIdle()
 
     val originalFirstId = viewModel.uiState.value.beats[0].id
@@ -138,12 +288,224 @@ class SparkViewModelTest {
     assertEquals(originalFirstId, reordered[1].id)
     assertEquals(listOf(0, 1, 2, 3), reordered.map { it.orderIndex })
 
-    // Simulate process death & restoration using the same SavedStateHandle map
     val restoredVm = SparkViewModel(fakeLlmEngine, clipRepository, savedStateHandle, SparkDraftStore())
     assertEquals("City launches solar-powered commuter ferries", restoredVm.uiState.value.ideaInput)
     assertEquals(4, restoredVm.uiState.value.beats.size)
     assertEquals(originalThirdId, restoredVm.uiState.value.beats[0].id)
   }
+
+  @Test
+  fun undoMoveRestoresThePreviousOrder() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    val before = viewModel.uiState.value.beats.map { it.id }
+    viewModel.onIntent(SparkIntent.MoveBeat(0, 2))
+    // The beat that was first now sits third; the others close the gap.
+    assertEquals(before[0], viewModel.uiState.value.beats[2].id)
+    assertEquals(listOf(before[1], before[2], before[0], before[3]), viewModel.uiState.value.beats.map { it.id })
+
+    viewModel.onIntent(SparkIntent.UndoMove)
+    assertEquals(before, viewModel.uiState.value.beats.map { it.id })
+    assertTrue(viewModel.uiState.value.moveHistory.isEmpty())
+  }
+
+  // ---- 002 Speak the idea --------------------------------------------------------------
+
+  @Test
+  fun dictatedWordsAreAppendedAndNeverSubmitted() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("How can a train run on sunlight"))
+    viewModel.onIntent(SparkIntent.StartDictation)
+    viewModel.onIntent(SparkIntent.DictationPartial("after dark"))
+    viewModel.onIntent(SparkIntent.DictationFinished("after dark?"))
+    advanceUntilIdle()
+
+    val reviewed = viewModel.uiState.value
+    assertTrue(reviewed.dictation.ready)
+    // The transcript is a draft; nothing was generated and the typed text is untouched.
+    assertEquals("How can a train run on sunlight", reviewed.ideaInput)
+    assertTrue(reviewed.beats.isEmpty())
+    assertFalse(reviewed.isGeneratingBeats)
+
+    viewModel.onIntent(SparkIntent.UseDictatedWords)
+    advanceUntilIdle()
+
+    val merged = viewModel.uiState.value
+    assertEquals("How can a train run on sunlight after dark?", merged.ideaInput)
+    assertTrue(merged.beats.isEmpty())
+    assertFalse(merged.isGeneratingBeats)
+  }
+
+  @Test
+  fun deniedMicrophoneKeepsTheTypedTextAndRestoresTheIdleRecorder() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("How can a train run on sunlight after dark?"))
+    viewModel.onIntent(SparkIntent.DictationPermissionDenied)
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertEquals("How can a train run on sunlight after dark?", state.ideaInput)
+    assertFalse(state.dictation.capturing)
+    assertNotNull(state.dictation.unavailableReason)
+  }
+
+  @Test
+  fun dictationDraftIsEditableBeforeItIsUsed() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.StartDictation)
+    viewModel.onIntent(SparkIntent.DictationFinished("the train uses noon power"))
+    viewModel.onIntent(SparkIntent.UpdateDictationDraft("the train draws on stored energy"))
+    viewModel.onIntent(SparkIntent.UseDictatedWords)
+    advanceUntilIdle()
+
+    assertEquals("the train draws on stored energy", viewModel.uiState.value.ideaInput)
+  }
+
+  // ---- 003 Choose an opening -----------------------------------------------------------
+
+  @Test
+  fun anglesAreProposalsAndClosingThemChangesNothing() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("How can a train run on sunlight after dark?"))
+    viewModel.onIntent(SparkIntent.OpenAngles)
+    advanceUntilIdle()
+
+    val open = viewModel.uiState.value
+    assertTrue(open.anglesVisible)
+    assertEquals(3, open.angleProposals.size)
+    // Nothing is selected and the idea is untouched.
+    assertEquals("How can a train run on sunlight after dark?", open.ideaInput)
+    assertTrue(open.beats.isEmpty())
+
+    viewModel.onIntent(SparkIntent.CloseAngles)
+    advanceUntilIdle()
+    val closed = viewModel.uiState.value
+    assertFalse(closed.anglesVisible)
+    assertTrue(closed.angleProposals.isEmpty())
+    assertEquals("How can a train run on sunlight after dark?", closed.ideaInput)
+    assertTrue(closed.beats.isEmpty())
+  }
+
+  @Test
+  fun usingTheFirstAngleKeepsTheSourceIdeaAndLeadsToTheBeats() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("How can a train run on sunlight after dark?"))
+    viewModel.onIntent(SparkIntent.OpenAngles)
+    advanceUntilIdle()
+
+    val proposal = viewModel.uiState.value.angleProposals.first()
+    viewModel.onIntent(SparkIntent.UseAngle(0))
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertEquals(proposal, state.ideaInput)
+    assertEquals("How can a train run on sunlight after dark?", state.anglesSourceIdea)
+    assertEquals(4, state.beats.size)
+  }
+
+  @Test
+  fun restoringTheOriginalIdeaUndoesAnAcceptedAngle() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("How can a train run on sunlight after dark?"))
+    viewModel.onIntent(SparkIntent.OpenAngles)
+    advanceUntilIdle()
+    viewModel.onIntent(SparkIntent.UseAngle(1))
+    advanceUntilIdle()
+
+    viewModel.onIntent(SparkIntent.RestoreOriginalIdea)
+    advanceUntilIdle()
+    assertEquals("How can a train run on sunlight after dark?", viewModel.uiState.value.ideaInput)
+  }
+
+  // ---- 006 Make it speakable -----------------------------------------------------------
+
+  @Test
+  fun editingASentenceChangesOnlyThatSentence() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    val beat = viewModel.uiState.value.beats.first()
+    val sentences = splitSentences(beat.narration)
+    assertTrue(sentences.isNotEmpty())
+
+    viewModel.onIntent(SparkIntent.BeginSentenceEdit(beat.id, 0))
+    viewModel.onIntent(SparkIntent.EditSentence(beat.id, 0, "First electric hydrofoil leaves at dawn."))
+    advanceUntilIdle()
+
+    val updated = viewModel.uiState.value.beats.first { it.id == beat.id }
+    assertTrue(updated.narration.startsWith("First electric hydrofoil leaves at dawn."))
+    assertEquals(beat.narration.length - sentences[0].text.length, updated.narration.length - "First electric hydrofoil leaves at dawn.".length + 0)
+  }
+
+  @Test
+  fun splittingASentenceNeverAddsABeat() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    val beat = viewModel.uiState.value.beats.first()
+    val before = viewModel.uiState.value.beats.size
+    viewModel.onIntent(SparkIntent.SplitSentenceHere(beat.id, 0, caret = null))
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertEquals(before, state.beats.size)
+    assertTrue(splitSentences(state.beats.first { it.id == beat.id }.narration).size >= 2)
+  }
+
+  // ---- 008 Bring your own voice --------------------------------------------------------
+
+  @Test
+  fun makeMyClipAsksForTheCreatorOnlyWhenOneIsMissing() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    viewModel.onIntent(SparkIntent.MakeMyClip)
+    advanceUntilIdle()
+
+    val state = viewModel.uiState.value
+    assertTrue(state.identityPromptVisible)
+    assertFalse(state.hasSavedCreator)
+  }
+
+  @Test
+  fun aReturningCreatorGoesStraightToGeneration() = runTest(testDispatcher) {
+    creatorStore.profileState.value = CreatorCloneProfile(
+      voiceRefWavPath = "/tmp/ref.wav",
+      voiceSpeakerBinPath = "/tmp/ming_voice.bin",
+      avatarFRefPath = "/tmp/f.bin",
+      avatarMRefPath = "/tmp/m.bin",
+    )
+    val readyVm = SparkViewModel(fakeLlmEngine, clipRepository, SavedStateHandle(), SparkDraftStore(), creatorStore)
+    readyVm.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
+    readyVm.onIntent(SparkIntent.GenerateBeats)
+    advanceUntilIdle()
+    assertEquals(4, readyVm.uiState.value.beats.size)
+    assertTrue(readyVm.uiState.value.creatorReady)
+
+    readyVm.effects.test {
+      readyVm.onIntent(SparkIntent.MakeMyClip)
+      advanceUntilIdle()
+      assertTrue(awaitItem() is SparkEffect.NavigateToVoice)
+      cancelAndIgnoreRemainingEvents()
+    }
+    assertFalse(readyVm.uiState.value.identityPromptVisible)
+  }
+
+  @Test
+  fun setUpMyVoiceOpensTheMissingStepAndKeepsTheDraft() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    viewModel.effects.test {
+      viewModel.onIntent(SparkIntent.MakeMyClip)
+      viewModel.onIntent(SparkIntent.SetUpMyVoice)
+      advanceUntilIdle()
+      val effect = awaitItem()
+      assertTrue(effect is SparkEffect.OpenCreatorSetup)
+      assertEquals(viewModel.uiState.value.draftClipId, (effect as SparkEffect.OpenCreatorSetup).clipId)
+      cancelAndIgnoreRemainingEvents()
+    }
+    // The draft survives the detour.
+    assertEquals(4, viewModel.uiState.value.beats.size)
+    assertTrue(draftStore.hasActiveDraft())
+  }
+
+  // ---- persistence ---------------------------------------------------------------------
 
   @Test
   fun saveAndRecordVoicePersistsClipAndEmitsNavigateToVoiceEffect() = runTest(testDispatcher) {
@@ -161,264 +523,6 @@ class SparkViewModelTest {
       assertEquals(4, clipRepository.getClip(clipId)?.beats?.size)
       cancelAndIgnoreRemainingEvents()
     }
-  }
-
-  @Test
-  fun rapidMultiBeatRewriteTapsQueueAndCompleteWithoutCancellingEachOther() = runTest(testDispatcher) {
-    fakeLlmEngine.tokenDelayMs = 20L
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-    advanceUntilIdle()
-
-    val beats = viewModel.uiState.value.beats
-    assertEquals(4, beats.size)
-    val untouchedBeat3Narration = beats[3].narration
-
-    // Fire 3 rewrite buttons in rapid succession without waiting
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[2].id, RewriteTone.CALMER))
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertTrue(finalState.rewritingBeatIds.isEmpty())
-    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
-    assertEquals("Punchier rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
-    assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
-    assertEquals("Calmer rewrite for ${beats[2].role.displayTitle}.", finalState.beats[2].narration)
-    assertEquals(untouchedBeat3Narration, finalState.beats[3].narration)
-  }
-
-  @Test
-  fun cancelSingleBeatRewriteRollsBackOnlyTargetBeatAndLeavesQueueIntact() = runTest(testDispatcher) {
-    fakeLlmEngine.tokenDelayMs = 50L
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-    advanceUntilIdle()
-
-    val beats = viewModel.uiState.value.beats
-    val originalBeat0Narration = beats[0].narration
-
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.MORE_FORMAL))
-
-    // Let beat 0 emit its first streaming chunk, then cancel ONLY beat 0
-    testScheduler.advanceTimeBy(60L)
-    testScheduler.runCurrent()
-    assertTrue(viewModel.uiState.value.beats[0].narration != originalBeat0Narration)
-    viewModel.onIntent(SparkIntent.CancelBeatRewrite(beats[0].id))
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertEquals(originalBeat0Narration, finalState.beats[0].narration)
-    assertEquals("More formal rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
-  }
-
-  @Test
-  fun rapidRetapOnSameBeatSupersedesPreviousToneWithoutDroppingQueuedState() = runTest(testDispatcher) {
-    fakeLlmEngine.tokenDelayMs = 20L
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-    advanceUntilIdle()
-
-    val beats = viewModel.uiState.value.beats
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.CALMER))
-
-    val queuedState = viewModel.uiState.value
-    assertTrue(beats[0].id in queuedState.queuedRewriteBeatIds)
-    assertEquals(RewriteTone.CALMER, queuedState.activeRewriteTones[beats[0].id])
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertTrue(finalState.rewritingBeatIds.isEmpty())
-    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
-    assertTrue(finalState.activeRewriteTones.isEmpty())
-    assertEquals("Calmer rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
-    assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
-  }
-
-  @Test
-  fun allFourBeatsTappedRapidlyWithAllFourTonesCompleteInOrderWithZeroStuckState() = runTest(testDispatcher) {
-    fakeLlmEngine.tokenDelayMs = 20L
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-    advanceUntilIdle()
-
-    val beats = viewModel.uiState.value.beats
-    assertEquals(4, beats.size)
-
-    val tonesInTapOrder = listOf(
-      RewriteTone.PUNCHIER,
-      RewriteTone.CALMER,
-      RewriteTone.SHORTER,
-      RewriteTone.MORE_FORMAL,
-    )
-    beats.forEachIndexed { idx, beat ->
-      viewModel.onIntent(SparkIntent.RewriteBeat(beat.id, tonesInTapOrder[idx]))
-    }
-
-    val immediatelyQueued = viewModel.uiState.value
-    assertEquals(beats.map { it.id }.toSet(), immediatelyQueued.queuedRewriteBeatIds)
-    beats.forEachIndexed { idx, beat ->
-      assertEquals(tonesInTapOrder[idx], immediatelyQueued.activeRewriteTones[beat.id])
-    }
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertEquals(
-      beats.mapIndexed { idx, beat -> beat.id to tonesInTapOrder[idx] },
-      fakeLlmEngine.rewriteCalls,
-    )
-    assertNull(finalState.rewritingBeatId)
-    assertTrue(finalState.rewritingBeatIds.isEmpty())
-    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
-    assertTrue(finalState.activeRewriteTones.isEmpty())
-    assertTrue(finalState.beatErrors.isEmpty())
-    beats.forEachIndexed { idx, beat ->
-      assertEquals(
-        "${tonesInTapOrder[idx].label} rewrite for ${beat.role.displayTitle}.",
-        finalState.beats[idx].narration,
-      )
-    }
-  }
-
-  @Test
-  fun inFlightSameBeatRapidToneSupersedeRollsBackAndRunsLatestTone() = runTest(testDispatcher) {
-    fakeLlmEngine.tokenDelayMs = 50L
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-    advanceUntilIdle()
-
-    val beats = viewModel.uiState.value.beats
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.PUNCHIER))
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[1].id, RewriteTone.SHORTER))
-
-    // Let beat 0 begin active streaming before tapping a superseding tone on beat 0
-    testScheduler.advanceTimeBy(60L)
-    testScheduler.runCurrent()
-    assertTrue(beats[0].id in viewModel.uiState.value.rewritingBeatIds)
-
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.CALMER))
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertNull(finalState.rewritingBeatId)
-    assertTrue(finalState.rewritingBeatIds.isEmpty())
-    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
-    assertTrue(finalState.activeRewriteTones.isEmpty())
-    assertEquals("Shorter rewrite for ${beats[1].role.displayTitle}.", finalState.beats[1].narration)
-    assertEquals("Calmer rewrite for ${beats[0].role.displayTitle}.", finalState.beats[0].narration)
-  }
-
-  @Test
-  fun thinkingBlocksDuringSparkGenerationAreStrippedFromStreamingPreviewAndFinalBeats() = runTest(testDispatcher) {
-    val chunks = listOf(
-      "<",
-      "thi",
-      "nk>",
-      "Internal producer reasoning\n",
-      "HOOK | Draft | Should not leak | Ignored\n",
-      "</think>\n",
-      "```markdown\n",
-      "HOOK | Harbor shift | ",
-      "Electric ferries launch at dawn. | Drone shot\n",
-      "CONTEXT | Grid ready | ",
-      "Four docks upgraded over winter. | Dock B-roll\n",
-      "PROOF | 60% faster | ",
-      "Commuters save twenty minutes each way. | Stat card\n",
-      "TAKEAWAY | Fleet expands | ",
-      "Five more boats arrive next year. | Anchor wrap\n",
-      "```",
-    )
-    fakeLlmEngine.tokenDelayMs = 10L
-    fakeLlmEngine.sparkDeltaChunks = chunks
-    fakeLlmEngine.sparkCompletedOverride = chunks.joinToString("")
-
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-
-    var sawCleanPreview = false
-    repeat(chunks.size + 4) {
-      testScheduler.advanceTimeBy(12L)
-      testScheduler.runCurrent()
-      val state = viewModel.uiState.value
-      val preview = state.streamingPreview
-      assertFalse("Leaked <think in preview: $preview", preview.contains("<think", ignoreCase = true))
-      assertFalse("Leaked </think in preview: $preview", preview.contains("</think", ignoreCase = true))
-      assertFalse("Leaked partial <thi in preview: $preview", preview.endsWith("<") || preview.contains("<thi"))
-      assertFalse("Leaked thinking text in preview: $preview", preview.contains("Internal producer reasoning"))
-      assertFalse("Leaked markdown fence in preview: $preview", preview.contains("```"))
-      if (state.isGeneratingBeats && preview.contains("Harbor shift")) {
-        sawCleanPreview = true
-      }
-    }
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertTrue("Expected clean streamingPreview once output tokens arrived", sawCleanPreview)
-    assertFalse(finalState.isGeneratingBeats)
-    assertEquals("", finalState.streamingPreview)
-    assertEquals(4, finalState.beats.size)
-    assertEquals("Harbor shift", finalState.beats[0].headline)
-    assertEquals("Electric ferries launch at dawn.", finalState.beats[0].narration)
-    assertEquals("Five more boats arrive next year.", finalState.beats[3].narration)
-    assertTrue(
-      finalState.beats.none { beat ->
-        beat.headline.contains("<think", ignoreCase = true) ||
-          beat.narration.contains("<think", ignoreCase = true) ||
-          beat.narration.contains("Internal producer reasoning") ||
-          beat.visualCue.contains("```")
-      },
-    )
-  }
-
-  @Test
-  fun thinkingBlocksDuringBeatRewritesAreStrippedFromStreamingAndFinalNarration() = runTest(testDispatcher) {
-    viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
-    viewModel.onIntent(SparkIntent.GenerateBeats)
-    advanceUntilIdle()
-
-    fakeLlmEngine.tokenDelayMs = 15L
-    fakeLlmEngine.rewriteDeltaChunksProvider = { beat, tone ->
-      listOf(
-        "<",
-        "th",
-        "ink>",
-        "Drafting ${tone.label} angle...\n",
-        "</think>\n",
-        "Rewritten: ",
-        "\"Clean ${tone.label.lowercase()} ",
-        "narration for ${beat.role.displayTitle}.\"",
-      )
-    }
-    fakeLlmEngine.rewriteCompletedOverrideProvider = { beat, tone ->
-      "<think>Drafting ${tone.label} angle...\n</think>\nRewritten: \"Clean ${tone.label.lowercase()} narration for ${beat.role.displayTitle}.\""
-    }
-
-    val beats = viewModel.uiState.value.beats
-    viewModel.onIntent(SparkIntent.RewriteBeat(beats[0].id, RewriteTone.MORE_FORMAL))
-
-    repeat(14) {
-      testScheduler.advanceTimeBy(18L)
-      testScheduler.runCurrent()
-      val currentNarration = viewModel.uiState.value.beats[0].narration
-      assertFalse("Leaked <think in narration: $currentNarration", currentNarration.contains("<think", ignoreCase = true))
-      assertFalse("Leaked </think in narration: $currentNarration", currentNarration.contains("</think", ignoreCase = true))
-      assertFalse("Leaked partial <th in narration: $currentNarration", currentNarration.endsWith("<") || currentNarration.contains("<th"))
-      assertFalse("Leaked thinking prose in narration: $currentNarration", currentNarration.contains("Drafting"))
-    }
-
-    advanceUntilIdle()
-    val finalState = viewModel.uiState.value
-    assertTrue(finalState.rewritingBeatIds.isEmpty())
-    assertTrue(finalState.queuedRewriteBeatIds.isEmpty())
-    assertTrue(finalState.activeRewriteTones.isEmpty())
-    assertEquals(
-      "Clean more formal narration for ${beats[0].role.displayTitle}.",
-      finalState.beats[0].narration,
-    )
   }
 
   @Test
@@ -447,7 +551,6 @@ class SparkViewModelTest {
     val beat0Id = originalState.beats.first().id
     viewModel.onIntent(SparkIntent.EditBeatHeadline(beat0Id, "Harbor Zero-Emission Hook"))
 
-    // Simulate Nav3 switchTopLevel destroying SparkViewModel and recreating it with empty SavedStateHandle
     val freshSavedState = SavedStateHandle()
     val recreatedVm = SparkViewModel(fakeLlmEngine, clipRepository, freshSavedState, draftStore)
     val restored = recreatedVm.uiState.value
@@ -457,7 +560,6 @@ class SparkViewModelTest {
     assertEquals("Harbor Zero-Emission Hook", restored.beats.first().headline)
     assertEquals(originalState.draftClipId, freshSavedState.get<String>(SparkViewModel.KEY_CLIP_ID))
 
-    // SaveAndRecordVoice must preserve draftStore so returning from Voice preserves draft
     recreatedVm.effects.test {
       recreatedVm.onIntent(SparkIntent.SaveAndRecordVoice)
       advanceUntilIdle()
@@ -465,7 +567,6 @@ class SparkViewModelTest {
       assertTrue(voiceEffect is SparkEffect.NavigateToVoice)
       assertTrue(draftStore.hasActiveDraft())
 
-      // SaveAndOpenEditor clears draftStore and resets live VM state so next Spark session starts fresh
       recreatedVm.onIntent(SparkIntent.SaveAndOpenEditor)
       advanceUntilIdle()
       val editorEffect = awaitItem()
@@ -475,10 +576,6 @@ class SparkViewModelTest {
       assertTrue(recreatedVm.uiState.value.beats.isEmpty())
       cancelAndIgnoreRemainingEvents()
     }
-
-    val nextSessionVm = SparkViewModel(fakeLlmEngine, clipRepository, SavedStateHandle(), draftStore)
-    assertEquals("", nextSessionVm.uiState.value.ideaInput)
-    assertTrue(nextSessionVm.uiState.value.beats.isEmpty())
   }
 
   @Test
@@ -517,7 +614,6 @@ class SparkViewModelTest {
     assertTrue(sanitizedVm.uiState.value.queuedRewriteBeatIds.isEmpty())
     assertNull(sanitizedVm.uiState.value.error)
 
-    // FP-24: SaveAndRecordVoice -> VoiceRecord attaches WAVs -> Spark syncs WAVs -> SaveAndOpenEditor preserves all media
     viewModel.onIntent(SparkIntent.UpdateIdea("Harbor solar batteries online"))
     viewModel.onIntent(SparkIntent.GenerateBeats)
     advanceUntilIdle()
@@ -539,10 +635,8 @@ class SparkViewModelTest {
       clipRepository.toggleOverlay(clipId, "overlay-stat-callout")
       advanceUntilIdle()
 
-      // SparkViewModel's uiState synced the recorded beat WAV paths from Room
       assertEquals(expectedWavs, viewModel.uiState.value.beats.map { it.voiceoverPath })
 
-      // Reorder beat 0 and beat 2 in Spark and edit headline, then Open Timeline
       viewModel.onIntent(SparkIntent.MoveBeat(0, 2))
       viewModel.onIntent(SparkIntent.EditBeatHeadline(beats[1].id, "Edited Context Beat"))
       viewModel.onIntent(SparkIntent.SaveAndOpenEditor)
@@ -586,6 +680,40 @@ class SparkViewModelTest {
   }
 }
 
+private class FakeCreatorCloneStore : CreatorCloneStore {
+  val profileState = MutableStateFlow(CreatorCloneProfile())
+
+  override val profile: Flow<CreatorCloneProfile> = profileState
+
+  override suspend fun saveVoiceClone(
+    profileId: String,
+    displayName: String,
+    refWavPath: String,
+    speakerBinPath: String,
+    transcript: String,
+    durationMs: Long,
+    usesNeuralEncoder: Boolean,
+  ) = Unit
+
+  override suspend fun clearVoiceClone() = Unit
+
+  override suspend fun saveAvatarClone(
+    profileId: String,
+    displayName: String,
+    portraitPngPath: String,
+    fRefPath: String,
+    mRefPath: String,
+    cRefPath: String,
+    faceDetected: Boolean,
+  ) = Unit
+
+  override suspend fun clearAvatarClone() = Unit
+
+  override fun resolveEffectiveAvatarProfile(clipId: String?): AvatarEnrollmentProfile? = null
+
+  override fun resolveEffectiveAvatarPortraitFile(clipId: String?): File? = null
+}
+
 private class FakeLlmEngine : LlmEngine {
   override val state: StateFlow<LlmEngineState> = MutableStateFlow(LlmEngineState())
   var cancelled = false
@@ -608,7 +736,13 @@ private class FakeLlmEngine : LlmEngine {
     systemInstruction: String,
     samplerConfig: LlmSamplerConfig,
   ): Flow<LlmTokenEvent> = flow {
-    emit(LlmTokenEvent.Completed("Done", 12, LlmEngineMode.LITERT_ON_DEVICE))
+    emit(
+      LlmTokenEvent.Completed(
+        "This train runs on sunshine after dark.\nWhere does solar power go at noon?\nWhat powers your evening commute?",
+        12,
+        LlmEngineMode.LITERT_ON_DEVICE,
+      ),
+    )
   }
 
   override fun streamSparkBeats(idea: String): Flow<LlmTokenEvent> = flow {

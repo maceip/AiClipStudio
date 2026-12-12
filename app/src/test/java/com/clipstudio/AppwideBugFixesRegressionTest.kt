@@ -185,14 +185,14 @@ class AppwideBugFixesRegressionTest {
   @Test
   fun backStackReturnToOrOpenEditorPopsDuplicatesAndOpenSparkUpdatesIdea() {
     val stack = mutableListOf<NavKey>(
-      StudioNavKey.Library,
+      StudioNavKey.Home,
       StudioNavKey.Editor("clip-1"),
       StudioNavKey.VoiceRecord("clip-1"),
       StudioNavKey.AvatarPreview("clip-1"),
     )
     val controller = ClipStudioBackStackController(stack)
     controller.returnToOrOpen(StudioNavKey.Editor("clip-1"))
-    assertEquals(listOf(StudioNavKey.Library, StudioNavKey.Editor("clip-1")), stack)
+    assertEquals(listOf(StudioNavKey.Home, StudioNavKey.Editor("clip-1")), stack)
 
     controller.push(StudioNavKey.Spark)
     assertEquals(StudioNavKey.Spark, controller.current)

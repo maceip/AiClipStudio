@@ -39,6 +39,8 @@ import com.clipstudio.feature.editor.BrollLibraryScreen
 import com.clipstudio.feature.editor.BrollLibraryViewModel
 import com.clipstudio.feature.editor.CloneStudioScreen
 import com.clipstudio.feature.editor.CloneStudioScreenContent
+import com.clipstudio.feature.editor.CloneStudioActions
+import com.clipstudio.feature.editor.CreatorSetupStep
 import com.clipstudio.feature.editor.CloneStudioTab
 import com.clipstudio.feature.editor.CloneStudioUiState
 import com.clipstudio.feature.editor.CloneStudioViewModel
@@ -131,34 +133,11 @@ class Tier2BoundaryF09ToF13Test {
   private fun renderCloneContent(uiState: CloneStudioUiState) {
     composeRule.setContent {
       E2eThemedSurface {
-        CloneStudioScreenContent(
-          uiState = uiState,
-          onSelectTab = {},
-          onOpenModelManager = {},
-          onOpenSpark = {},
-          onToggleRecordVoice = {},
-          onTogglePauseRecord = {},
-          onImportWav = {},
-          onPlayAudioPath = {},
-          onTranscriptChange = {},
-          onSaveVoiceClone = {},
-          onClearVoiceClone = {},
-          onSelectVoiceEngine = {},
-          onTestPhraseChange = {},
-          onSynthesizeAndPlayTest = {},
-          onToggleCamera = {},
-          onCaptureSelfie = {},
-          onPickPhoto = {},
-          onSelectAccelerator = {},
-          onEnrollVideoClone = {},
-          onClearVideoClone = {},
-          onToggleTalkingPreview = {},
-        )
+        CloneStudioScreenContent(uiState = uiState, actions = CloneStudioActions())
       }
     }
   }
 
-  // ---- F09 Boundaries ----
 
   @Test
   fun t2_f09_01_cloneStudioHidesVoiceCloneReadyWhenSpeakerEncoderAbsent() {
@@ -221,27 +200,18 @@ class Tier2BoundaryF09ToF13Test {
   @Test
   fun t2_f09_03_avatarEnrollUsesPortraitAndKeepsZeroDeveloperCopy() {
     val crop = E2eFixtures.createValidPortraitBitmap(256, 256)
-    val missingDitto = BundleDiskStatus(
-      bundleId = ModelHarnessRegistry.BUNDLE_DITTO_LITERT,
-      rootPath = File(container.context.filesDir, "models/ditto-talkinghead-litert").absolutePath,
-      ready = false,
-      presentFiles = 0,
-      totalFiles = 6,
-      missingFiles = listOf("appearance_extractor.tflite"),
-      presentBytes = 0L,
-      totalBytes = 1_200_000_000L,
-    )
     renderCloneContent(
       CloneStudioUiState(
-        selectedTab = CloneStudioTab.VIDEO,
-        dittoBundleStatus = missingDitto,
-        portraitCropBitmap = crop,
+        selectedTab = CloneStudioTab.AVATAR,
+        step = CreatorSetupStep.CROP,
+        portraitPreview = crop,
+        faceDetected = true,
       ),
     )
 
-    scrollUntilNodeExists(composeRule, hasTestTag("clone_video_enroll_button"))
-    // The Ditto weights are downloaded from the model manager, so enrollment only needs a portrait.
-    composeRule.onNodeWithTag("clone_video_enroll_button").assertIsEnabled()
+    scrollUntilNodeExists(composeRule, hasTestTag("clone_portrait_save"))
+    // The portrait is committed from the crop step; the weights live in the model manager.
+    composeRule.onNodeWithTag("clone_portrait_save").assertIsEnabled()
     assertTrue(
       composeRule.onAllNodesWithText("export_ditto_litert.py", substring = true)
         .fetchSemanticsNodes()
@@ -259,68 +229,48 @@ class Tier2BoundaryF09ToF13Test {
     )
   }
 
+
   @Test
-  fun t2_f09_04_disabledPreviewTalkingCloneDisplaysHelperCaption() {
+  fun t2_f09_04_avatarWithoutPortraitOffersSelectionInsteadOfAnAudition() {
     renderCloneContent(
       CloneStudioUiState(
-        selectedTab = CloneStudioTab.VIDEO,
+        selectedTab = CloneStudioTab.AVATAR,
+        step = CreatorSetupStep.CHOOSE_PORTRAIT,
         cloneProfile = CreatorCloneProfile(),
       ),
     )
 
-    scrollUntilNodeExists(composeRule, hasTestTag("clone_video_preview_talking_button"))
-    composeRule.onNodeWithTag("clone_video_preview_talking_button").assertIsNotEnabled()
-    composeRule.onNodeWithText("Take a selfie or pick a portrait photo", substring = true, ignoreCase = true)
-      .assertIsDisplayed()
+    // Nothing is saved, so there is no sample to play and nothing to pair.
+    assertTrue(composeRule.onAllNodesWithTag("clone_audition_play").fetchSemanticsNodes().isEmpty())
+    composeRule.onNodeWithTag("clone_portrait_pick").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_portrait_selfie").assertIsDisplayed()
   }
 
+
   @Test
-  fun t2_f09_05_voiceEngineErrorRendersInsideTheVoiceCardNotAboveIt() {
-    val wav = E2eFixtures.stageCreatorVoiceEnrollment(container.context)
-    runBlocking {
-      container.creatorCloneStore.saveVoiceClone(
-        refWavPath = wav.absolutePath,
-        speakerBinPath = File(wav.parentFile, "ming_voice.bin").absolutePath,
-        transcript = "Test voice",
-        durationMs = 1_600L,
-        usesNeuralEncoder = false,
-      )
-    }
+  fun t2_f09_05_voiceErrorRendersInsideTheVoiceStepBelowTheSaveAction() {
+    val message = "The voice could not be saved. Your take is still here."
+    renderCloneContent(
+      CloneStudioUiState(
+        step = CreatorSetupStep.NAME_AND_SAVE,
+        stagedVoiceWavPath = File(container.context.cacheDir, "staged_take.wav").absolutePath,
+        stagedVoiceDurationMs = 5_000L,
+        voiceName = "Maya Chen",
+        errorMessage = message,
+      ),
+    )
 
-    val vm = createCloneStudioVm()
-    awaitFlowStatePumpingMain(vm.uiState) { it.bundleReadiness.isNotEmpty() }
-
-    composeRule.setContent {
-      E2eThemedSurface {
-        CloneStudioScreen(
-          initialTab = 0,
-          onOpenModelManager = {},
-          onOpenSpark = {},
-          viewModel = vm,
-        )
-      }
-    }
-
-    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_save_button"))
-    vm.synthesizeAndPlayTestPhrase()
-    val errored = awaitFlowStatePumpingMain(vm.uiState) { !it.voiceError.isNullOrBlank() }
-    val message = errored.voiceError!!
-
-    composeRule.waitUntil(5_000L) {
-      composeRule.onAllNodesWithText(message, substring = true).fetchSemanticsNodes().isNotEmpty()
-    }
-
-    val saveBounds = composeRule.onNodeWithTag("clone_voice_save_button").getUnclippedBoundsInRoot()
+    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_save"))
+    val saveBounds = composeRule.onNodeWithTag("clone_voice_save").getUnclippedBoundsInRoot()
     val errorBounds = composeRule.onNodeWithText(message, substring = true).getUnclippedBoundsInRoot()
 
-    // Story 2 (FP-14): the voice engine error must render inside the voice card, below the save action.
+    // Story 2 (FP-14): the voice error must render inside the voice step, below the save action.
     assertTrue(
-      "Voice engine error ($errorBounds) leaked above the voice card ($saveBounds)",
+      "Voice error (" + errorBounds + ") leaked above the save action (" + saveBounds + ")",
       errorBounds.top >= saveBounds.top,
     )
   }
 
-  // ---- F10 Boundaries ----
 
   @Test
   fun t2_f10_01_voiceRecordHidesVoiceCloneReadyWithoutSpeakerEncoder() {

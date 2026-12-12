@@ -60,8 +60,8 @@ class NavigationContractTest {
 
   @Test
   fun eachTabStartsAtItsOwnRoot() {
-    val controller = controller(StudioNavKey.Library)
-    assertEquals(listOf<NavKey>(StudioNavKey.Library), controller.rootStackFor(StudioRootTab.SPARK))
+    val controller = controller(StudioNavKey.Home)
+    assertEquals(listOf<NavKey>(StudioNavKey.Home), controller.rootStackFor(StudioRootTab.SPARK))
     assertEquals(
       listOf<NavKey>(StudioNavKey.CloneStudio()),
       controller.rootStackFor(StudioRootTab.CLONES),
@@ -74,7 +74,7 @@ class NavigationContractTest {
 
   @Test
   fun switchingTabsSavesAndRestoresEachStack() {
-    val controller = controller(StudioNavKey.Library)
+    val controller = controller(StudioNavKey.Home)
     controller.push(StudioNavKey.Editor("clip-42"))
     assertEquals(2, controller.size)
 
@@ -83,14 +83,14 @@ class NavigationContractTest {
 
     controller.switchTab(StudioRootTab.SPARK)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-42")),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Editor("clip-42")),
       controller.snapshot(),
     )
   }
 
   @Test
   fun reTappingTheActiveTabNeverResetsTheStack() {
-    val controller = controller(StudioNavKey.Library)
+    val controller = controller(StudioNavKey.Home)
     controller.push(StudioNavKey.Editor("clip-42"))
     controller.switchTab(StudioRootTab.SPARK)
     assertEquals(2, controller.size)
@@ -99,14 +99,14 @@ class NavigationContractTest {
 
   @Test
   fun systemBackPopsOneCallerAndStopsAtTheTabRoot() {
-    val controller = controller(StudioNavKey.Library)
+    val controller = controller(StudioNavKey.Home)
     assertFalse(controller.canPopCaller)
     assertFalse(controller.popBack())
 
     controller.push(StudioNavKey.Editor("clip-42"))
     assertTrue(controller.canPopCaller)
     assertTrue(controller.popBack())
-    assertEquals(listOf<NavKey>(StudioNavKey.Library), controller.snapshot())
+    assertEquals(listOf<NavKey>(StudioNavKey.Home), controller.snapshot())
   }
 
   // ---- the request contract --------------------------------------------------------------
@@ -132,21 +132,21 @@ class NavigationContractTest {
 
   @Test
   fun aRequestPopsEveryEntryItOpenedAndNothingElse() {
-    val controller = controller(StudioNavKey.Library, StudioNavKey.Editor("clip-42"))
+    val controller = controller(StudioNavKey.Home, StudioNavKey.Editor("clip-42"))
     controller.openRequest(request("req-1"), StudioNavKey.Settings)
     controller.openRequest(request("req-1"), StudioNavKey.ModelManager)
 
     assertTrue(controller.resolveRequest("req-1"))
     // Both entries belong to the request; the caller beneath them is untouched.
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-42")),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Editor("clip-42")),
       controller.snapshot(),
     )
   }
 
   @Test
   fun anEntryOpenedByNobodyDefersTheNamedReturnInsteadOfBeingPopped() {
-    val controller = controller(StudioNavKey.Library, StudioNavKey.Editor("clip-42"))
+    val controller = controller(StudioNavKey.Home, StudioNavKey.Editor("clip-42"))
     controller.openRequest(request("req-1"), StudioNavKey.Settings)
     controller.push(StudioNavKey.ModelManager) // opened by nobody
 
@@ -155,7 +155,7 @@ class NavigationContractTest {
     assertFalse(controller.resolveRequest("req-1"))
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Editor("clip-42"),
         StudioNavKey.Settings,
         StudioNavKey.ModelManager,
@@ -166,14 +166,14 @@ class NavigationContractTest {
     assertTrue(controller.popBack())
     assertTrue(controller.resolveRequest("req-1"))
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-42")),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Editor("clip-42")),
       controller.snapshot(),
     )
   }
 
   @Test
   fun nestedRequestsResolveInReverseOrder() {
-    val controller = controller(StudioNavKey.Library, StudioNavKey.Editor("clip-42"))
+    val controller = controller(StudioNavKey.Home, StudioNavKey.Editor("clip-42"))
     controller.openRequest(request("req-1"), StudioNavKey.Settings)
     controller.openRequest(request("req-2", parent = "req-1"), StudioNavKey.ModelManager)
 
@@ -181,21 +181,21 @@ class NavigationContractTest {
 
     controller.resolveRequest("req-1")
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-42")),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Editor("clip-42")),
       controller.snapshot(),
     )
   }
 
   @Test
   fun resolvingAChildLeavesTheParentOpen() {
-    val controller = controller(StudioNavKey.Library, StudioNavKey.Editor("clip-42"))
+    val controller = controller(StudioNavKey.Home, StudioNavKey.Editor("clip-42"))
     controller.openRequest(request("req-1"), StudioNavKey.Settings)
     controller.openRequest(request("req-2", parent = "req-1"), StudioNavKey.ModelManager)
 
     controller.resolveRequest("req-2")
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Editor("clip-42"),
         StudioNavKey.Settings,
       ),
@@ -205,7 +205,7 @@ class NavigationContractTest {
 
   @Test
   fun aTaskCompletingAfterLeavingNeverNavigates() {
-    val controller = controller(StudioNavKey.Library, StudioNavKey.Editor("clip-42"))
+    val controller = controller(StudioNavKey.Home, StudioNavKey.Editor("clip-42"))
     val before = controller.snapshot()
     assertFalse(controller.onTaskCompletedAfterLeaving("req-1"))
     assertEquals(before, controller.snapshot())

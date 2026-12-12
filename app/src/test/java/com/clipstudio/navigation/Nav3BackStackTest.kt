@@ -21,7 +21,7 @@ class Nav3BackStackTest {
 
   @Test
   fun pushDeduplicatesConsecutiveIdenticalKeys() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     controller.push(StudioNavKey.Editor("clip-1"))
@@ -33,7 +33,7 @@ class Nav3BackStackTest {
 
   @Test
   fun supportingPaneStackPopsCleanlyBackToEditorAndLibrary() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     controller.push(StudioNavKey.Editor("clip-1"))
@@ -45,7 +45,7 @@ class Nav3BackStackTest {
     assertEquals(StudioNavKey.Editor("clip-1"), controller.current)
 
     assertTrue(controller.popBack())
-    assertEquals(StudioNavKey.Library, controller.current)
+    assertEquals(StudioNavKey.Home, controller.current)
 
     // Never pops below root Library destination
     assertFalse(controller.popBack())
@@ -54,11 +54,11 @@ class Nav3BackStackTest {
 
   @Test
   fun switchTabRestoresEachTabRootAndKeepsItsOwnStack() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     assertEquals(StudioRootTab.SPARK, controller.activeTab)
-    assertEquals(listOf<NavKey>(StudioNavKey.Library), controller.rootStackFor(StudioRootTab.SPARK))
+    assertEquals(listOf<NavKey>(StudioNavKey.Home), controller.rootStackFor(StudioRootTab.SPARK))
 
     controller.switchTab(StudioRootTab.CLONES)
     assertEquals(StudioRootTab.CLONES, controller.activeTab)
@@ -70,7 +70,7 @@ class Nav3BackStackTest {
 
     controller.switchTab(StudioRootTab.SPARK)
     assertEquals(StudioRootTab.SPARK, controller.activeTab)
-    assertEquals(listOf<NavKey>(StudioNavKey.Library), controller.snapshot())
+    assertEquals(listOf<NavKey>(StudioNavKey.Home), controller.snapshot())
   }
 
   @Test
@@ -103,24 +103,24 @@ class Nav3BackStackTest {
 
   @Test
   fun replaceTopSwapsSparkForEditorWithoutKeepingDraftScreen() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     controller.push(StudioNavKey.Spark)
     controller.replaceTop(StudioNavKey.Editor("clip-new"))
 
-    assertEquals(listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-new")), stack)
+    assertEquals(listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Editor("clip-new")), stack)
   }
 
   @Test
   fun sparkPreviewPairsWithSparkAndVoiceRecordKeepsSpark() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     controller.push(StudioNavKey.Spark)
     controller.push(StudioNavKey.SparkPreview)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark, StudioNavKey.SparkPreview),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Spark, StudioNavKey.SparkPreview),
       stack,
     )
     assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
@@ -128,7 +128,7 @@ class Nav3BackStackTest {
     controller.push(StudioNavKey.VoiceRecord("clip-42"))
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Spark,
         StudioNavKey.SparkPreview,
         StudioNavKey.VoiceRecord("clip-42"),
@@ -147,7 +147,7 @@ class Nav3BackStackTest {
   fun allStudioNavKeysRoundTripViaKotlinxSerialization() {
     val json = Json
     val keys: List<StudioNavKey> = listOf(
-      StudioNavKey.Library,
+      StudioNavKey.Home,
       StudioNavKey.CloneStudio(0),
       StudioNavKey.CloneStudio(1),
       StudioNavKey.Spark,
@@ -171,7 +171,7 @@ class Nav3BackStackTest {
   @Test
   fun compactPhoneHidesNavigationSuiteOnSubScreensAndShowsOnTheThreeRootTabs() {
     val rootTabKeys: List<StudioNavKey> = listOf(
-      StudioNavKey.Library,
+      StudioNavKey.Home,
       StudioNavKey.CloneStudio(0),
       StudioNavKey.Spark,
       StudioNavKey.RenderQueue,
@@ -201,13 +201,13 @@ class Nav3BackStackTest {
 
   @Test
   fun settingsIsASubScreenAndModelManagerOpensOnTopOfIt() {
-    val phoneStack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val phoneStack = mutableListOf<NavKey>(StudioNavKey.Home)
     val phoneController = ClipStudioBackStackController(phoneStack)
 
     phoneController.push(StudioNavKey.Settings)
     phoneController.push(StudioNavKey.ModelManager)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Settings, StudioNavKey.ModelManager),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Settings, StudioNavKey.ModelManager),
       phoneStack,
     )
 
@@ -218,26 +218,26 @@ class Nav3BackStackTest {
 
   @Test
   fun switchTabNoOpsWhenAlreadyAtTheActiveTab() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home, StudioNavKey.Spark)
     val controller = ClipStudioBackStackController(stack)
 
     // Re-tapping Spark while already on the Spark tab preserves the stack
     controller.switchTab(StudioRootTab.SPARK)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Spark),
       stack,
     )
 
     // Leaving Spark -> VoiceRecord and then tapping the Spark tab restores the saved Spark stack
     controller.push(StudioNavKey.VoiceRecord("clip-42"))
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark, StudioNavKey.VoiceRecord("clip-42")),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Spark, StudioNavKey.VoiceRecord("clip-42")),
       stack,
     )
     controller.switchTab(StudioRootTab.CLONES)
     controller.switchTab(StudioRootTab.SPARK)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark, StudioNavKey.VoiceRecord("clip-42")),
+      listOf<NavKey>(StudioNavKey.Home, StudioNavKey.Spark, StudioNavKey.VoiceRecord("clip-42")),
       stack,
     )
   }

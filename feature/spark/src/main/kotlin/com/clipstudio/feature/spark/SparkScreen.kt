@@ -1,13 +1,15 @@
 package com.clipstudio.feature.spark
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,22 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DragHandle
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,22 +40,38 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioDivider
+import com.clipstudio.core.designsystem.components.StudioField
+import com.clipstudio.core.designsystem.components.StudioMicRecordButton
+import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioTextAction
 import com.clipstudio.core.designsystem.components.formatTimecode
-import com.clipstudio.core.designsystem.theme.StudioSpacing
+import com.clipstudio.core.designsystem.icons.StudioGlyphs
+import com.clipstudio.core.designsystem.icons.StudioIcon
+import com.clipstudio.core.designsystem.operation.OperationPlacement
+import com.clipstudio.core.designsystem.operation.StudioOperationPresenter
+import com.clipstudio.core.designsystem.theme.StudioRadius
+import com.clipstudio.core.designsystem.theme.StudioSize
+import com.clipstudio.core.designsystem.theme.StudioSpace
+import com.clipstudio.core.designsystem.theme.StudioType
+import com.clipstudio.core.designsystem.theme.studioColors
+import com.clipstudio.core.model.OperationAction
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StoryBeat
-import java.util.Locale
 
+/**
+ * The Spark surface: one question, four beats, and the inline edits that belong to them.
+ *
+ * The same surface is used standalone and embedded in Home, so the create card and the beats always
+ * behave identically. Every slow action is presented by the shared operation presenter.
+ */
 @Composable
 fun SparkScreen(
   initialIdea: String,
@@ -77,11 +80,14 @@ fun SparkScreen(
   onOpenModelManager: () -> Unit,
   onOpenPreview: (() -> Unit)? = null,
   onBack: (() -> Unit)? = null,
+  onOpenCreatorSetup: (String) -> Unit = {},
+  embedded: Boolean = false,
   viewModel: SparkViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val currentOnOpenEditor by rememberUpdatedState(onOpenEditor)
   val currentOnOpenVoice by rememberUpdatedState(onOpenVoice)
+  val currentOnOpenCreatorSetup by rememberUpdatedState(onOpenCreatorSetup)
 
   LaunchedEffect(initialIdea) {
     if (initialIdea.isNotBlank()) {
@@ -94,20 +100,137 @@ fun SparkScreen(
       when (effect) {
         is SparkEffect.NavigateToEditor -> currentOnOpenEditor(effect.clipId)
         is SparkEffect.NavigateToVoice -> currentOnOpenVoice(effect.clipId)
+        is SparkEffect.OpenCreatorSetup -> currentOnOpenCreatorSetup(effect.clipId)
       }
     }
   }
 
-  SparkScreenContent(
-    uiState = uiState,
+  SparkDictationHost(
     onIntent = viewModel::onIntent,
-    onOpenModelManager = onOpenModelManager,
-    onOpenPreview = onOpenPreview,
-    onBack = onBack,
-  )
+  ) { requestDictation ->
+    SparkScreenContent(
+      uiState = uiState,
+      onIntent = viewModel::onIntent,
+      onOpenModelManager = onOpenModelManager,
+      onOpenPreview = onOpenPreview,
+      onBack = onBack,
+      embedded = embedded,
+      onRequestDictation = requestDictation,
+    )
+  }
+}
+
+/**
+ * Owns the microphone permission and the speech recognizer.
+ *
+ * The permission is requested only on the tap of the microphone control, the transcript is only
+ * ever a draft the person reviews, and nothing is submitted or recorded automatically.
+ */
+@Composable
+private fun SparkDictationHost(
+  onIntent: (SparkIntent) -> Unit,
+  content: @Composable (requestDictation: () -> Unit) -> Unit,
+) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+  var recognizer by remember { mutableStateOf<android.speech.SpeechRecognizer?>(null) }
+
+  fun stopRecognizer() {
+    recognizer?.destroy()
+    recognizer = null
+  }
+
+  val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted) {
+      onIntent(SparkIntent.StartDictation)
+    } else {
+      onIntent(SparkIntent.DictationPermissionDenied)
+    }
+  }
+
+  fun startRecognizer() {
+    if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
+      onIntent(SparkIntent.DictationFailed("Dictation is not available on this device. Type instead."))
+      return
+    }
+    val created = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
+    created.setRecognitionListener(object : android.speech.RecognitionListener {
+      override fun onPartialResults(partialResults: android.os.Bundle?) {
+        val text = partialResults
+          ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+          ?.firstOrNull()
+          .orEmpty()
+        if (text.isNotBlank()) onIntent(SparkIntent.DictationPartial(text))
+      }
+
+      override fun onResults(results: android.os.Bundle?) {
+        val text = results
+          ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+          ?.firstOrNull()
+          .orEmpty()
+        onIntent(SparkIntent.DictationFinished(text))
+        stopRecognizer()
+      }
+
+      override fun onError(error: Int) {
+        onIntent(SparkIntent.DictationFailed("Couldn’t hear that. Type instead, or try again."))
+        stopRecognizer()
+      }
+
+      override fun onReadyForSpeech(params: android.os.Bundle?) = Unit
+      override fun onBeginningOfSpeech() = Unit
+      override fun onRmsChanged(rmsdB: Float) = Unit
+      override fun onBufferReceived(buffer: ByteArray?) = Unit
+      override fun onEndOfSpeech() = Unit
+      override fun onEvent(eventType: Int, params: android.os.Bundle?) = Unit
+    })
+    recognizer = created
+    val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+      putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+      putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    }
+    created.startListening(intent)
+  }
+
+  androidx.compose.runtime.DisposableEffect(Unit) {
+    onDispose { stopRecognizer() }
+  }
+
+  // Returning from Android settings rechecks the permission and restores the recorder to idle.
+  androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+          context,
+          android.Manifest.permission.RECORD_AUDIO,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+          stopRecognizer()
+          onIntent(SparkIntent.DictationPermissionDenied)
+        }
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  content {
+    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+      context,
+      android.Manifest.permission.RECORD_AUDIO,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (granted) {
+      startRecognizer()
+    } else {
+      permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
+  }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun SparkScreenContent(
   uiState: SparkUiState,
   onIntent: (SparkIntent) -> Unit,
@@ -115,201 +238,182 @@ fun SparkScreenContent(
   onOpenPreview: (() -> Unit)? = null,
   onBack: (() -> Unit)? = null,
   unifiedContinueFooter: Boolean = false,
+  embedded: Boolean = false,
+  onRequestDictation: () -> Unit = {},
 ) {
   val haptic = LocalHapticFeedback.current
   val focusManager = LocalFocusManager.current
   val keyboardController = LocalSoftwareKeyboardController.current
-  val listState = rememberLazyListState()
+  val colors = studioColors()
   var draggingIndex by remember { mutableIntStateOf(-1) }
   var dragOffsetY by remember { mutableFloatStateOf(0f) }
-  var previousBeatCount by remember { mutableIntStateOf(uiState.beats.size) }
-  var pendingScrollToRundown by remember { mutableStateOf(false) }
+  var confirmDiscard by remember { mutableStateOf(false) }
+  // A move shows its undo until the person acknowledges it; a later move shows it again.
+  var moveNoticeDismissed by remember(uiState.moveHistory.size) { mutableStateOf(false) }
 
   LaunchedEffect(uiState.isGeneratingBeats) {
     if (uiState.isGeneratingBeats) {
       focusManager.clearFocus(force = true)
       keyboardController?.hide()
-      pendingScrollToRundown = true
     }
   }
 
-  LaunchedEffect(uiState.beats.size, uiState.beats.firstOrNull()?.id, pendingScrollToRundown) {
-    val firstBeatStreamedIn = (previousBeatCount == 0 && uiState.beats.isNotEmpty()) ||
-      (pendingScrollToRundown && uiState.beats.isNotEmpty())
-    previousBeatCount = uiState.beats.size
-    if (firstBeatStreamedIn) {
-      pendingScrollToRundown = false
-      if (uiState.beats.isNotEmpty()) {
-        listState.animateScrollToItem(index = 2)
-      }
-    }
-  }
+  val estimatedTotalMs = uiState.beats.sumOf { it.durationMs }
 
-  val isBusyStreaming = uiState.isGeneratingBeats ||
-    uiState.rewritingBeatIds.isNotEmpty() ||
-    uiState.queuedRewriteBeatIds.isNotEmpty()
-
-  Scaffold(
-    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    containerColor = MaterialTheme.colorScheme.background,
-  ) { innerPadding ->
-    LazyColumn(
-      state = listState,
-      contentPadding = PaddingValues(
-        start = StudioSpacing.md,
-        end = StudioSpacing.md,
-        top = StudioSpacing.sm,
-        bottom = 48.dp,
-      ),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding)
-        .windowInsetsPadding(WindowInsets.statusBars),
+  // The body is a plain column: embedded in Home it scrolls with the clip list, and standalone it
+  // scrolls on its own. A lazy list cannot be nested inside the Home grid.
+  val body: @Composable () -> Unit = {
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(StudioSpace.s16),
     ) {
-      item {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            modifier = Modifier.weight(1f),
-          ) {
-            if (onBack != null) {
-              IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+      // ---- 001 Start with the story ----------------------------------------------------
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("spark_create_card"),
+        verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
+      ) {
+        StudioField(
+          value = uiState.ideaInput,
+          onValueChange = { onIntent(SparkIntent.UpdateIdea(it)) },
+          placeholder = "What do you want to explain?",
+          textStyle = StudioType.question,
+          minLines = 2,
+          maxLines = 4,
+          testTag = "spark_idea_input",
+        )
+
+        if (uiState.error != null && uiState.generateOperation == null) {
+          Text(text = uiState.error, style = StudioType.helper, color = colors.error)
+        }
+
+        if (uiState.beats.isEmpty()) {
+          StudioPrimaryAction(
+            label = "Generate",
+            onClick = {
+              focusManager.clearFocus(force = true)
+              keyboardController?.hide()
+              onIntent(SparkIntent.GenerateBeats)
+            },
+            operation = uiState.generateOperation,
+            onOperationAction = { action ->
+              when (action) {
+                OperationAction.CANCEL -> onIntent(SparkIntent.CancelGeneration)
+                OperationAction.RETRY -> onIntent(SparkIntent.GenerateBeats)
+                OperationAction.DISMISS -> onIntent(SparkIntent.DismissError)
+                else -> Unit
               }
-            }
-            Text(
-              text = "Spark Story",
-              style = MaterialTheme.typography.headlineMedium,
-              maxLines = 1,
+            },
+            testTag = "spark_generate_button",
+          )
+        } else if (confirmDiscard) {
+          Text(
+            text = "Discard this draft and start a new story?",
+            style = StudioType.helper,
+            color = colors.muted,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+            StudioTextAction(
+              label = "Keep this draft",
+              onClick = { confirmDiscard = false },
+              testTag = "spark_keep_draft_button",
             )
-          }
-          if (uiState.beats.isNotEmpty()) {
-            Text(
-              text = "Continue →",
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.SemiBold,
-              color = if (isBusyStreaming) {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-              } else {
-                MaterialTheme.colorScheme.primary
+            StudioTextAction(
+              label = "Discard",
+              onClick = {
+                confirmDiscard = false
+                onIntent(SparkIntent.StartNewStory)
               },
-              modifier = Modifier
-                .clickable(enabled = !isBusyStreaming) { onIntent(SparkIntent.SaveAndRecordVoice) }
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+              testTag = "spark_discard_draft_button",
             )
           }
+        } else {
+          if (uiState.generateOperation != null) {
+          // Regenerating over existing beats keeps the one operation presenter on screen.
+          StudioOperationPresenter(
+            record = uiState.generateOperation,
+            onAction = { action ->
+              when (action) {
+                OperationAction.CANCEL -> onIntent(SparkIntent.CancelGeneration)
+                OperationAction.RETRY -> onIntent(SparkIntent.GenerateBeats)
+                OperationAction.DISMISS -> onIntent(SparkIntent.DismissError)
+                else -> Unit
+              }
+            },
+            testTag = "spark_generate_operation",
+          )
         }
-      }
-
-      item {
-        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier.padding(StudioSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            OutlinedTextField(
-              value = uiState.ideaInput,
-              onValueChange = { onIntent(SparkIntent.UpdateIdea(it)) },
-              placeholder = { Text("Enter a sentence for your story…") },
-              minLines = 2,
-              maxLines = 4,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("spark_idea_input"),
+        Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+            StudioTextAction(
+              label = "New story",
+              onClick = { confirmDiscard = true },
+              testTag = "spark_new_story_button",
             )
-
-            uiState.error?.let { err ->
-              Text(
-                text = err,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+            if (uiState.anglesSourceIdea.isNotBlank() && uiState.anglesSourceIdea != uiState.ideaInput) {
+              StudioTextAction(
+                label = "Restore my original",
+                onClick = { onIntent(SparkIntent.RestoreOriginalIdea) },
+                testTag = "spark_restore_idea_button",
               )
-            }
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              if (uiState.isGeneratingBeats) {
-                ExpressiveLoadingBadge(contained = true)
-                ExpressiveOutlinedPillButton(
-                  text = "Cancel",
-                  icon = Icons.Outlined.Close,
-                  onClick = { onIntent(SparkIntent.CancelGeneration) },
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("spark_cancel_button"),
-                )
-              } else {
-                ExpressivePrimaryButton(
-                  text = "Generate",
-                  onClick = {
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                    pendingScrollToRundown = true
-                    onIntent(SparkIntent.GenerateBeats)
-                  },
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("spark_generate_button"),
-                )
-              }
             }
           }
         }
-      }
 
-      item {
-        AnimatedVisibility(visible = uiState.isGeneratingBeats) {
-          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier.padding(StudioSpacing.md),
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            ) {
-              Text(
-                text = if (uiState.engineState.isLoading) "Loading writing model…" else "Writing beats…",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-              )
-              ExpressiveWavyProgressBar(progress = null)
-              if (uiState.streamingPreview.isNotBlank()) {
-                Text(
-                  text = uiState.streamingPreview,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-          }
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+          verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
+        ) {
+          StudioTextAction(
+            label = "Explore angles",
+            onClick = { onIntent(SparkIntent.OpenAngles) },
+            testTag = "spark_angles_button",
+          )
+          StudioTextAction(
+            label = "Use the microphone",
+            onClick = onRequestDictation,
+            enabled = !uiState.dictation.capturing,
+            testTag = "spark_dictate_button",
+          )
         }
       }
 
+      // ---- 002 Speak the idea ----------------------------------------------------------
+      if (uiState.dictation.capturing || uiState.dictation.ready || uiState.dictation.unavailableReason != null) {
+        DictationPanel(dictation = uiState.dictation, onIntent = onIntent)
+      }
+
+      // ---- 003 Choose an opening -------------------------------------------------------
+      if (uiState.anglesVisible) {
+        AnglesPanel(uiState = uiState, onIntent = onIntent)
+      }
+
+      // ---- 004 Read all four beats -----------------------------------------------------
       if (uiState.beats.isNotEmpty()) {
-        itemsIndexed(uiState.beats, key = { _, b -> b.id }) { index, beat ->
+        Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s4)) {
+          Text(
+            text = "A " + (estimatedTotalMs / 1_000L) + "-second draft",
+            style = StudioType.title,
+            color = colors.ink,
+          )
+          Text(
+            text = "Durations are estimates until you hear it.",
+            style = StudioType.helper,
+            color = colors.muted,
+          )
+        }
+
+        uiState.beats.forEachIndexed { index, beat ->
           val isDragging = draggingIndex == index
-          val isRewriting = beat.id in uiState.rewritingBeatIds || uiState.rewritingBeatId == beat.id
-          val isQueued = beat.id in uiState.queuedRewriteBeatIds && !isRewriting
-          EditableBeatCard(
+          BeatCard(
             beat = beat,
             index = index,
             totalCount = uiState.beats.size,
-            ordinalOnlyHeader = unifiedContinueFooter,
-            isRewriting = isRewriting,
-            isQueued = isQueued,
-            activeTone = uiState.activeRewriteTones[beat.id],
-            beatError = uiState.beatErrors[beat.id],
+            uiState = uiState,
             isDragging = isDragging,
             dragTranslationY = if (isDragging) dragOffsetY else 0f,
-            onNarrationChange = { onIntent(SparkIntent.EditBeatNarration(beat.id, it)) },
-            onRewrite = { tone -> onIntent(SparkIntent.RewriteBeat(beat.id, tone)) },
-            onCancelRewrite = { onIntent(SparkIntent.CancelBeatRewrite(beat.id)) },
+            onIntent = onIntent,
             onMoveUp = {
               if (index > 0) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -348,63 +452,149 @@ fun SparkScreenContent(
               draggingIndex = -1
               dragOffsetY = 0f
             },
-            modifier = Modifier
-              .animateItem()
-              .zIndex(if (isDragging) 2f else 0f),
+            modifier = Modifier.zIndex(if (isDragging) 2f else 0f),
           )
         }
 
-        item {
-          if (unifiedContinueFooter) {
-            Column(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            ) {
-              ExpressivePrimaryButton(
-                text = "Continue to Voice & Avatar",
-                icon = Icons.Outlined.Mic,
-                enabled = !isBusyStreaming,
-                onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("spark_to_voice_button"),
-              )
-              Text(
-                text = "Skip straight to timeline",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isBusyStreaming) 0.45f else 1f),
-                modifier = Modifier
-                  .clickable(enabled = !isBusyStreaming) { onIntent(SparkIntent.SaveAndOpenEditor) }
-                  .padding(vertical = 6.dp, horizontal = 12.dp)
-                  .testTag("spark_to_editor_button"),
-              )
-            }
-          } else {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            ) {
-              ExpressiveOutlinedPillButton(
-                text = "Open Timeline",
-                icon = Icons.Outlined.MovieCreation,
-                enabled = !isBusyStreaming,
-                onClick = { onIntent(SparkIntent.SaveAndOpenEditor) },
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("spark_to_editor_button"),
-              )
-              ExpressivePrimaryButton(
-                text = "Continue to Voice",
-                icon = Icons.Outlined.Mic,
-                enabled = !isBusyStreaming,
-                onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("spark_to_voice_button"),
-              )
-            }
+        // ---- 005 Move a beat: an accessible alternative to drag ------------------------
+        if (uiState.moveHistory.isNotEmpty() && !moveNoticeDismissed) {
+          Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+            StudioTextAction(
+              label = "Undo move",
+              onClick = { onIntent(SparkIntent.UndoMove) },
+              testTag = "spark_undo_move_button",
+            )
+            StudioTextAction(
+              label = "Done",
+              onClick = { moveNoticeDismissed = true },
+              testTag = "spark_move_done_button",
+            )
           }
+        }
+
+        // ---- 008 Bring your own voice --------------------------------------------------
+        // While the creator question is open it owns the one primary action on the screen.
+        if (uiState.identityPromptVisible) {
+          IdentityPanel(uiState = uiState, onIntent = onIntent)
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s8)) {
+            StudioPrimaryAction(
+              label = "Make my clip",
+              onClick = { onIntent(SparkIntent.MakeMyClip) },
+              operation = uiState.saveOperation,
+              testTag = "spark_to_voice_button",
+            )
+            StudioTextAction(
+              label = if (unifiedContinueFooter) "Skip straight to timeline" else "Skip to the timeline",
+              onClick = { onIntent(SparkIntent.SaveAndOpenEditor) },
+              enabled = uiState.saveOperation == null,
+              testTag = "spark_to_editor_button",
+            )
+          }
+        }
+      }
+    }
+  }
+
+  if (embedded) {
+    body()
+  } else {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .verticalScroll(rememberScrollState())
+        .padding(
+          start = StudioSpace.s20,
+          end = StudioSpace.s20,
+          top = StudioSpace.s12,
+          bottom = StudioSpace.s48,
+        ),
+      verticalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        if (onBack != null) {
+          StudioTextAction(label = "Back", onClick = onBack, testTag = "spark_back_button")
+        } else {
+          Spacer(Modifier.size(StudioSize.minTarget))
+        }
+        Text(text = "Spark", style = StudioType.title, color = colors.ink)
+        if (onOpenPreview != null) {
+          StudioTextAction(
+            label = "Live preview",
+            onClick = onOpenPreview,
+            testTag = "spark_open_preview_button",
+          )
+        } else {
+          Spacer(Modifier.size(StudioSize.minTarget))
+        }
+      }
+      body()
+    }
+  }
+}
+
+
+@Composable
+private fun DictationPanel(
+  dictation: DictationState,
+  onIntent: (SparkIntent) -> Unit,
+) {
+  val colors = studioColors()
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("spark_dictation_panel"),
+    verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
+  ) {
+    StudioDivider()
+    when {
+      dictation.capturing -> {
+        Text(text = "Listening…", style = StudioType.helper, color = colors.muted)
+        StudioMicRecordButton(
+          capturing = true,
+          onToggle = { onIntent(SparkIntent.DictationFailed("Dictation stopped.")) },
+          testTag = "spark_dictation_stop",
+        )
+      }
+      dictation.ready -> {
+        Text(text = "Check the words before you use them.", style = StudioType.helper, color = colors.muted)
+        StudioField(
+          value = dictation.draft,
+          onValueChange = { onIntent(SparkIntent.UpdateDictationDraft(it)) },
+          minLines = 2,
+          maxLines = 4,
+          testTag = "spark_dictation_draft",
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+          StudioTextAction(
+            label = "Use these words",
+            onClick = { onIntent(SparkIntent.UseDictatedWords) },
+            testTag = "spark_dictation_use",
+          )
+          StudioTextAction(
+            label = "Type instead",
+            onClick = { onIntent(SparkIntent.DiscardDictation) },
+            testTag = "spark_dictation_discard",
+          )
+        }
+      }
+      else -> {
+        Text(
+          text = dictation.unavailableReason.orEmpty(),
+          style = StudioType.helper,
+          color = colors.error,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+          StudioTextAction(
+            label = "Type instead",
+            onClick = { onIntent(SparkIntent.DiscardDictation) },
+            testTag = "spark_dictation_discard",
+          )
         }
       }
     }
@@ -412,20 +602,104 @@ fun SparkScreenContent(
 }
 
 @Composable
-private fun EditableBeatCard(
+private fun AnglesPanel(
+  uiState: SparkUiState,
+  onIntent: (SparkIntent) -> Unit,
+) {
+  val colors = studioColors()
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("spark_angles_panel"),
+    verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
+  ) {
+    StudioDivider()
+    Text(text = "Choose an opening", style = StudioType.title, color = colors.ink)
+    Text(
+      text = "Your idea stays as it is unless you use one of these.",
+      style = StudioType.helper,
+      color = colors.muted,
+    )
+    StudioOperationPresenter(
+      record = uiState.anglesOperation,
+      onAction = { action ->
+        if (action == OperationAction.CANCEL) onIntent(SparkIntent.CloseAngles)
+      },
+      testTag = "spark_angles_operation",
+    )
+    // Nothing starts selected: a proposal changes the project only when it is used.
+    uiState.angleProposals.forEachIndexed { index, proposal ->
+      Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s4)) {
+        Text(text = proposal, style = StudioType.script, color = colors.ink)
+        StudioTextAction(
+          label = if (index == 0) "Use the first angle" else "Use this angle",
+          onClick = { onIntent(SparkIntent.UseAngle(index)) },
+          testTag = "spark_angle_use_$index",
+        )
+      }
+    }
+    StudioTextAction(
+      label = "Keep my original",
+      onClick = { onIntent(SparkIntent.CloseAngles) },
+      testTag = "spark_angles_keep_original",
+    )
+  }
+}
+
+@Composable
+private fun IdentityPanel(
+  uiState: SparkUiState,
+  onIntent: (SparkIntent) -> Unit,
+) {
+  val colors = studioColors()
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("spark_identity_panel"),
+    verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
+  ) {
+    StudioDivider()
+    Text(
+      text = "Use your own voice and portrait in this clip.",
+      style = StudioType.transcript,
+      color = colors.ink,
+    )
+    StudioPrimaryAction(
+      label = "Set up my voice",
+      onClick = { onIntent(SparkIntent.SetUpMyVoice) },
+      testTag = "spark_setup_voice_button",
+    )
+    StudioTextAction(
+      label = "Use saved creator",
+      onClick = { onIntent(SparkIntent.UseSavedCreator) },
+      enabled = uiState.hasSavedCreator,
+      testTag = "spark_use_saved_creator_button",
+    )
+    if (!uiState.hasSavedCreator) {
+      Text(
+        text = "No saved creator yet. Set up your voice first.",
+        style = StudioType.helper,
+        color = colors.muted,
+      )
+    }
+    StudioTextAction(
+      label = "Back to script",
+      onClick = { onIntent(SparkIntent.BackToScript) },
+      testTag = "spark_back_to_script_button",
+    )
+  }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun BeatCard(
   beat: StoryBeat,
   index: Int,
   totalCount: Int,
-  ordinalOnlyHeader: Boolean = false,
-  isRewriting: Boolean,
-  isQueued: Boolean,
-  activeTone: RewriteTone?,
-  beatError: String?,
+  uiState: SparkUiState,
   isDragging: Boolean,
   dragTranslationY: Float,
-  onNarrationChange: (String) -> Unit,
-  onRewrite: (RewriteTone) -> Unit,
-  onCancelRewrite: () -> Unit,
+  onIntent: (SparkIntent) -> Unit,
   onMoveUp: () -> Unit,
   onMoveDown: () -> Unit,
   onDragStart: () -> Unit,
@@ -433,17 +707,17 @@ private fun EditableBeatCard(
   onDragEnd: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var activeToneLabel by remember(beat.id) { mutableStateOf<String?>(null) }
+  val colors = studioColors()
   val latestOnDragStart by rememberUpdatedState(onDragStart)
   val latestOnDragDelta by rememberUpdatedState(onDragDelta)
   val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+  val sentences = remember(beat.narration) { splitSentences(beat.narration) }
+  val generated = uiState.originalNarrations[beat.id]
+  val proposal = uiState.rewriteProposals[beat.id]
+  val editing = uiState.sentenceEdit?.takeIf { it.beatId == beat.id }
+  val history = uiState.narrationHistory[beat.id].orEmpty()
 
-  StudioHairlineCard(
-    containerColor = if (isDragging) {
-      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-    } else {
-      MaterialTheme.colorScheme.surface
-    },
+  Column(
     modifier = modifier
       .fillMaxWidth()
       .graphicsLayer {
@@ -451,144 +725,258 @@ private fun EditableBeatCard(
         val scale = if (isDragging) 1.02f else 1f
         scaleX = scale
         scaleY = scale
-        shadowElevation = if (isDragging) 16f else 0f
       }
+      .background(colors.surface, RoundedCornerShape(StudioRadius.preview))
+      .padding(StudioSpace.s16)
       .testTag("spark_beat_card_$index"),
+    verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
   ) {
-    Column(
-      modifier = Modifier.padding(StudioSpacing.md),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        // The drag handle is a full 48 dp target, not a 24 dp glyph.
+        Box(
+          modifier = Modifier
+            .size(StudioSize.minTarget)
+            .pointerInput(beat.id) {
+              detectVerticalDragGestures(
+                onDragStart = { latestOnDragStart() },
+                onDragEnd = { latestOnDragEnd() },
+                onDragCancel = { latestOnDragEnd() },
+                onVerticalDrag = { change, dragAmount ->
+                  change.consume()
+                  latestOnDragDelta(dragAmount)
+                },
+              )
+            }
+            .testTag("spark_beat_drag_handle_$index"),
+          contentAlignment = Alignment.Center,
         ) {
-          Icon(
-            imageVector = Icons.Outlined.DragHandle,
-            contentDescription = "Drag beat ${index + 1} to reorder",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-              .size(24.dp)
-              .pointerInput(beat.id) {
-                detectVerticalDragGestures(
-                  onDragStart = { latestOnDragStart() },
-                  onDragEnd = { latestOnDragEnd() },
-                  onDragCancel = { latestOnDragEnd() },
-                  onVerticalDrag = { change, dragAmount ->
-                    change.consume()
-                    latestOnDragDelta(dragAmount)
-                  },
-                )
-              }
-              .testTag("spark_beat_drag_handle_$index"),
-          )
-          Text(
-            text = if (ordinalOnlyHeader) "${index + 1}" else "${index + 1}. ${beat.role.displayTitle}",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(
-            text = formatTimecode(beat.durationMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          IconButton(
-            onClick = onMoveUp,
-            enabled = index > 0,
-            modifier = Modifier
-              .size(44.dp)
-              .testTag("spark_beat_move_up_$index"),
-          ) {
-            Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Move beat up")
-          }
-          IconButton(
-            onClick = onMoveDown,
-            enabled = index < totalCount - 1,
-            modifier = Modifier
-              .size(44.dp)
-              .testTag("spark_beat_move_down_$index"),
-          ) {
-            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Move beat down")
+          StudioGlyphs["move"]?.let { glyph ->
+            StudioIcon(glyph = glyph, contentDescription = "Drag beat ${index + 1} to reorder")
           }
         }
+        Text(text = "${index + 1}", style = StudioType.helper, color = colors.muted)
       }
+    }
+    // The accessible moves sit on their own line, so a large text size can never squeeze them.
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      StudioTextAction(
+        label = "Move up",
+        onClick = onMoveUp,
+        enabled = index > 0,
+        testTag = "spark_beat_move_up_$index",
+      )
+      StudioTextAction(
+        label = "Move down",
+        onClick = onMoveDown,
+        enabled = index < totalCount - 1,
+        testTag = "spark_beat_move_down_$index",
+      )
+    }
 
-      if (isRewriting) {
+    // ---- 006 Make it speakable: tap a sentence to type, only changed words are marked ----
+    sentences.forEachIndexed { sentenceIndex, span ->
+      val isEditingThis = editing?.sentenceIndex == sentenceIndex
+      if (isEditingThis) {
+        Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s8)) {
+          StudioField(
+            value = span.text,
+            onValueChange = { onIntent(SparkIntent.EditSentence(beat.id, sentenceIndex, it)) },
+            textStyle = StudioType.transcript,
+            minLines = 2,
+            maxLines = 8,
+            testTag = "beat_sentence_${index}_$sentenceIndex",
+          )
+          if (editing != null && editing.baseline.isNotBlank() && editing.baseline.trim() != span.text.trim()) {
+            // Only the words that differ from the sentence as it was are marked.
+            Text(
+              text = highlightChangedWords(
+                text = editing.baseline,
+                ranges = changedWordRanges(span.text, editing.baseline),
+                colors = colors,
+              ),
+              style = StudioType.helper,
+              color = colors.muted,
+              modifier = Modifier.testTag("beat_sentence_before_${index}_$sentenceIndex"),
+            )
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+            StudioTextAction(
+              label = "Keep changes",
+              onClick = { onIntent(SparkIntent.EndSentenceEdit) },
+              testTag = "beat_sentence_done_${index}_$sentenceIndex",
+            )
+            if (isLongBreathGroup(span.text)) {
+              StudioTextAction(
+                label = "Split here",
+                onClick = { onIntent(SparkIntent.SplitSentenceHere(beat.id, sentenceIndex)) },
+                testTag = "beat_sentence_split_${index}_$sentenceIndex",
+              )
+            }
+          }
+        }
+      } else {
         Text(
-          text = "Rewriting ${activeTone?.label ?: activeToneLabel ?: "beat"}…",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.primary,
-        )
-        ExpressiveWavyProgressBar(progress = null)
-      } else if (isQueued) {
-        Text(
-          text = "Queued (${activeTone?.label ?: activeToneLabel ?: "rewrite"})…",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          text = highlightChangedWords(
+            text = span.text,
+            ranges = if (generated != null) {
+              changedWordRanges(
+                splitSentences(generated).getOrNull(sentenceIndex)?.text ?: span.text,
+                span.text,
+              )
+            } else {
+              emptyList()
+            },
+            colors = colors,
+          ),
+          style = StudioType.transcript,
+          color = colors.ink,
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onIntent(SparkIntent.BeginSentenceEdit(beat.id, sentenceIndex)) }
+            .padding(vertical = StudioSpace.s8)
+            .testTag("beat_narration_${index}_$sentenceIndex"),
         )
       }
+    }
 
-      if (!beatError.isNullOrBlank()) {
-        Text(
-          text = beatError,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.error,
-        )
-      }
-
-      OutlinedTextField(
+    if (sentences.isEmpty()) {
+      StudioField(
         value = beat.narration,
-        onValueChange = onNarrationChange,
+        onValueChange = { onIntent(SparkIntent.EditBeatNarration(beat.id, it)) },
+        textStyle = StudioType.transcript,
         minLines = 2,
-        maxLines = 4,
+        testTag = "beat_narration_$index",
+      )
+    }
+
+    // ---- 007 Accept a rewrite: the proposal is shown in context and stays inert ----------
+    if (proposal != null) {
+      Column(
         modifier = Modifier
           .fillMaxWidth()
-          .testTag("beat_narration_$index"),
-      )
-
-      Spacer(Modifier.height(2.dp))
-      @OptIn(ExperimentalLayoutApi::class)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+          .testTag("spark_rewrite_proposal_$index"),
+        verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
       ) {
-        if (isRewriting || isQueued) {
-          Text(
-            text = if (isRewriting) "Stop Rewrite" else "Cancel Queued",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier
-              .clickable(onClick = onCancelRewrite)
-              .padding(vertical = 6.dp)
-              .testTag("cancel_rewrite_beat_$index"),
-          )
-        } else {
-          RewriteTone.entries.forEach { tone ->
-            Text(
-              text = tone.label,
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.SemiBold,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier
-                .clickable {
-                  activeToneLabel = tone.label
-                  onRewrite(tone)
-                }
-                .padding(vertical = 6.dp)
-                .testTag("rewrite_beat_${index}_${tone.name.lowercase()}"),
+        StudioDivider()
+        Text(
+          text = "Proposed ${proposal.tone.label.lowercase()} wording",
+          style = StudioType.helper,
+          color = colors.muted,
+        )
+        Text(
+          text = highlightChangedWords(
+            text = proposal.proposed.ifBlank { proposal.original },
+            ranges = changedWordRanges(proposal.original, proposal.proposed),
+            colors = colors,
+          ),
+          style = StudioType.transcript,
+          color = colors.ink,
+        )
+        StudioOperationPresenter(
+          record = uiState.rewriteOperations[beat.id],
+          onAction = { action ->
+            if (action == OperationAction.CANCEL) onIntent(SparkIntent.CancelBeatRewrite(beat.id))
+          },
+          placement = OperationPlacement.UNDER_SENTENCE,
+          testTag = "spark_rewrite_operation_$index",
+        )
+        if (!proposal.streaming) {
+          Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+            StudioTextAction(
+              label = "Use rewrite",
+              onClick = { onIntent(SparkIntent.AcceptRewrite(beat.id)) },
+              testTag = "spark_rewrite_accept_$index",
+            )
+            StudioTextAction(
+              label = "Keep original",
+              onClick = { onIntent(SparkIntent.RejectRewrite(beat.id)) },
+              testTag = "spark_rewrite_reject_$index",
             )
           }
         }
       }
     }
+
+    val rewriteOperation = uiState.rewriteOperations[beat.id]
+    if (rewriteOperation != null && rewriteOperation.phase.name == "FAILED") {
+      StudioOperationPresenter(
+        record = rewriteOperation,
+        onAction = { action ->
+          when (action) {
+            OperationAction.RETRY -> onIntent(SparkIntent.RewriteBeat(beat.id, RewriteTone.PUNCHIER))
+            else -> onIntent(SparkIntent.RejectRewrite(beat.id))
+          }
+        },
+        placement = OperationPlacement.UNDER_SENTENCE,
+        testTag = "spark_rewrite_failed_$index",
+      )
+    }
+
+    if (uiState.beatErrors[beat.id] != null) {
+      Text(text = uiState.beatErrors[beat.id]!!, style = StudioType.helper, color = colors.error)
+    }
+
+    // Inline rewrites: they wrap instead of clipping at large text sizes.
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+      verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
+    ) {
+      RewriteTone.entries.forEach { tone ->
+        StudioTextAction(
+          label = tone.label,
+          onClick = { onIntent(SparkIntent.RewriteBeat(beat.id, tone)) },
+          enabled = beat.id !in uiState.rewritingBeatIds && beat.id !in uiState.queuedRewriteBeatIds,
+          testTag = "rewrite_beat_${index}_${tone.name.lowercase()}",
+        )
+      }
+    }
+
+    if (beat.id in uiState.rewritingBeatIds || beat.id in uiState.queuedRewriteBeatIds) {
+      StudioTextAction(
+        label = if (beat.id in uiState.rewritingBeatIds) "Stop rewrite" else "Cancel queued rewrite",
+        onClick = { onIntent(SparkIntent.CancelBeatRewrite(beat.id)) },
+        testTag = "cancel_rewrite_beat_$index",
+      )
+    }
+
+    if (history.isNotEmpty()) {
+      StudioTextAction(
+        label = "Previous version",
+        onClick = { onIntent(SparkIntent.RestorePreviousVersion(beat.id)) },
+        testTag = "spark_previous_version_$index",
+      )
+    }
   }
+}
+
+@Composable
+private fun highlightChangedWords(
+  text: String,
+  ranges: List<IntRange>,
+  colors: com.clipstudio.core.designsystem.theme.StudioColors,
+) = buildAnnotatedString {
+  if (ranges.isEmpty()) {
+    append(text)
+    return@buildAnnotatedString
+  }
+  var cursor = 0
+  ranges.sortedBy { it.first }.forEach { range ->
+    val start = range.first.coerceIn(0, text.length)
+    val end = (range.last + 1).coerceIn(start, text.length)
+    if (start > cursor) append(text.substring(cursor, start))
+    withStyle(SpanStyle(background = colors.accent.copy(alpha = 0.28f))) {
+      append(text.substring(start, end))
+    }
+    cursor = end
+  }
+  if (cursor < text.length) append(text.substring(cursor))
 }

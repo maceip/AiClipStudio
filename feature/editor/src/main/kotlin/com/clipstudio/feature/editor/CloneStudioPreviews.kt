@@ -1,13 +1,17 @@
 package com.clipstudio.feature.editor
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.tooling.preview.Preview
 import com.clipstudio.core.data.db.StudioSeedCatalog
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
 import com.clipstudio.core.media.audio.VoiceRecorderState
 import com.clipstudio.core.ml.avatar.PortraitCropper
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
-import com.clipstudio.core.model.AudioGenEngineState
 import com.clipstudio.core.model.AvatarAccelerator
 import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.BundleDiskStatus
@@ -16,6 +20,8 @@ import com.clipstudio.core.model.DittoSubgraphSlot
 import com.clipstudio.core.model.DittoSubgraphStatus
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.MotionPreference
+import com.clipstudio.core.model.OperationPhase
+import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.core.model.VideoAvatarHarnessState
 
@@ -33,7 +39,7 @@ private fun sampleBundleStatus(bundleId: String, files: Int): BundleDiskStatus =
 private fun sampleCloneProfile(): CreatorCloneProfile = CreatorCloneProfile(
   voiceRefWavPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/ref_44k.wav",
   voiceSpeakerBinPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/ming_voice.bin",
-  voiceRefTranscript = CloneStudioUiState.DEFAULT_CALIBRATION_SCRIPT,
+  voiceRefTranscript = CloneStudioUiState.READ_ALOUD_SENTENCE,
   voiceRefDurationMs = 7_800L,
   voiceUsesNeuralEncoder = true,
   avatarPortraitPngPath = "/data/user/0/com.clipstudio/files/enrollments/avatar/creator_default/cropped_256.png",
@@ -43,127 +49,192 @@ private fun sampleCloneProfile(): CreatorCloneProfile = CreatorCloneProfile(
   avatarFaceDetected = true,
 )
 
-@Preview(
-  name = "Clone Studio — Voice Clone Tab",
-  widthDp = 412,
-  heightDp = 915,
-  showBackground = true,
-  backgroundColor = 0xFF0B0D0F,
-)
+/** A flat placeholder portrait, so the previews show the shape of the state and nothing else. */
+private fun samplePortraitBitmap(): Bitmap = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also { bmp ->
+  val canvas = Canvas(bmp)
+  val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+  paint.color = AndroidColor.rgb(120, 132, 140)
+  canvas.drawRect(0f, 0f, 256f, 256f, paint)
+  paint.color = AndroidColor.rgb(196, 178, 160)
+  canvas.drawCircle(128f, 104f, 52f, paint)
+  canvas.drawOval(56f, 168f, 200f, 320f, paint)
+}
+
 @Composable
-fun CloneStudioVoicePreview() {
+private fun CreatorSetupPreview(state: CloneStudioUiState) {
   ClipStudioTheme(
     themeMode = ThemeMode.DARK,
     dynamicColor = false,
     motionPreference = MotionPreference.EXPRESSIVE,
   ) {
-    val state = CloneStudioUiState(
-      selectedTab = CloneStudioTab.VOICE,
-      cloneProfile = sampleCloneProfile(),
-      recorderState = VoiceRecorderState(
-        elapsedMs = 7_800L,
-        currentAmplitude = 0.42f,
-        peakHoldAmplitude = 0.68f,
-        currentDb = -12.4f,
-        waveformHistory = List(48) { idx -> if (idx % 3 == 0) 0.55f else 0.24f },
-      ),
-      audioEngineState = AudioGenEngineState(
-        isReady = true,
-        activeBundleId = ModelHarnessRegistry.BUNDLE_MING_TTS,
-        backend = LlmBackend.GPU,
-        sampleRateHz = 44_100,
-      ),
-      bundleReadiness = mapOf(
-        NeuralVoiceOption.MING_3_0 to sampleBundleStatus(ModelHarnessRegistry.BUNDLE_MING_TTS, 15),
-        NeuralVoiceOption.QWEN3_TTS to sampleBundleStatus(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B, 1),
-      ),
-      stagedVoiceWavPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/ref_24k.wav",
-      voiceStatusMessage = "Voice sample saved (7.8s) — ready for clips & Ditto driving!",
-    )
-    CloneStudioScreenContent(
-      uiState = state,
-      onSelectTab = {},
-      onOpenModelManager = {},
-      onOpenSpark = {},
-      onOpenSettings = {},
-      onToggleRecordVoice = {},
-      onTogglePauseRecord = {},
-      onImportWav = {},
-      onPlayAudioPath = {},
-      onTranscriptChange = {},
-      onSaveVoiceClone = {},
-      onClearVoiceClone = {},
-      onSelectVoiceEngine = {},
-      onTestPhraseChange = {},
-      onSynthesizeAndPlayTest = {},
-      onToggleCamera = {},
-      onCaptureSelfie = {},
-      onPickPhoto = {},
-      onSelectAccelerator = {},
-      onEnrollVideoClone = {},
-      onClearVideoClone = {},
-      onToggleTalkingPreview = {},
-      cameraViewContent = {},
-    )
+    CloneStudioScreenContent(uiState = state)
   }
 }
 
 @Preview(
-  name = "Clone Studio — Video Clone Tab",
+  name = "Creator setup — 009 Record a voice sample",
   widthDp = 412,
   heightDp = 915,
   showBackground = true,
-  backgroundColor = 0xFF0B0D0F,
+  backgroundColor = 0xFF090A0B,
 )
 @Composable
-fun CloneStudioVideoPreview() {
-  ClipStudioTheme(
-    themeMode = ThemeMode.DARK,
-    dynamicColor = false,
-    motionPreference = MotionPreference.EXPRESSIVE,
-  ) {
-    val state = CloneStudioUiState(
-      selectedTab = CloneStudioTab.VIDEO,
+fun CreatorSetupVoiceSamplePreview() {
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.VOICE,
+      step = CreatorSetupStep.VOICE_SAMPLE,
       cloneProfile = sampleCloneProfile(),
-      lastSynthesizedTestWavPath = "/data/user/0/com.clipstudio/files/tts/test_preview.wav",
-      dittoState = VideoAvatarHarnessState(
-        isRuntimeLoaded = false,
-        activeProfileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
-        subgraphs = DittoSubgraphSlot.entries.map {
-          DittoSubgraphStatus(slot = it, presentOnDisk = true, loaded = false)
-        },
+    ),
+  )
+}
+
+@Preview(
+  name = "Creator setup — 010 Hear the room",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CreatorSetupRecordingPreview() {
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.VOICE,
+      step = CreatorSetupStep.RECORDING,
+      cloneProfile = sampleCloneProfile(),
+      recorderState = VoiceRecorderState(
+        isRecording = true,
+        elapsedMs = 3_400L,
+        currentAmplitude = 0.62f,
+        peakHoldAmplitude = 0.81f,
+        currentDb = -11.2f,
+        waveformHistory = List(48) { idx -> if (idx % 3 == 0) 0.55f else 0.24f },
       ),
-      dittoBundleStatus = sampleBundleStatus(ModelHarnessRegistry.BUNDLE_DITTO_LITERT, 6),
-      portraitCropBitmap = null,
-      faceDetectedInCrop = true,
-      avatarStatusMessage = "Video Clone enrolled! Ready for live talking previews & MP4 export.",
-    )
-    CloneStudioScreenContent(
-      uiState = state,
-      onSelectTab = {},
-      onOpenModelManager = {},
-      onOpenSpark = {},
-      onOpenSettings = {},
-      onToggleRecordVoice = {},
-      onTogglePauseRecord = {},
-      onImportWav = {},
-      onPlayAudioPath = {},
-      onTranscriptChange = {},
-      onSaveVoiceClone = {},
-      onClearVoiceClone = {},
-      onSelectVoiceEngine = {},
-      onTestPhraseChange = {},
-      onSynthesizeAndPlayTest = {},
-      onToggleCamera = {},
-      onCaptureSelfie = {},
-      onPickPhoto = {},
-      onSelectAccelerator = {},
-      onEnrollVideoClone = {},
-      onClearVideoClone = {},
-      onToggleTalkingPreview = {},
-      cameraViewContent = {},
-    )
-  }
+    ),
+  )
+}
+
+@Preview(
+  name = "Creator setup — 011 Name and save the voice",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CreatorSetupNameAndSavePreview() {
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.VOICE,
+      step = CreatorSetupStep.NAME_AND_SAVE,
+      cloneProfile = sampleCloneProfile(),
+      voiceName = "Maya Chen",
+      stagedVoiceWavPath = "/data/user/0/com.clipstudio/files/enrollments/voice/creator_default/take.wav",
+      stagedVoiceDurationMs = 6_400L,
+      voiceTransferStep = AssetTransferStep.SELECTED,
+    ),
+  )
+}
+
+@Preview(
+  name = "Creator setup — 012 Choose a portrait",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CreatorSetupChoosePortraitPreview() {
+  val portrait = remember { samplePortraitBitmap() }
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.AVATAR,
+      step = CreatorSetupStep.CHOOSE_PORTRAIT,
+      cloneProfile = sampleCloneProfile(),
+      savedPortrait = portrait,
+    ),
+  )
+}
+
+@Preview(
+  name = "Creator setup — 013 Take one photo",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CreatorSetupCameraPreview() {
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.AVATAR,
+      step = CreatorSetupStep.CAMERA,
+      cloneProfile = sampleCloneProfile(),
+      isCameraActive = true,
+    ),
+  )
+}
+
+@Preview(
+  name = "Creator setup — 014 Check the face",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CreatorSetupCropPreview() {
+  val portrait = remember { samplePortraitBitmap() }
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.AVATAR,
+      step = CreatorSetupStep.CROP,
+      cloneProfile = sampleCloneProfile(),
+      portraitPreview = portrait,
+      portraitSource = portrait,
+      portraitBaseFrame = PortraitFrame(0, 0, 256, 256),
+      portraitFrame = PortraitFrame(0, 0, 256, 256),
+      faceDetected = true,
+      portraitTransferStep = AssetTransferStep.SELECTED,
+    ),
+  )
+}
+
+@Preview(
+  name = "Creator setup — 015 Check the pairing",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CreatorSetupAuditionPreview() {
+  val portrait = remember { samplePortraitBitmap() }
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.AVATAR,
+      step = CreatorSetupStep.AUDITION,
+      cloneProfile = sampleCloneProfile(),
+      savedPortrait = portrait,
+      setupClipId = "clip-solar",
+      setupReturnLabel = "Return to your script",
+      creatorVersion = CreatorVersionRef.create(
+        profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+        voiceRefWavPath = sampleCloneProfile().voiceRefWavPath,
+        portraitPngPath = sampleCloneProfile().avatarPortraitPngPath,
+        createdAtMs = 1_700_000_000_000L,
+      ),
+      projectCreatorVersionId = "creator_default@1700000000000",
+      auditionOperation = OperationRecord(
+        id = "audition-3",
+        targetRevision = "3",
+        phase = OperationPhase.READY,
+        verb = "Building the sample…",
+        message = "Sample ready.",
+      ),
+    ),
+  )
 }
 
 @Preview(
@@ -171,7 +242,7 @@ fun CloneStudioVideoPreview() {
   widthDp = 412,
   heightDp = 1040,
   showBackground = true,
-  backgroundColor = 0xFF0B0D0F,
+  backgroundColor = 0xFF090A0B,
 )
 @Composable
 fun AvatarPreviewScreenDittoPreview() {
@@ -214,7 +285,7 @@ fun AvatarPreviewScreenDittoPreview() {
   widthDp = 412,
   heightDp = 980,
   showBackground = true,
-  backgroundColor = 0xFF0B0D0F,
+  backgroundColor = 0xFF090A0B,
 )
 @Composable
 fun VoiceRecordScreenCleanPreview() {
@@ -235,7 +306,7 @@ fun VoiceRecordScreenCleanPreview() {
         waveformHistory = List(48) { idx -> if (idx % 2 == 0) 0.45f else 0.22f },
       ),
       selectedVoice = NeuralVoiceOption.MING_3_0,
-      audioEngineState = AudioGenEngineState(
+      audioEngineState = com.clipstudio.core.model.AudioGenEngineState(
         isReady = true,
         activeBundleId = ModelHarnessRegistry.BUNDLE_MING_TTS,
         backend = LlmBackend.GPU,
@@ -252,4 +323,48 @@ fun VoiceRecordScreenCleanPreview() {
       onBack = {},
     )
   }
+}
+
+/**
+ * The old preview names.
+ *
+ * The editor preview render test still asks for these two states. They now show the creator
+ * setup states that replaced them.
+ */
+@Preview(
+  name = "Clone Studio — Voice Clone Tab",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CloneStudioVoicePreview() {
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.VOICE,
+      step = CreatorSetupStep.VOICE_SAMPLE,
+      cloneProfile = sampleCloneProfile(),
+    ),
+  )
+}
+
+@Preview(
+  name = "Clone Studio — Video Clone Tab",
+  widthDp = 412,
+  heightDp = 915,
+  showBackground = true,
+  backgroundColor = 0xFF090A0B,
+)
+@Composable
+fun CloneStudioVideoPreview() {
+  val portrait = remember { samplePortraitBitmap() }
+  CreatorSetupPreview(
+    CloneStudioUiState(
+      selectedTab = CloneStudioTab.AVATAR,
+      step = CreatorSetupStep.CHOOSE_PORTRAIT,
+      cloneProfile = sampleCloneProfile(),
+      savedPortrait = portrait,
+    ),
+  )
 }

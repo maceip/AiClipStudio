@@ -5,8 +5,12 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 sealed interface StudioNavKey : NavKey {
+  /**
+   * The unified Home surface: Spark create on top, search and past clips below. The route used to
+   * be called Library; the view step renamed it so the route matches the tab it belongs to.
+   */
   @Serializable
-  data object Library : StudioNavKey
+  data object Home : StudioNavKey
 
   /**
    * The Spark surface. Navigation arguments carry stable references only, so the draft text lives

@@ -375,6 +375,7 @@ class Tier3CrossFeaturePairwiseTest {
           when (eff) {
             is SparkEffect.NavigateToVoice -> voiceEffectClipId = eff.clipId
             is SparkEffect.NavigateToEditor -> editorEffectClipId = eff.clipId
+            is SparkEffect.OpenCreatorSetup -> Unit
           }
         }
       }
@@ -815,21 +816,13 @@ class Tier3CrossFeaturePairwiseTest {
     scrollUntilNodeExists(composeRule, hasTestTag("clip_card_${clip.id}"))
     composeRule.onNodeWithTag("clip_card_${clip.id}").assertIsDisplayed()
 
-    // The shipped Unified Home opens the clip with the plain Open action.
+    // The shipped Unified Home offers Watch and Share on a rendered clip.
     assertTrue(
-      "Story 2 (FP-33): a rendered clip must expose the play/open action in the Library",
-      composeRule.onAllNodesWithText("Open", substring = true).fetchSemanticsNodes().isNotEmpty(),
-    )
-    // The Watch/Share row is the LibraryScreenContent behaviour behind
-    // showPersonaAndWatchActions, which the shipped LibraryScreen never enables.
-    showWatchActions = true
-    composeRule.waitForIdle()
-    assertTrue(
-      "Story 2 (FP-33): a rendered clip must expose the Watch action when the screen enables it",
+      "Story 2 (FP-33): a rendered clip must expose the Watch action in the Library",
       composeRule.onAllNodesWithText("Watch", substring = true).fetchSemanticsNodes().isNotEmpty(),
     )
     assertTrue(
-      "Story 2 (FP-33): a rendered clip must expose the Share action when the screen enables it",
+      "Story 2 (FP-33): a rendered clip must expose the Share action in the Library",
       composeRule.onAllNodesWithText("Share", substring = true).fetchSemanticsNodes().isNotEmpty(),
     )
   }
@@ -916,7 +909,7 @@ class Tier3CrossFeaturePairwiseTest {
                 rememberViewModelStoreNavEntryDecorator(),
               ),
               entryProvider = entryProvider {
-                entry<StudioNavKey.Library> {
+                entry<StudioNavKey.Home> {
                   LibraryScreenContent(
                     uiState = LibraryUiState(clips = StudioSeedCatalog.starterClips(), isLoading = false),
                     onOpenClip = {},
@@ -1572,13 +1565,13 @@ class Tier3CrossFeaturePairwiseTest {
       val gearRect = composeRule.onAllNodes(settingsGearMatcher)[0].fetchSemanticsNode().windowDpRect(density)
       assertTrue("Settings gear must sit in top-right quadrant: $gearRect", gearRect.left >= 200.dp && gearRect.top < 200.dp)
       // The Unified Home carries the inline Spark Create: home_spark_input + header_new_spark_button.
-      val sparkInputRect = composeRule.onNodeWithTag("home_spark_input")
+      val sparkInputRect = composeRule.onNodeWithTag("spark_idea_input")
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .windowDpRect(density)
       assertFalse("Spark input ($sparkInputRect) overlapped Kyant0 dock ($dockRect)", dpRectsOverlap(sparkInputRect, dockRect))
       assertTrue("Spark input must clear dock top", sparkInputRect.bottom <= dockRect.top)
-      composeRule.onNodeWithTag("header_new_spark_button").assertIsDisplayed()
+      composeRule.onNodeWithTag("spark_generate_button").assertIsDisplayed()
       assertTrue(
         "Spark_Story.png: primary CTA must say simply 'Generate'",
         composeRule.onAllNodes(hasText("Generate", substring = false) and hasClickAction())
@@ -1639,19 +1632,21 @@ class Tier3CrossFeaturePairwiseTest {
         "Voice_Profile.png: Models pill must be deleted from Clones",
         composeRule.onAllNodesWithTag("clone_studio_models_button").fetchSemanticsNodes().isEmpty(),
       )
-      val micRect = composeRule.onNodeWithTag("clone_voice_record_button")
+      val micRect = composeRule.onNodeWithTag("clone_voice_record")
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .windowDpRect(density)
       val micW = micRect.right - micRect.left
       val micH = micRect.bottom - micRect.top
       assertTrue("Voice_Profile.png: Mic record button must be >=48dp circular: ${micW}x${micH}", micW >= 48.dp && micH >= 48.dp && kotlin.math.abs(micW.value - micH.value) <= 4f)
-      composeRule.onNodeWithTag("clone_voice_save_button")
+      composeRule.onNodeWithTag("clone_voice_save")
         .assertIsDisplayed()
         .assertIsNotEnabled()
       assertTrue(
-        "Voice_Profile.png: inline Voice Clone Name input must be editable on Clones",
-        composeRule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty(),
+        "Voice_Profile.png: the Clones voice step must show the sentence to read aloud",
+        composeRule.onAllNodesWithText("Read this aloud", substring = true)
+          .fetchSemanticsNodes()
+          .isNotEmpty(),
       )
       // Check Avatar tab also lacks manual "Download Video Models" wall & GPU/NPU/CPU toggles
       composeRule.onAllNodes((hasTestTag("clone_studio_tab_1") or hasText("Avatar")) and hasClickAction())[0].performClick()
@@ -1674,7 +1669,7 @@ class Tier3CrossFeaturePairwiseTest {
       // Return to Unified Home (Spark)
       composeRule.onNodeWithTag("nav_tab_spark").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "Unified Home restored") {
-        composeRule.onAllNodesWithTag("home_spark_input").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("spark_idea_input").fetchSemanticsNodes().isNotEmpty()
       }
 
       // Sub-screen 1: Settings (opened from top-right gear; <840dp hides dock & hosts Speech Engine!)
@@ -1807,7 +1802,7 @@ class Tier3CrossFeaturePairwiseTest {
       }
       val density = composeRule.density
       val dockRect = composeRule.onNodeWithTag("studio_liquid_glass_dock").fetchSemanticsNode().windowDpRect(density)
-      val sparkInputRect = composeRule.onNodeWithTag("home_spark_input").fetchSemanticsNode().windowDpRect(density)
+      val sparkInputRect = composeRule.onNodeWithTag("spark_idea_input").fetchSemanticsNode().windowDpRect(density)
       assertTrue("Compact dock clipped past 360dp: $dockRect", dockRect.right <= 360.dp + 1.dp)
       assertFalse("Compact Spark input ($sparkInputRect) overlapped dock ($dockRect)", dpRectsOverlap(sparkInputRect, dockRect))
     } finally {
@@ -1828,7 +1823,7 @@ class Tier3CrossFeaturePairwiseTest {
       )
       val density = composeRule.density
       val railRect = composeRule.onNodeWithTag("studio_liquid_glass_rail").fetchSemanticsNode().windowDpRect(density)
-      val sparkRect = composeRule.onNodeWithTag("home_spark_input").fetchSemanticsNode().windowDpRect(density)
+      val sparkRect = composeRule.onNodeWithTag("spark_idea_input").fetchSemanticsNode().windowDpRect(density)
       assertFalse("Rail ($railRect) overlapped Unified Home ($sparkRect)", dpRectsOverlap(railRect, sparkRect))
       assertTrue("Rail right (${railRect.right}) must sit left of content", railRect.right <= sparkRect.left)
     } finally {

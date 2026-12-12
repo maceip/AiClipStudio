@@ -38,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
@@ -546,7 +547,7 @@ class Tier1FeatureF01ToF04Test {
 
   @Test
   fun t1_f02_backStackControllerPushReplaceAndRootTabMapping() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val stack = mutableListOf<NavKey>(StudioNavKey.Home)
     val controller = ClipStudioBackStackController(stack)
 
     assertEquals(StudioRootTab.SPARK, controller.activeTab)
@@ -585,14 +586,14 @@ class Tier1FeatureF01ToF04Test {
 
   @Test
   fun t1_f02_sparkPreviewAndVoiceRecordSetupCorrectStack() {
-    val tabletStack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val tabletStack = mutableListOf<NavKey>(StudioNavKey.Home)
     val tabletController = ClipStudioBackStackController(tabletStack)
 
     tabletController.push(StudioNavKey.Spark)
     tabletController.push(StudioNavKey.SparkPreview)
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Spark,
         StudioNavKey.SparkPreview,
       ),
@@ -602,7 +603,7 @@ class Tier1FeatureF01ToF04Test {
     tabletController.push(StudioNavKey.VoiceRecord("clip-1"))
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Spark,
         StudioNavKey.SparkPreview,
         StudioNavKey.VoiceRecord("clip-1"),
@@ -610,12 +611,12 @@ class Tier1FeatureF01ToF04Test {
       tabletStack,
     )
 
-    val phoneStack = mutableListOf<NavKey>(StudioNavKey.Library)
+    val phoneStack = mutableListOf<NavKey>(StudioNavKey.Home)
     val phoneController = ClipStudioBackStackController(phoneStack)
     phoneController.push(StudioNavKey.Spark)
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Spark,
       ),
       phoneStack,
@@ -623,7 +624,7 @@ class Tier1FeatureF01ToF04Test {
     phoneController.push(StudioNavKey.VoiceRecord("clip-1"))
     assertEquals(
       listOf<NavKey>(
-        StudioNavKey.Library,
+        StudioNavKey.Home,
         StudioNavKey.Spark,
         StudioNavKey.VoiceRecord("clip-1"),
       ),
@@ -635,7 +636,7 @@ class Tier1FeatureF01ToF04Test {
   fun t1_f02_studioNavKeyRoundTripsJsonSerializationForAll11Routes() {
     val json = Json
     val routes: List<StudioNavKey> = listOf(
-      StudioNavKey.Library,
+      StudioNavKey.Home,
       StudioNavKey.Spark,
       StudioNavKey.SparkPreview,
       StudioNavKey.Editor("clip-42"),
@@ -941,10 +942,17 @@ class Tier1FeatureF01ToF04Test {
 
     vm.onIntent(SparkIntent.RewriteBeat(beat0.id, RewriteTone.PUNCHIER))
 
-    val rewritten = awaitFlowStatePumpingMain(vm.uiState, timeoutMs = 10_000L) { state ->
+    // The rewrite is a proposal: the beat is untouched until the wording is used.
+    val proposed = awaitFlowStatePumpingMain(vm.uiState, timeoutMs = 10_000L) { state ->
       state.rewritingBeatIds.isEmpty() &&
         state.queuedRewriteBeatIds.isEmpty() &&
-        state.beats.first().narration != originalNarration
+        state.rewriteProposals[beat0.id]?.streaming == false
+    }
+    assertTrue(originalNarration == proposed.beats.first().narration)
+
+    vm.onIntent(SparkIntent.AcceptRewrite(beat0.id))
+    val rewritten = awaitFlowStatePumpingMain(vm.uiState, timeoutMs = 10_000L) { state ->
+      state.beats.first().narration != originalNarration
     }
 
     assertTrue(rewritten.rewritingBeatIds.isEmpty())
@@ -1025,18 +1033,20 @@ class Tier1FeatureF01ToF04Test {
       composeRule.onNodeWithTag("spark_beat_card_$idx").assertIsDisplayed()
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("rewrite_beat_0_more_formal"))
     RewriteTone.entries.forEach { tone ->
-      composeRule.onNodeWithTag("rewrite_beat_0_${tone.name.lowercase()}").assertIsDisplayed()
+      composeRule.onNodeWithTag("rewrite_beat_0_${tone.name.lowercase()}")
+        .performScrollTo()
+        .assertIsDisplayed()
     }
     composeRule.onNodeWithTag("rewrite_beat_0_punchier").performClick()
 
-    scrollUntilNodeExists(composeRule, hasTestTag("spark_to_voice_button"))
+    scrollUntilNodeExists(composeRule, hasTestTag("spark_to_editor_button"))
     composeRule.onNodeWithTag("spark_to_editor_button").assertIsDisplayed().performClick()
     composeRule.onNodeWithTag("spark_to_voice_button").assertIsDisplayed().performClick()
 
     assertTrue(recordedIntents.any { it is SparkIntent.RewriteBeat && it.tone == RewriteTone.PUNCHIER })
     assertTrue(SparkIntent.SaveAndOpenEditor in recordedIntents)
-    assertTrue(SparkIntent.SaveAndRecordVoice in recordedIntents)
+    // The clip asks for the creator first; a returning creator skips this step.
+    assertTrue(SparkIntent.MakeMyClip in recordedIntents)
   }
 }

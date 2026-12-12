@@ -64,6 +64,9 @@ fun StudioField(
   placeholder: String? = null,
   enabled: Boolean = true,
   testTag: String? = null,
+  textStyle: androidx.compose.ui.text.TextStyle = StudioType.body,
+  minLines: Int = 1,
+  maxLines: Int = Int.MAX_VALUE,
 ) {
   val colors = studioColors()
   val interactionSource = remember { MutableInteractionSource() }
@@ -78,7 +81,9 @@ fun StudioField(
         value = value,
         onValueChange = onValueChange,
         enabled = enabled,
-        textStyle = StudioType.body.copy(color = colors.ink),
+        textStyle = textStyle.copy(color = colors.ink),
+        minLines = minLines,
+        maxLines = maxLines,
         interactionSource = interactionSource,
         modifier = Modifier
           .fillMaxWidth()
@@ -86,7 +91,7 @@ fun StudioField(
           .padding(vertical = StudioSpace.s12),
         decorationBox = { inner ->
           if (value.isEmpty() && placeholder != null) {
-            Text(text = placeholder, style = StudioType.body, color = colors.muted)
+            Text(text = placeholder, style = textStyle, color = colors.muted)
           }
           inner()
         },
