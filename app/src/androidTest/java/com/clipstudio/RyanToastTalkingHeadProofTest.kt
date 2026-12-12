@@ -101,10 +101,9 @@ class RyanToastTalkingHeadProofTest {
     assertTrue("Missing enrolled cloned voice ming_voice.bin at ${mingVoiceBin.absolutePath}", mingVoiceBin.isFile)
     assertTrue("Missing enrolled cloned voice ming_voice.txt at ${mingVoiceTxt.absolutePath}", mingVoiceTxt.isFile)
 
-    val playPacks = PlayAiPackDeliveryManager(context)
-    val registry = ModelHarnessRegistry(context, playPacks)
-    val orchestrator = MemoryBudgetOrchestrator()
-    val audioHarness = LiteRtAudioGenHarness(context, registry, orchestrator)
+    val app = context.applicationContext as ClipStudioApplication
+    val registry = app.harnessRegistry
+    val audioHarness = app.audioGenEngine
 
     val clipId = "clip_buttered_toast_proof"
     val workDir = File(context.cacheDir, "toast_proof_work").apply {
@@ -117,6 +116,8 @@ class RyanToastTalkingHeadProofTest {
 
     val voicedBeats = mutableListOf<StoryBeat>()
     try {
+      // Unload any startup-preloaded writing LLM so Ming-3.0 + Ditto have maximum GPU headroom
+      app.llmEngine.unload()
       // 1. Synthesize all 4 beats in Ryan's enrolled Ming-3.0 cloned voice
       val loadStart = System.currentTimeMillis()
       val loadRes = audioHarness.loadBundle(ModelHarnessRegistry.BUNDLE_MING_TTS, LlmBackend.GPU)
