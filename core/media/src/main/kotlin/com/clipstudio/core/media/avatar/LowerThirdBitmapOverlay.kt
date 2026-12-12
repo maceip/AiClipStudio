@@ -61,7 +61,7 @@ object LowerThirdBeatLookup {
     if (windows.isEmpty()) return null
     val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
     val timelineMs = trimStartMs.coerceAtLeast(0L) +
-      ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
+      ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).toLong()
     return windows.firstOrNull { timelineMs < it.endMs } ?: windows.last()
   }
 
@@ -113,7 +113,7 @@ class LowerThirdBitmapOverlay(
 
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
     val timelineMs = trimStartMs.coerceAtLeast(0L) +
-      ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
+      ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).toLong()
     val activeWindow = if (windows.isEmpty()) {
       null
     } else {

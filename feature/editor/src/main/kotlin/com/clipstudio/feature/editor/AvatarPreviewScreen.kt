@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -190,6 +192,7 @@ class AvatarPreviewViewModel @Inject constructor(
   private var boundClipId: String? = null
   private var inferenceLoopJob: Job? = null
   private var dittoDriveJob: Job? = null
+  private var beatAudioPlayer: MediaPlayer? = null
   private var exoPlayer: ExoPlayer? = null
 
   @OptIn(UnstableApi::class)
@@ -378,16 +381,16 @@ class AvatarPreviewViewModel @Inject constructor(
         }
       }
       cropResult.onSuccess { res ->
-        val modeLabel = if (res.faceDetected) "Face locked" else "Center-upper framed"
         _uiState.update {
           it.copy(
             enrolledCropBitmap = res.bitmap256,
             lastCropFaceDetected = res.faceDetected,
             enrolledProfile = null,
             dittoDrivenBitmap = null,
-            dittoStatusMessage = "256×256 portrait ready ($modeLabel) — tap Enroll Portrait.",
+            dittoStatusMessage = null,
           )
         }
+        enrollPortrait256()
       }.onFailure { err ->
         _uiState.update {
           it.copy(dittoStatusMessage = "Photo crop failed: ${err.message ?: "unable to decode photo"}")
@@ -498,9 +501,9 @@ class AvatarPreviewViewModel @Inject constructor(
       return
     }
     val current = _uiState.value
-    val profile = current.enrolledProfile
+        val profile = current.enrolledProfile
     if (profile == null) {
-      _uiState.update { it.copy(dittoStatusMessage = "Enroll a portrait above first to extract f_ref / m_ref.") }
+      _uiState.update { it.copy(dittoStatusMessage = "Take a selfie or pick a portrait photo first.") }
       return
     }
     val clip = current.clip
@@ -511,21 +514,19 @@ class AvatarPreviewViewModel @Inject constructor(
     if (wavFile == null) {
       _uiState.update {
         it.copy(
-          dittoStatusMessage = "Selected beat has no WAV yet — record or bake neural TTS in Voice Booth first.",
+          dittoStatusMessage = "No voice audio for this beat yet — generate speech in Voice Booth first.",
         )
       }
       return
     }
 
     dittoDriveJob?.cancel()
+    releaseBeatAudioPlayer()
     _uiState.update {
       it.copy(
         isDrivingDitto = true,
-        dittoStatusMessage = if (!current.dittoState.isRuntimeLoaded) {
-          "Auto-loading Ditto runtime & resampling ${wavFile.name}…"
-        } else {
-          "Resampling ${wavFile.name} -> 16 kHz HuBERT windows…"
-        },
+        activeWordIndex = 0,
+        dittoStatusMessage = if (!current.dittoState.isRuntimeLoaded) "Loading avatar model…" else null,
       )
     }
 
@@ -538,7 +539,7 @@ class AvatarPreviewViewModel @Inject constructor(
             _uiState.update {
               it.copy(
                 isDrivingDitto = false,
-                dittoStatusMessage = loadRes.exceptionOrNull()?.message ?: "Failed loading Ditto runtime subgraphs",
+                dittoStatusMessage = loadRes.exceptionOrNull()?.message ?: "Failed loading avatar model",
               )
             }
             return@launch
@@ -552,12 +553,22 @@ class AvatarPreviewViewModel @Inject constructor(
           _uiState.update {
             it.copy(
               isDrivingDitto = false,
-              dittoStatusMessage = "WAV file produced zero 16 kHz HuBERT windows: ${wavFile.name}",
+              dittoStatusMessage = "Beat audio is empty: ${wavFile.name}",
             )
           }
           return@launch
         }
 
+        val player = runCatching {
+          MediaPlayer().apply {
+            setDataSource(wavFile.absolutePath)
+            prepare()
+            start()
+          }
+        }.getOrNull()
+        beatAudioPlayer = player
+
+        val wordCount = _uiState.value.scriptWords.size.coerceAtLeast(1)
         for ((idx, window) in windows.withIndex()) {
           if (!isActive || !_uiState.value.isDrivingDitto) break
           val frameResult = dittoHarness.driveAudioWindow(window, profile)
@@ -566,17 +577,19 @@ class AvatarPreviewViewModel @Inject constructor(
             _uiState.update {
               it.copy(
                 isDrivingDitto = false,
-                dittoStatusMessage = "Ditto drive failed on window ${idx + 1}: ${err?.message ?: "unknown error"}",
+                dittoStatusMessage = err?.message ?: "Avatar animation failed",
               )
             }
             return@launch
           }
           val bitmap = frameResult.getOrThrow()
           val latencyMs = dittoHarness.state.value.lastFrameTimeMs
+          val wordIdx = ((idx.toFloat() / windows.size.coerceAtLeast(1)) * wordCount).toInt().coerceIn(0, wordCount - 1)
           _uiState.update {
             it.copy(
               dittoDrivenBitmap = bitmap,
-              dittoStatusMessage = "Ditto driven frame ${idx + 1}/${windows.size} · ${String.format(Locale.US, "%.1f", latencyMs)} ms",
+              activeWordIndex = wordIdx,
+              dittoStatusMessage = null,
             )
           }
           val waitMs = (40L - latencyMs.toLong()).coerceAtLeast(0L)
@@ -587,17 +600,28 @@ class AvatarPreviewViewModel @Inject constructor(
         _uiState.update {
           it.copy(
             isDrivingDitto = false,
-            dittoStatusMessage = "Ditto beat audio drive error: ${t.message ?: "unknown error"}",
+            dittoStatusMessage = t.message ?: "Avatar playback stopped",
           )
         }
+      } finally {
+        releaseBeatAudioPlayer()
       }
     }
+  }
+
+  private fun releaseBeatAudioPlayer() {
+    beatAudioPlayer?.let { mp ->
+      runCatching { if (mp.isPlaying) mp.stop() }
+      runCatching { mp.release() }
+    }
+    beatAudioPlayer = null
   }
 
   private fun stopDittoDriving() {
     dittoDriveJob?.cancel()
     dittoDriveJob = null
-    _uiState.update { it.copy(isDrivingDitto = false, dittoStatusMessage = "Stopped Ditto beat audio drive.") }
+    releaseBeatAudioPlayer()
+    _uiState.update { it.copy(isDrivingDitto = false, dittoStatusMessage = null) }
   }
 
   private fun cropPortraitForEnrollment(
@@ -707,6 +731,7 @@ class AvatarPreviewViewModel @Inject constructor(
   }
 
   fun releasePlayer() {
+    releaseBeatAudioPlayer()
     exoPlayer?.release()
     exoPlayer = null
   }
@@ -863,38 +888,23 @@ fun AvatarPreviewScreen(
 fun AvatarPreviewScreenContent(
   uiState: AvatarPreviewUiState,
   onBack: () -> Unit,
-  onOpenCloneStudio: () -> Unit = {},
-  onSelectAccelerator: (AvatarAccelerator) -> Unit = {},
-  onSelectStyle: (AvatarStyle) -> Unit = {},
-  onSelectBeatForDitto: (String) -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: () -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onSelectAccelerator: (AvatarAccelerator) -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onSelectStyle: (AvatarStyle) -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onSelectBeatForDitto: (String) -> Unit = {},
   onToggleCamera: () -> Unit = {},
   onCaptureSelfie: () -> Unit = {},
   onPickPhoto: () -> Unit = {},
-  onEnrollPortrait: () -> Unit = {},
-  onLoadDittoRuntime: () -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onEnrollPortrait: () -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onLoadDittoRuntime: () -> Unit = {},
   onDriveFromBeatAudio: () -> Unit = {},
-  onPickPortraitVideo: () -> Unit = {},
-  onLoadTfliteModel: () -> Unit = {},
-  onToggleLipSyncPreview: () -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onPickPortraitVideo: () -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onLoadTfliteModel: () -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onToggleLipSyncPreview: () -> Unit = {},
   portraitPlayerViewContent: (@Composable () -> Unit)? = null,
   cameraPreviewContent: (@Composable () -> Unit)? = null,
 ) {
-  val style = uiState.clip?.avatarStyle ?: AvatarStyle.NEWSROOM_ANCHOR
   val ditto = uiState.dittoState
-  val subgraphStatuses = if (ditto.subgraphs.size == DittoSubgraphSlot.entries.size) {
-    ditto.subgraphs
-  } else {
-    DittoSubgraphSlot.entries.map { slot ->
-      DittoSubgraphStatus(
-        slot = slot,
-        presentOnDisk = false,
-        loaded = false,
-        activeAccelerator = slot.defaultAccelerator,
-      )
-    }
-  }
-  val readyCount = subgraphStatuses.count { it.presentOnDisk || it.loaded }
-  var showAdvancedLegacy by remember { mutableStateOf(false) }
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -907,12 +917,13 @@ fun AvatarPreviewScreenContent(
         top = StudioSpacing.xs,
         bottom = 96.dp,
       ),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
         .windowInsetsPadding(WindowInsets.statusBars),
     ) {
+      // Clean top bar matching 6_talker_after.png: Back + Avatar Preview
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -921,461 +932,226 @@ fun AvatarPreviewScreenContent(
           IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close avatar preview")
           }
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Video Clone Studio", style = MaterialTheme.typography.titleLarge)
-            Text(
-              text = "Ditto TalkingHead ($readyCount/6 subgraphs) -> Media3 Export",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          val readyCount = subgraphStatuses.count { it.presentOnDisk }
           Text(
-            text = when {
-              ditto.isRuntimeLoaded -> "Ditto Live"
-              uiState.enrolledProfile != null -> "Enrolled"
-              readyCount == DittoSubgraphSlot.entries.size -> "6/6 Ready"
-              else -> "$readyCount/6 Weights"
-            },
-            style = MaterialTheme.typography.labelMedium,
-            color = when {
-              ditto.isRuntimeLoaded || uiState.enrolledProfile != null -> StudioSuccess
-              readyCount == DittoSubgraphSlot.entries.size -> StudioInfo
-              else -> StudioWarning
-            },
+            text = "Avatar Preview",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
           )
         }
       }
 
-      // PRIMARY STAGE: Ditto TalkingHead Video Clone (Selfie / Portrait Crop / Driven Frame)
+      // Clean Portrait Stage card matching 6_talker_after.png
       item {
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-          Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(296.dp)
-                .background(Color(style.studioPaletteHex)),
-            ) {
-              val drivenBmp = uiState.dittoDrivenBitmap
-              val enrolledCrop = uiState.enrolledCropBitmap
-              when {
-                uiState.isCameraActive && cameraPreviewContent != null -> {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(276.dp)
+              .padding(StudioSpacing.md),
+            contentAlignment = Alignment.Center,
+          ) {
+            val drivenBmp = uiState.dittoDrivenBitmap
+            val enrolledCrop = uiState.enrolledCropBitmap
+            when {
+              uiState.isCameraActive && cameraPreviewContent != null -> {
+                Box(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(20.dp)),
+                ) {
                   cameraPreviewContent()
                   Canvas(modifier = Modifier.fillMaxSize()) {
-                    val ovalW = size.width * 0.44f
-                    val ovalH = size.height * 0.68f
+                    val ovalW = size.width * 0.46f
+                    val ovalH = size.height * 0.72f
                     drawOval(
                       color = ChartreuseElectric.copy(alpha = 0.78f),
                       topLeft = Offset((size.width - ovalW) / 2f, (size.height - ovalH) / 2f),
                       size = Size(ovalW, ovalH),
-                      style = Stroke(width = 3.dp.toPx()),
+                      style = Stroke(width = 2.5.dp.toPx()),
                     )
                   }
                 }
-                drivenBmp != null -> {
-                  Image(
-                    bitmap = drivenBmp.asImageBitmap(),
-                    contentDescription = "Ditto TalkingHead driven 256x256 frame",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                      .fillMaxSize()
-                      .padding(StudioSpacing.md)
-                      .testTag("ditto_driven_bitmap"),
-                  )
-                }
-                !uiState.portraitVideoUri.isNullOrBlank() && portraitPlayerViewContent != null -> {
+              }
+              drivenBmp != null -> {
+                Image(
+                  bitmap = drivenBmp.asImageBitmap(),
+                  contentDescription = "Animated avatar frame",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier
+                    .size(228.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .border(1.5.dp, ChartreuseElectric.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                    .testTag("ditto_driven_bitmap"),
+                )
+              }
+              !uiState.portraitVideoUri.isNullOrBlank() && portraitPlayerViewContent != null -> {
+                Box(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(20.dp)),
+                ) {
                   portraitPlayerViewContent()
                 }
-                enrolledCrop != null -> {
-                  Column(
+              }
+              enrolledCrop != null -> {
+                Box(
+                  modifier = Modifier
+                    .size(228.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF171E12))
+                    .border(1.dp, ChartreuseElectric.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Image(
+                    bitmap = enrolledCrop.asImageBitmap(),
+                    contentDescription = "Enrolled portrait",
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
-                      .fillMaxSize()
-                      .padding(StudioSpacing.lg),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                  ) {
-                    Image(
-                      bitmap = enrolledCrop.asImageBitmap(),
-                      contentDescription = "Cropped 256x256 portrait for Ditto enrollment",
-                      contentScale = ContentScale.Crop,
-                      modifier = Modifier
-                        .size(188.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .border(2.dp, ChartreuseElectric, RoundedCornerShape(20.dp)),
-                    )
-                    Text(
-                      text = if (uiState.enrolledProfile != null) {
-                        "Video Clone Enrolled — tap Animate Beat below"
-                      } else {
-                        "256×256 crop ready — tap Enroll 256×256 Portrait"
-                      },
-                      style = MaterialTheme.typography.bodySmall,
-                      color = Color.White.copy(alpha = 0.9f),
-                      modifier = Modifier.padding(top = StudioSpacing.sm),
-                    )
-                  }
-                }
-                else -> {
-                  Column(
-                    modifier = Modifier
-                      .fillMaxSize()
-                      .padding(StudioSpacing.lg),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                  ) {
-                    Icon(
-                      imageVector = Icons.Outlined.FaceRetouchingNatural,
-                      contentDescription = null,
-                      tint = ChartreuseElectric,
-                      modifier = Modifier.size(56.dp),
-                    )
-                    Spacer(Modifier.height(StudioSpacing.xs))
-                    Text(
-                      text = "Take a selfie or pick a portrait photo to create your Video Clone",
-                      style = MaterialTheme.typography.bodyMedium,
-                      color = Color.White.copy(alpha = 0.9f),
-                    )
-                  }
+                      .size(164.dp)
+                      .clip(CircleShape)
+                      .border(1.5.dp, ChartreuseElectric, CircleShape),
+                  )
                 }
               }
-
-              // Clean top telemetry text (zero rounded box/pill overlays)
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .align(Alignment.TopStart)
-                  .padding(StudioSpacing.sm),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                val hudText = when {
-                  uiState.isCameraActive -> "FRONT SELFIE CAMERA"
-                  drivenBmp != null || ditto.lastFrameTimeMs > 0f ->
-                    "DITTO ${String.format(Locale.US, "%.1f", ditto.lastFrameTimeMs)} ms · ${uiState.activePhase.name}"
-                  uiState.enrolledProfile != null -> "CLONE ENROLLED · ${style.label.uppercase(Locale.US)}"
-                  else -> "DITTO 256×256 · ${readyCount}/6 READY"
-                }
-                Text(
-                  text = hudText,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = ChartreuseElectric,
-                )
-                if (uiState.isLoadingModel || ditto.isLoading) {
-                  ExpressiveLoadingBadge(contained = true)
+              else -> {
+                Box(
+                  modifier = Modifier
+                    .size(228.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF171E12))
+                    .border(1.dp, ChartreuseElectric.copy(alpha = 0.4f), RoundedCornerShape(24.dp)),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .size(144.dp)
+                      .clip(CircleShape)
+                      .background(Color(0xFF212B14))
+                      .border(1.2.dp, ChartreuseElectric.copy(alpha = 0.7f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = "Portrait Stage",
+                      style = MaterialTheme.typography.labelLarge,
+                      fontWeight = FontWeight.Bold,
+                      color = ChartreuseElectric,
+                    )
+                  }
                 }
               }
             }
+          }
+        }
+      }
 
-            // Teleprompter strip moved BELOW preview frame so it never collides with lip-sync visual
-            if (uiState.scriptWords.isNotEmpty() && !uiState.isCameraActive) {
-              val windowStart = (uiState.activeWordIndex - 3).coerceAtLeast(0)
-              val visibleWords = uiState.scriptWords.drop(windowStart).take(10)
-              val activeRelative = uiState.activeWordIndex - windowStart
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                  .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-              ) {
-                Text(
-                  text = buildAnnotatedString {
-                    visibleWords.forEachIndexed { idx, word ->
-                      if (idx > 0) append(" ")
-                      if (idx == activeRelative) {
-                        withStyle(
-                          SpanStyle(
-                            color = ChartreuseElectric,
-                            fontWeight = FontWeight.Bold,
-                            textDecoration = TextDecoration.Underline,
-                          ),
-                        ) {
-                          append(word)
-                        }
-                      } else {
-                        append(word)
-                      }
+      // Teleprompter card directly below Portrait Stage matching 6_talker_after.png
+      if (uiState.scriptWords.isNotEmpty() && !uiState.isCameraActive) {
+        item {
+          val windowStart = (uiState.activeWordIndex - 3).coerceAtLeast(0)
+          val visibleWords = uiState.scriptWords.drop(windowStart).take(14)
+          val activeRelative = uiState.activeWordIndex - windowStart
+          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+              text = buildAnnotatedString {
+                visibleWords.forEachIndexed { idx, word ->
+                  if (idx > 0) append(" ")
+                  if (idx == activeRelative) {
+                    withStyle(
+                      SpanStyle(
+                        color = ChartreuseElectric,
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = TextDecoration.Underline,
+                      ),
+                    ) {
+                      append(word)
                     }
-                  },
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-            }
-
-            // Primary Capture, Enroll & Beat-Audio Drive Controls
-            Column(
-              modifier = Modifier.padding(StudioSpacing.md),
-              verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-            ) {
-              if (uiState.isCameraActive) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                ) {
-                  ExpressivePrimaryButton(
-                    text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
-                    icon = Icons.Outlined.CameraAlt,
-                    enabled = !uiState.isCapturingSelfie,
-                    onClick = onCaptureSelfie,
-                    modifier = Modifier.weight(1f),
-                  )
-                  ExpressiveOutlinedPillButton(
-                    text = "Close",
-                    icon = Icons.Outlined.Close,
-                    onClick = onToggleCamera,
-                  )
-                }
-              } else {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                ) {
-                  ExpressivePrimaryButton(
-                    text = "Take Selfie",
-                    icon = Icons.Outlined.CameraAlt,
-                    onClick = onToggleCamera,
-                    modifier = Modifier.weight(1f),
-                  )
-                  ExpressiveOutlinedPillButton(
-                    text = "Pick Photo",
-                    icon = Icons.Outlined.PhotoLibrary,
-                    onClick = onPickPhoto,
-                    modifier = Modifier
-                      .weight(1f)
-                      .testTag("ditto_pick_photo_button"),
-                  )
-                }
-              }
-
-              ExpressivePrimaryButton(
-                text = "Enroll 256×256 Portrait",
-                icon = Icons.Outlined.Face,
-                enabled = !ditto.isLoading,
-                onClick = onEnrollPortrait,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("ditto_enroll_portrait_button"),
-              )
-
-              // Beat WAV selector for PcmAudioResampler.wavToHubertWindows
-              val beats = uiState.clip?.beats.orEmpty()
-              if (beats.isNotEmpty()) {
-                val selectedBeat = beats.firstOrNull { it.id == uiState.selectedBeatId } ?: beats.first()
-                Text("Beat Audio Source (16 kHz HuBERT)", style = MaterialTheme.typography.labelMedium)
-                StudioUnderlineTabBar(
-                  options = beats,
-                  selectedOption = selectedBeat,
-                  labelProvider = { beat ->
-                    val hasWav = !beat.voiceoverPath.isNullOrBlank() && File(beat.voiceoverPath!!).isFile
-                    "B${beat.orderIndex + 1}${if (hasWav) " WAV" else ""}"
-                  },
-                  onSelect = { beat -> onSelectBeatForDitto(beat.id) },
-                )
-              }
-
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-              ) {
-                ExpressiveOutlinedPillButton(
-                  text = if (ditto.isRuntimeLoaded) "Loaded" else "Load Model",
-                  icon = Icons.Outlined.Memory,
-                  enabled = !ditto.isLoading,
-                  onClick = onLoadDittoRuntime,
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("ditto_load_runtime_button"),
-                )
-                ExpressivePrimaryButton(
-                  text = if (uiState.isDrivingDitto) "Stop" else "Animate Beat",
-                  icon = if (uiState.isDrivingDitto) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
-                  enabled = !ditto.isLoading,
-                  onClick = onDriveFromBeatAudio,
-                  modifier = Modifier
-                    .weight(1.1f)
-                    .testTag("ditto_drive_audio_button"),
-                )
-              }
-
-              StudioUnderlineTabBar(
-                options = AvatarStyle.entries,
-                selectedOption = style,
-                labelProvider = { it.label },
-                onSelect = onSelectStyle,
-              )
-
-              Row(
-                modifier = Modifier
-                  .clickable(onClick = onOpenCloneStudio)
-                  .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Outlined.FaceRetouchingNatural,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(16.dp),
-                )
-                Text(
-                  text = "Manage Saved Voice & Video Clones",
-                  style = MaterialTheme.typography.labelLarge,
-                  color = MaterialTheme.colorScheme.primary,
-                )
-              }
-
-              (uiState.dittoStatusMessage ?: ditto.lastError)?.let { msg ->
-                Text(
-                  text = msg,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = if (ditto.lastError != null && uiState.dittoStatusMessage == null) {
-                    MaterialTheme.colorScheme.error
                   } else {
-                    MaterialTheme.colorScheme.primary
-                  },
-                )
-              }
-            }
+                    append(word)
+                  }
+                }
+              },
+              style = MaterialTheme.typography.bodyLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 3,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(StudioSpacing.md),
+            )
           }
         }
       }
 
-      // Ditto 6-Subgraph Breakdown Card (zero hardware delegate toggle, zero status pills)
+      // Take Selfie | Pick Photo side-by-side matching 6_talker_after.png
       item {
-        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(StudioSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+        if (uiState.isCameraActive) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text("Ditto 6-Subgraph Pipeline", style = MaterialTheme.typography.titleSmall)
-              Text(
-                text = "Phase: ${uiState.activePhase.name}",
-                style = MaterialTheme.typography.labelMedium,
-                color = StudioInfo,
-              )
-            }
-            subgraphStatuses.chunked(2).forEach { pair ->
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-              ) {
-                pair.forEach { status ->
-                  val shortName = status.slot.fileName.removeSuffix(".tflite")
-                  val labelName = when (status.slot) {
-                    DittoSubgraphSlot.APPEARANCE_EXTRACTOR -> "appearance"
-                    DittoSubgraphSlot.MOTION_EXTRACTOR -> "motion"
-                    DittoSubgraphSlot.HUBERT_STREAMING -> "hubert"
-                    DittoSubgraphSlot.LMDM_STEP -> "lmdm"
-                    DittoSubgraphSlot.WARP_NETWORK -> "warp2d"
-                    DittoSubgraphSlot.DECODER_STITCH -> "decoder"
-                  }
-                  val stateText = when {
-                    status.loaded -> "LIVE"
-                    status.presentOnDisk -> "READY"
-                    else -> "MISS"
-                  }
-                  val accent = when {
-                    status.loaded -> StudioSuccess
-                    status.presentOnDisk -> StudioInfo
-                    else -> StudioWarning
-                  }
-                  Text(
-                    text = "$labelName · $stateText",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = accent,
-                    modifier = Modifier
-                      .weight(1f)
-                      .testTag("ditto_subgraph_pill_$shortName"),
-                  )
-                }
-              }
-            }
+            ExpressivePrimaryButton(
+              text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
+              enabled = !uiState.isCapturingSelfie,
+              onClick = onCaptureSelfie,
+              modifier = Modifier.weight(1f),
+            )
+            ExpressiveOutlinedPillButton(
+              text = "Close",
+              onClick = onToggleCamera,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        } else {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            ExpressiveOutlinedPillButton(
+              text = "Take Selfie",
+              onClick = onToggleCamera,
+              modifier = Modifier
+                .weight(1f)
+                .testTag("avatar_take_selfie_button"),
+            )
+            ExpressiveOutlinedPillButton(
+              text = "Pick Photo",
+              onClick = onPickPhoto,
+              modifier = Modifier
+                .weight(1f)
+                .testTag("ditto_pick_photo_button"),
+            )
           }
         }
       }
 
-      // Secondary Collapsed Card: Base Portrait Video / Custom .tflite Overlay
+      // Primary chartreuse CTA matching 6_talker_after.png
       item {
-        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(StudioSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Advanced · Base Portrait Video Overlay", style = MaterialTheme.typography.titleSmall)
-                Text(
-                  text = "Optional pre-recorded presenter video + single-file .tflite mouth overlay",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              IconButton(onClick = { showAdvancedLegacy = !showAdvancedLegacy }) {
-                Icon(
-                  imageVector = if (showAdvancedLegacy) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                  contentDescription = "Toggle advanced options",
-                )
-              }
-            }
+        ExpressivePrimaryButton(
+          text = when {
+            ditto.isLoading -> "Loading…"
+            uiState.isDrivingDitto -> "Stop"
+            else -> "Animate Beat & Play Audio"
+          },
+          enabled = !ditto.isLoading,
+          onClick = onDriveFromBeatAudio,
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ditto_drive_audio_button"),
+        )
+      }
 
-            AnimatedVisibility(visible = showAdvancedLegacy) {
-              Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                ) {
-                  ExpressiveOutlinedPillButton(
-                    text = "Portrait Video",
-                    icon = Icons.Outlined.VideoLibrary,
-                    onClick = onPickPortraitVideo,
-                    modifier = Modifier
-                      .weight(1f)
-                      .testTag("avatar_pick_portrait_button"),
-                  )
-                  ExpressiveOutlinedPillButton(
-                    text = "Load .tflite",
-                    icon = Icons.Outlined.FolderOpen,
-                    onClick = onLoadTfliteModel,
-                    modifier = Modifier
-                      .weight(1f)
-                      .testTag("avatar_load_tflite_button"),
-                  )
-                }
-                uiState.statusMessage?.let { msg ->
-                  Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
-                ExpressiveOutlinedPillButton(
-                  text = if (uiState.isRunningPipeline) "Stop Video Overlay Preview" else "Preview Base Video Overlay",
-                  icon = if (uiState.isRunningPipeline) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                  onClick = onToggleLipSyncPreview,
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("avatar_lipsync_toggle_button"),
-                )
-              }
-            }
-          }
+      val statusOrError = uiState.dittoStatusMessage ?: ditto.lastError
+      if (!statusOrError.isNullOrBlank()) {
+        item {
+          Text(
+            text = statusOrError,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (ditto.lastError != null && uiState.dittoStatusMessage == null) {
+              MaterialTheme.colorScheme.error
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            },
+          )
         }
       }
     }

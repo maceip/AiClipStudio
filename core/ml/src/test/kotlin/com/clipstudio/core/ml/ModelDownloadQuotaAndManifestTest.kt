@@ -271,7 +271,7 @@ class ModelDownloadQuotaAndManifestTest {
   }
 
   @Test
-  fun socAutoDownloadHookPlansAndEnqueuesWithoutDuplicatesOrMt6991Builds() = runBlocking {
+  fun socAutoDownloadHookPlansAndEnqueuesWithoutDuplicatesOrMt6991Builds(): Unit = runBlocking {
     val context = ApplicationProvider.getApplicationContext<Application>()
     if (!WorkManager.isInitialized()) {
       val testFactory = object : WorkerFactory() {
@@ -342,7 +342,7 @@ class ModelDownloadQuotaAndManifestTest {
     assertTrue(blocked is LaunchAutoDownloadResult.InsufficientStorage)
     assertTrue(wm.getWorkInfosByTag(ModelDownloadWorker.TAG_MODEL_DOWNLOAD).get().isEmpty())
 
-    // 2. Sufficient free space (6000 MB) enqueues Qwen3 + Ming + Ditto (1 + 15 + 6 = 22 jobs) and second call keeps exact 22 (ExistingWorkPolicy.KEEP)
+    // 2. Sufficient free space (6000 MB) enqueues Qwen3 + Ming (incl. voice encoders) + Ditto (1 + 17 + 6 = 24 jobs)
     val blocks6000 = ((6_000L * 1024L * 1024L) / ShadowStatFs.BLOCK_SIZE).toInt()
     ShadowStatFs.registerStats(modelsRoot, blocks6000 * 2, blocks6000, blocks6000)
     val firstRun = manager.enqueueRequiredDeviceModelsOnLaunch(models = models, socFamily = DeviceSocFamily.TENSOR_G6)
@@ -359,7 +359,7 @@ class ModelDownloadQuotaAndManifestTest {
       .filter { it.state != WorkInfo.State.CANCELLED }
       .map { it.id }
       .toSet()
-    assertEquals(22, firstWorkIds.size)
+    assertEquals(24, firstWorkIds.size)
 
     val secondRun = manager.enqueueRequiredDeviceModelsOnLaunch(models = models, socFamily = DeviceSocFamily.TENSOR_G6)
     assertTrue(secondRun is LaunchAutoDownloadResult.Enqueued)
@@ -371,6 +371,7 @@ class ModelDownloadQuotaAndManifestTest {
     assertEquals(firstWorkIds, secondWorkIds)
 
     wm.cancelAllWork().result.get(5, TimeUnit.SECONDS)
+    Unit
   }
 
   @Test

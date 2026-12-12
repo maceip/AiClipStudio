@@ -332,11 +332,14 @@ class AudioGenAndDittoHarnessTest {
     assertFalse(harness.activeCapabilityFor(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B).supportsZeroShotCloning)
     assertFalse(harness.activeCapabilityFor(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT).supportsZeroShotCloning)
 
-    // Stage valid TFL3 speaker_encoder.tflite -> only 1.7B LiteRT supports zero-shot cloning
-    writeTfl3File(encoderFile)
+    // Stage valid TFL3 Ming voice-cloning files -> Ming 3.0 supports zero-shot cloning, Qwen3 0.6B does not
+    val mingDir = registry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS).apply { mkdirs() }
+    writeTfl3File(File(mingDir, "enc_ref_wfp16.tflite"))
+    writeTfl3File(File(mingDir, "spk_wav44k_fp32.tflite"))
+    writeTfl3File(File(mingDir, "agg_r4b_wfp16.tflite"))
     assertTrue(harness.hasNeuralSpeakerEncoder())
+    assertTrue(harness.activeCapabilityFor(ModelHarnessRegistry.BUNDLE_MING_TTS).supportsZeroShotCloning)
     assertTrue(harness.activeCapabilityFor(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT).supportsZeroShotCloning)
-    assertFalse(harness.activeCapabilityFor(ModelHarnessRegistry.BUNDLE_MING_TTS).supportsZeroShotCloning)
     assertFalse(harness.activeCapabilityFor(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B).supportsZeroShotCloning)
 
     // TensorBuffer truncation & zero-padding bounds check
@@ -457,7 +460,10 @@ class AudioGenAndDittoHarnessTest {
         }
       }
       assertTrue(res.isFailure)
-      assertTrue(res.exceptionOrNull() is java.util.concurrent.CancellationException)
+      assertTrue(
+        "Expected CancellationException, got ${res.exceptionOrNull()}",
+        res.exceptionOrNull() is java.util.concurrent.CancellationException,
+      )
       assertEquals(1, steps)
     } finally {
       dir.deleteRecursively()

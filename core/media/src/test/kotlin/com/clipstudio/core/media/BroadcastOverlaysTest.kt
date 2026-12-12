@@ -164,18 +164,20 @@ class BroadcastOverlaysTest {
     listOf(ticker, stat, stamp, caption, avatar).forEach { it.configure(frameSize) }
 
     val tickerBmp0 = ticker.getBitmap(0L)
-    val tickerBmp1 = ticker.getBitmap(600_000L)
     assertValidBitmap(tickerBmp0)
+    val tickerBmp1 = ticker.getBitmap(600_000L)
     assertValidBitmap(tickerBmp1)
 
     val statBmp = stat.getBitmap(1_000_000L)
     assertValidBitmap(statBmp)
 
     val stampBmp0 = stamp.getBitmap(500_000L)
-    val stampBmp1 = stamp.getBitmap(2_500_000L)
     assertValidBitmap(stampBmp0)
+    val stamp0Copy = stampBmp0.copy(Bitmap.Config.ARGB_8888, false)
+    val stampBmp1 = stamp.getBitmap(2_500_000L)
     assertValidBitmap(stampBmp1)
-    assertFalse("Source stamp should update seconds cleanly", stampBmp0.sameAs(stampBmp1))
+    assertFalse("Source stamp should update seconds cleanly", stamp0Copy.sameAs(stampBmp1))
+    stamp0Copy.recycle()
 
     val captionBmp = caption.getBitmap(1_000_000L)
     assertValidBitmap(captionBmp)

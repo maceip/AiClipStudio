@@ -129,7 +129,11 @@ class ClipPlayerController @Inject constructor(
 
     audioSegments = timelinePlan?.audioSegments.orEmpty()
     val hasVoiceover = audioSegments.any { it.kind == StudioAudioSegmentKind.VOICEOVER_WAV }
-    val resolvedDurationMs = maxOf(fallbackDurationMs, timelinePlan?.totalDurationMs ?: 0L).coerceAtLeast(1_000L)
+    val resolvedDurationMs = if (beats.isNotEmpty() && timelinePlan != null) {
+      timelinePlan.totalDurationMs.coerceAtLeast(1_000L)
+    } else {
+      maxOf(fallbackDurationMs, timelinePlan?.totalDurationMs ?: 0L).coerceAtLeast(1_000L)
+    }
 
     val effectiveTrimEnd = if (beats.isNotEmpty() && trimRange.endMs >= rawTotal && resolvedDurationMs > trimRange.endMs) {
       resolvedDurationMs

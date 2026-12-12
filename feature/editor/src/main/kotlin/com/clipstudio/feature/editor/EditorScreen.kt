@@ -6,13 +6,8 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,16 +29,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.FaceRetouchingNatural
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -67,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -83,7 +70,6 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
@@ -149,7 +135,7 @@ fun EditorScreenContent(
   onOpenAvatar: (String) -> Unit,
   onOpenBroll: (String) -> Unit,
   exoPlayerProvider: (() -> ExoPlayer)? = null,
-  onOpenCloneStudio: (Int) -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: (Int) -> Unit = {},
 ) {
   val context = LocalContext.current
 
@@ -171,13 +157,10 @@ fun EditorScreenContent(
     }
   }
 
-  // Predictive back progress drives sheet scale/offset smoothly before committing dismissal
   var sheetBackProgress by remember { mutableFloatStateOf(0f) }
   PredictiveBackHandler(enabled = uiState.showExportSheet) { progressFlow ->
     try {
-      progressFlow.collect { backEvent ->
-        sheetBackProgress = backEvent.progress
-      }
+      progressFlow.collect { backEvent -> sheetBackProgress = backEvent.progress }
       sheetBackProgress = 0f
       onIntent(EditorIntent.SetExportSheetVisible(false))
     } catch (e: CancellationException) {
@@ -186,31 +169,11 @@ fun EditorScreenContent(
     }
   }
 
-  // Predictive back closes active trim handles mode before popping the editor screen
-  var trimBackProgress by remember { mutableFloatStateOf(0f) }
-  PredictiveBackHandler(enabled = uiState.isTrimHandleActive && !uiState.showExportSheet) { progressFlow ->
-    try {
-      progressFlow.collect { backEvent ->
-        trimBackProgress = backEvent.progress
-      }
-      trimBackProgress = 0f
-      onIntent(EditorIntent.SetTrimHandleActive(false))
-    } catch (e: CancellationException) {
-      trimBackProgress = 0f
-      throw e
-    }
-  }
-
-  // Predictive back guard for unsaved timeline trim edits (after trim handles are closed)
   var unsavedBackProgress by remember { mutableFloatStateOf(0f) }
   var showDiscardPrompt by remember { mutableStateOf(false) }
-  PredictiveBackHandler(
-    enabled = uiState.hasUnsavedTrim && !uiState.showExportSheet && !uiState.isTrimHandleActive,
-  ) { progressFlow ->
+  PredictiveBackHandler(enabled = uiState.hasUnsavedTrim && !uiState.showExportSheet) { progressFlow ->
     try {
-      progressFlow.collect { backEvent ->
-        unsavedBackProgress = backEvent.progress
-      }
+      progressFlow.collect { backEvent -> unsavedBackProgress = backEvent.progress }
       unsavedBackProgress = 0f
       showDiscardPrompt = true
     } catch (e: CancellationException) {
@@ -246,24 +209,55 @@ fun EditorScreenContent(
     Modifier
   }
 
-  val sharedDeskModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
-    with(sharedTransitionScope) {
-      Modifier.sharedBounds(
-        sharedContentState = rememberSharedContentState(key = "clip_desk_$clipId"),
-        animatedVisibilityScope = animatedVisibilityScope,
-      )
-    }
-  } else {
-    Modifier
-  }
-
   Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
       contentWindowInsets = WindowInsets(0, 0, 0, 0),
       containerColor = MaterialTheme.colorScheme.background,
+      bottomBar = {
+        // Bottom-pinned clean text action bar matching 7_editor_after.png (Voice · Avatar · B-Roll · Export)
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding(),
+        ) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = StudioSpacing.md, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            EditorBottomTextAction(
+              label = "Voice",
+              highlighted = false,
+              onClick = { onOpenVoice(clipId) },
+              modifier = Modifier.testTag("editor_voice_chip"),
+            )
+            EditorBottomTextAction(
+              label = "Avatar",
+              highlighted = false,
+              onClick = { onOpenAvatar(clipId) },
+              modifier = Modifier.testTag("editor_avatar_chip"),
+            )
+            EditorBottomTextAction(
+              label = "B-Roll",
+              highlighted = false,
+              onClick = { onOpenBroll(clipId) },
+              modifier = Modifier.testTag("editor_broll_chip"),
+            )
+            EditorBottomTextAction(
+              label = "Export",
+              highlighted = true,
+              onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
+              modifier = Modifier.testTag("editor_bottom_export_action"),
+            )
+          }
+        }
+      },
       modifier = Modifier.graphicsLayer {
-        val backProg = maxOf(unsavedBackProgress, trimBackProgress * 0.5f)
-        val scale = 1f - (backProg * 0.04f)
+        val scale = 1f - (unsavedBackProgress * 0.04f)
         scaleX = scale
         scaleY = scale
       },
@@ -273,14 +267,15 @@ fun EditorScreenContent(
           start = StudioSpacing.md,
           end = StudioSpacing.md,
           top = StudioSpacing.xs,
-          bottom = 124.dp,
+          bottom = StudioSpacing.lg,
         ),
-        verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
         modifier = Modifier
           .fillMaxSize()
           .padding(innerPadding)
           .windowInsetsPadding(WindowInsets.statusBars),
       ) {
+        // Top header matching 7_editor_after.png: Back + Title / trimmed duration + clean Export pill
         item {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -293,10 +288,10 @@ fun EditorScreenContent(
             ) {
               IconButton(
                 onClick = {
-                  when {
-                    uiState.isTrimHandleActive -> onIntent(EditorIntent.SetTrimHandleActive(false))
-                    uiState.hasUnsavedTrim -> showDiscardPrompt = true
-                    else -> onNavigateBack()
+                  if (uiState.hasUnsavedTrim) {
+                    showDiscardPrompt = true
+                  } else {
+                    onNavigateBack()
                   }
                 },
                 modifier = Modifier
@@ -305,108 +300,119 @@ fun EditorScreenContent(
               ) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to library")
               }
-              Column(modifier = Modifier.weight(1f)) {
+              Column(modifier = Modifier.weight(1f).padding(end = StudioSpacing.xs)) {
                 Text(
                   text = clip?.title ?: "Loading clip…",
                   style = MaterialTheme.typography.titleLarge,
-                  maxLines = 1,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                   modifier = sharedTitleModifier,
                 )
-                clip?.let {
-                  Text(
-                    text = "${it.deskTag} · ${formatTimecode(uiState.trimRange.durationMs)} trimmed",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
+                Text(
+                  text = "${formatTimecode(uiState.trimRange.durationMs)} trimmed",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
             }
             ExpressivePrimaryButton(
               text = "Export",
-              icon = Icons.Outlined.MovieCreation,
               onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
               modifier = Modifier.testTag("editor_export_button"),
             )
           }
         }
 
-        // Expanded Video Preview Stage (reclaims wasted chip rows, zero pills/badges) + Clean 2-Row Transport
+        // Clean expanded Video Preview card matching 7_editor_after.png
         item {
-          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(296.dp)
-                .then(sharedThumbModifier)
-                .background(clipArtworkBrush(clip?.accentSeed ?: 0)),
-            ) {
-              if (uiState.playerState.hasMedia && exoPlayerProvider != null) {
-                AndroidView(
-                  factory = { ctx ->
-                    PlayerView(ctx).apply {
-                      useController = false
-                      player = exoPlayerProvider()
-                    }
-                  },
-                  modifier = Modifier.fillMaxSize(),
-                )
-              } else if (!uiState.avatarPortraitPngPath.isNullOrBlank()) {
-                val avatarBmp = remember(uiState.avatarPortraitPngPath) {
-                  runCatching { BitmapFactory.decodeFile(uiState.avatarPortraitPngPath) }.getOrNull()
-                }
-                if (avatarBmp != null) {
-                  Image(
-                    bitmap = avatarBmp.asImageBitmap(),
-                    contentDescription = "Enrolled Video Clone portrait",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                      .align(Alignment.Center)
-                      .size(144.dp)
-                      .clip(RoundedCornerShape(22.dp))
-                      .border(2.dp, ChartreuseElectric, RoundedCornerShape(22.dp)),
-                  )
-                }
-              }
-
-              uiState.activeBeat?.let { beat ->
-                Box(
-                  modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                      Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
-                      ),
-                    )
-                    .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
-                ) {
-                  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                      text = beat.headline,
-                      style = MaterialTheme.typography.labelLarge,
-                      color = ChartreuseElectric,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                      text = beat.narration,
-                      style = MaterialTheme.typography.bodySmall,
-                      color = Color.White,
-                      maxLines = 2,
-                      overflow = TextOverflow.Ellipsis,
-                    )
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(236.dp)
+              .clip(RoundedCornerShape(20.dp))
+              .then(sharedThumbModifier)
+              .background(clipArtworkBrush(clip?.accentSeed ?: 0)),
+          ) {
+            if (uiState.playerState.hasMedia && exoPlayerProvider != null) {
+              AndroidView(
+                factory = { ctx ->
+                  PlayerView(ctx).apply {
+                    useController = false
+                    player = exoPlayerProvider()
                   }
-                }
+                },
+                modifier = Modifier.fillMaxSize(),
+              )
+            } else if (!uiState.avatarPortraitPngPath.isNullOrBlank()) {
+              val avatarBmp = remember(uiState.avatarPortraitPngPath) {
+                runCatching { BitmapFactory.decodeFile(uiState.avatarPortraitPngPath) }.getOrNull()
+              }
+              if (avatarBmp != null) {
+                Image(
+                  bitmap = avatarBmp.asImageBitmap(),
+                  contentDescription = "Enrolled portrait",
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 18.dp)
+                    .size(116.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(1.5.dp, ChartreuseElectric, RoundedCornerShape(18.dp)),
+                )
               }
             }
 
-            // Clean 2-row Transport right under expanded Preview
+            // Crisp lower-third banner with chartreuse left bar matching 7_editor_after.png
+            uiState.activeBeat?.let { beat ->
+              Row(
+                modifier = Modifier
+                  .align(Alignment.BottomCenter)
+                  .fillMaxWidth()
+                  .padding(StudioSpacing.md)
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(Color(0xD80B0D0F))
+                  .padding(end = StudioSpacing.md, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .width(4.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                    .background(ChartreuseElectric),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = beat.headline,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = ChartreuseElectric,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = beat.narration,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        // Clean 2-row Transport card matching 7_editor_after.png (Play + timecode, underline 1x/1.25x/1.5x)
+        item {
+          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
             Column(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.xs),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(StudioSpacing.md),
+              verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -415,45 +421,45 @@ fun EditorScreenContent(
               ) {
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onIntent(EditorIntent.TogglePlayPause) }
+                    .padding(vertical = 4.dp, horizontal = 4.dp)
+                    .testTag("editor_play_pause_button"),
                 ) {
-                  IconButton(
-                    onClick = { onIntent(EditorIntent.TogglePlayPause) },
-                    modifier = Modifier
-                      .size(48.dp)
-                      .testTag("editor_play_pause_button"),
-                  ) {
-                    Icon(
-                      imageVector = if (uiState.playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                      contentDescription = if (uiState.playerState.isPlaying) "Pause preview" else "Play preview",
-                      tint = MaterialTheme.colorScheme.primary,
-                    )
-                  }
+                  Icon(
+                    imageVector = if (uiState.playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (uiState.playerState.isPlaying) "Pause preview" else "Play preview",
+                    tint = ChartreuseElectric,
+                    modifier = Modifier.size(20.dp),
+                  )
                   Text(
-                    text = "${formatTimecode(uiState.playerState.positionMs)} / ${formatTimecode(uiState.trimRange.endMs)}",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = if (uiState.playerState.isPlaying) "Pause" else "Play",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = ChartreuseElectric,
                   )
                 }
                 Text(
-                  text = "${uiState.voicedBeatCount}/${uiState.totalBeatCount.coerceAtLeast(1)} voiced",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (uiState.voicedBeatCount > 0) StudioSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                  text = "${formatTimecode(uiState.playerState.positionMs)} / ${formatTimecode(uiState.trimRange.endMs)}",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
                 )
               }
 
-              ExpressiveButtonGroupSelector(
+              StudioUnderlineTabBar(
                 options = listOf(1f, 1.25f, 1.5f),
                 selectedOption = uiState.playerState.playbackSpeed,
                 labelProvider = { if (it == 1f) "1x" else "${it}x" },
                 onSelect = { speed -> onIntent(EditorIntent.SetPlaybackSpeed(speed)) },
-                modifier = Modifier.fillMaxWidth(),
                 testTagPrefix = "editor_speed",
               )
             }
           }
         }
 
-        // Interactive Multi-Track Timeline directly below Preview & Transport
+        // Clean Timeline card matching 7_editor_after.png (Timeline + Save Trim + waveform + dashed B-Roll slot)
         item {
           MultiTrackTimelineCard(
             beats = clip?.beats.orEmpty(),
@@ -484,51 +490,8 @@ fun EditorScreenContent(
             onUndo = { onIntent(EditorIntent.Undo) },
             onRedo = { onIntent(EditorIntent.Redo) },
             onCommitTrim = { onIntent(EditorIntent.CommitTrimRange) },
+            onOpenBroll = { onOpenBroll(clipId) },
           )
-        }
-
-        // Flat inline hairline studio action strip (replaces stacked duplicate chip rows & floating toolbar)
-        item {
-          Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-              horizontalArrangement = Arrangement.SpaceEvenly,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              EditorInlineToolAction(
-                icon = Icons.Outlined.Mic,
-                label = "Voice",
-                highlighted = (clip?.voicedBeatCount ?: 0) > 0 || clip?.voiceoverPath != null,
-                onClick = { onOpenVoice(clipId) },
-                modifier = Modifier.testTag("editor_voice_chip"),
-              )
-              EditorInlineToolAction(
-                icon = Icons.Outlined.FaceRetouchingNatural,
-                label = "Avatar",
-                highlighted = uiState.avatarEnrolledOnDisk,
-                onClick = { onOpenAvatar(clipId) },
-                modifier = Modifier.testTag("editor_avatar_chip"),
-              )
-              EditorInlineToolAction(
-                icon = Icons.Outlined.PersonPin,
-                label = "Clones",
-                highlighted = uiState.voiceCloneReady && uiState.avatarEnrolledOnDisk,
-                onClick = { onOpenCloneStudio(0) },
-                modifier = Modifier.testTag("editor_clone_studio_chip"),
-              )
-              EditorInlineToolAction(
-                icon = Icons.Outlined.Layers,
-                label = "B-Roll (${uiState.attachedAssets.size})",
-                highlighted = uiState.attachedAssets.isNotEmpty(),
-                onClick = { onOpenBroll(clipId) },
-                modifier = Modifier.testTag("editor_broll_chip"),
-              )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-          }
         }
 
         uiState.statusMessage?.let { msg ->
@@ -538,93 +501,6 @@ fun EditorScreenContent(
               style = MaterialTheme.typography.bodySmall,
               color = StudioSuccess,
             )
-          }
-        }
-
-        // Beat breakdown cards linked to timeline seek & ripple-delete selection
-        if (clip != null) {
-          item {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Text("Story Beats on Timeline", style = MaterialTheme.typography.titleMedium)
-              if (clip.voicedBeatCount > 0) {
-                Text(
-                  text = "${clip.voicedBeatCount}/${clip.beats.size} voiced",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = StudioSuccess,
-                )
-              }
-            }
-          }
-          items(clip.beats, key = { it.id }) { beat ->
-            val beatStartMs = clip.beats.takeWhile { it.id != beat.id }.sumOf { it.durationMs }
-            val isSelected = uiState.selectedBeatId == beat.id || uiState.activeBeat?.id == beat.id
-            StudioHairlineCard(
-              onClick = {
-                onIntent(EditorIntent.SelectBeat(beat.id))
-                onIntent(EditorIntent.SeekTo(beatStartMs + 100L))
-              },
-              containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-              } else {
-                MaterialTheme.colorScheme.surface
-              },
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("editor_beat_card_${beat.orderIndex}"),
-            ) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(StudioSpacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Text(
-                      text = beat.role.displayTitle,
-                      style = MaterialTheme.typography.labelSmall,
-                      fontWeight = FontWeight.SemiBold,
-                      color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                      text = beat.headline,
-                      style = MaterialTheme.typography.titleSmall,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                      modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (!beat.voiceoverPath.isNullOrBlank()) {
-                      Icon(
-                        imageVector = Icons.Outlined.Mic,
-                        contentDescription = "Beat voiceover recorded",
-                        tint = StudioSuccess,
-                        modifier = Modifier.size(14.dp),
-                      )
-                    }
-                  }
-                  Text(
-                    text = beat.narration,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-                Text(
-                  text = formatTimecode(beatStartMs),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
           }
         }
       }
@@ -646,7 +522,7 @@ fun EditorScreenContent(
         title = { Text("Save timeline trim edits?") },
         text = {
           Text(
-            "Your updated in/out points (${formatTimecode(uiState.trimRange.startMs)} – ${formatTimecode(uiState.trimRange.endMs)}) have not been written yet.",
+            "Your updated trim (${formatTimecode(uiState.trimRange.startMs)} – ${formatTimecode(uiState.trimRange.endMs)}) has not been saved yet.",
           )
         },
         dismissButton = {
@@ -676,39 +552,22 @@ fun EditorScreenContent(
 }
 
 @Composable
-private fun EditorInlineToolAction(
-  icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun EditorBottomTextAction(
   label: String,
   highlighted: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val contentColor = if (highlighted) {
-    MaterialTheme.colorScheme.primary
-  } else {
-    MaterialTheme.colorScheme.onSurfaceVariant
-  }
-  Row(
+  Text(
+    text = label,
+    style = MaterialTheme.typography.labelLarge,
+    fontWeight = FontWeight.Bold,
+    color = if (highlighted) ChartreuseElectric else MaterialTheme.colorScheme.onSurface,
     modifier = modifier
       .clip(RoundedCornerShape(8.dp))
       .clickable(onClick = onClick)
-      .padding(horizontal = 8.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
-  ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = label,
-      tint = contentColor,
-      modifier = Modifier.size(16.dp),
-    )
-    Text(
-      text = label,
-      style = MaterialTheme.typography.labelMedium,
-      color = contentColor,
-      maxLines = 1,
-    )
-  }
+      .padding(horizontal = 12.dp, vertical = 8.dp),
+  )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -731,32 +590,29 @@ private fun EditorExportModalSheet(
         .navigationBarsPadding()
         .padding(horizontal = StudioSpacing.lg)
         .padding(bottom = StudioSpacing.lg),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
     ) {
-      Text("Export Video", style = MaterialTheme.typography.headlineSmall)
       Text(
-        text = "Renders in a Media3 background service with progress notifications.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        text = "Export Video",
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
       )
 
       val plan = uiState.compositionSummary
       val beatCount = plan?.audioSegments?.size ?: uiState.totalBeatCount.coerceAtLeast(1)
       val voicedTracks = plan?.voicedSegmentCount ?: uiState.voicedBeatCount
-      val videoTrackLabel = if (uiState.hasSourceVideo) {
-        "Source Video (${formatTimecode(uiState.trimRange.durationMs)})"
+      val videoLabel = when {
+        uiState.hasSourceVideo -> "Source Video"
+        uiState.avatarEnrolledOnDisk -> "Animated Avatar"
+        else -> "Studio Stage"
+      }
+      val speedText = if (uiState.playerState.playbackSpeed == 1f) "1x" else "${uiState.playerState.playbackSpeed}x"
+      val audioSummary = if (voicedTracks > 0) {
+        "$voicedTracks beat WAV tracks · $speedText"
       } else {
-        "Generated ${uiState.selectedResolution.width}×${uiState.selectedResolution.height} Studio Canvas"
+        "$beatCount beat tracks · $speedText"
       }
-      val audioTrackLabel = if (voicedTracks > 0) {
-        "$voicedTracks/$beatCount beat WAVs + silence sync"
-      } else {
-        "$beatCount silence-synced beat tracks (AAC)"
-      }
-      val overlayLabel = buildString {
-        append(if (uiState.burnInLowerThird) "Chartreuse #C4F82A Lower-Third" else "Lower-Third Off")
-        if (uiState.avatarEnrolledOnDisk) append(" · Ditto Enrolled")
-      }
+
       StudioHairlineCard(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
@@ -766,48 +622,51 @@ private fun EditorExportModalSheet(
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(StudioSpacing.sm),
-          verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(StudioSpacing.md),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          Text("Multi-Track MP4 Composition", style = MaterialTheme.typography.labelLarge)
           Text(
-            text = "V1: $videoTrackLabel",
+            text = "Video: $videoLabel · ${uiState.selectedResolution.width}×${uiState.selectedResolution.height}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "A1: $audioTrackLabel",
+            text = "Audio: $audioSummary",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "FX: $overlayLabel",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
+            text = if (uiState.burnInLowerThird) "Lower-third captions burned in" else "Lower-third captions off",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = ChartreuseElectric,
           )
         }
       }
 
-      Text("Aspect & Resolution", style = MaterialTheme.typography.labelLarge)
       StudioUnderlineTabBar(
         options = ExportResolution.entries,
         selectedOption = uiState.selectedResolution,
-        labelProvider = { it.label },
+        labelProvider = { res ->
+          when (res) {
+            ExportResolution.HD_1080_VERTICAL -> "9:16"
+            ExportResolution.HD_1080_LANDSCAPE -> "16:9"
+            ExportResolution.SQUARE_1080 -> "1:1"
+          }
+        },
         onSelect = onSelectResolution,
       )
 
-      Text("Frame Rate", style = MaterialTheme.typography.labelLarge)
-      ExpressiveButtonGroupSelector(
+      StudioUnderlineTabBar(
         options = ExportFrameRate.entries,
         selectedOption = uiState.selectedFrameRate,
         labelProvider = { it.label },
         onSelect = onSelectFrameRate,
       )
 
-      Spacer(Modifier.height(StudioSpacing.xs))
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       ) {
         ExpressiveOutlinedPillButton(
           text = "Cancel",
@@ -816,7 +675,6 @@ private fun EditorExportModalSheet(
         )
         ExpressivePrimaryButton(
           text = "Start Render",
-          icon = Icons.Outlined.MovieCreation,
           enabled = !uiState.isEnqueuingRender,
           onClick = onStartRender,
           modifier = Modifier
@@ -827,4 +685,3 @@ private fun EditorExportModalSheet(
     }
   }
 }
-

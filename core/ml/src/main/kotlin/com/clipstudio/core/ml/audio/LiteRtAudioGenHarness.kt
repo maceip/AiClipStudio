@@ -622,6 +622,10 @@ class LiteRtAudioGenHarness @Inject constructor(
           throw CancellationException("Audio synthesis child process cancelled")
         }
         if (proc.waitFor(100L, TimeUnit.MILLISECONDS)) {
+          if (activeReq.cancelFlag.get() || !currentCoroutineContext().isActive) {
+            runCatching { reader.join(500L) }
+            throw CancellationException("Audio synthesis child process cancelled")
+          }
           break
         }
         if (System.nanoTime() >= deadlineNs) {

@@ -302,10 +302,12 @@ class PlayAiPackDeliveryManager @Inject constructor(
             runCatching { Files.deleteIfExists(dstPath) }.onFailure { dst.delete() }
             val linked = runCatching {
               Os.symlink(src.absolutePath, dst.absolutePath)
-              true
+              dst.exists() || Files.isSymbolicLink(dstPath)
             }.recoverCatching {
+              false
+            }.getOrDefault(false) || runCatching {
               Files.createSymbolicLink(dstPath, src.toPath())
-              true
+              dst.exists() || Files.isSymbolicLink(dstPath)
             }.getOrDefault(false)
             if (!linked) {
               src.copyTo(dst, overwrite = true)
