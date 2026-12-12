@@ -503,6 +503,8 @@ class ModelHarnessRegistry @Inject constructor(
           ModelArtifactFile("ming-tokenizer-vocab", "tokenizer_vocab.txt", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/tokenizer_vocab.txt", 1_521_126L, "479c920073825cc49357a884b9b26adcfd96155beb2ea068666c6d991065859f"),
           ModelArtifactFile("ming-contract", "contract.json", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/contract.json", 17_123L, "1fdd51b55f30a5432c5d8be60dee43558b77d60455701057dac4670f0812bc22"),
           ModelArtifactFile("ming-manifest", "manifest.json", "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/main/manifest.json", 9_242L, "46859d9aa118eedbb80f2254503d59e0c8574a1ae9f022e9b2650dea0f122101"),
+          ModelArtifactFile("ming-enc-ref", "enc_ref_wfp16.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/enc_ref_wfp16.tflite", 858_110_992L, "21f2e39707430c4f4d91e2fa750994200b6bf1d0d8a6d1605d774da808fb3e4e", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.GPU),
+          ModelArtifactFile("ming-spk-wav44k", "spk_wav44k_fp32.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/spk_wav44k_fp32.tflite", 29_758_068L, "2253beeec4766a1d659970aabf3e318224aaba93bee3c83b19abfd53192879dd", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.CPU),
         ),
       ),
       ModelBundleSpec(

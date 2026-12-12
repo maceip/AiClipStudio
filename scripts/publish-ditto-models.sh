@@ -4,8 +4,33 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
+for env_candidate in "${ROOT_DIR}/.env" "${HOME}/trap/.env" "${HOME}/.env"; do
+  if [[ -f "${env_candidate}" ]]; then
+    while IFS='=' read -r k v; do
+      k="${k// /}"
+      [[ -z "${k}" || "${k}" == \#* ]] && continue
+      v="${v%\"}" ; v="${v#\"}" ; v="${v%\'}" ; v="${v#\'}"
+      case "${k}" in
+        DO_ACCESS_KEY_ID) [[ -z "${DO_ACCESS_KEY_ID:-}" ]] && export DO_ACCESS_KEY_ID="${v}" ;;
+        DO_ACCESS_KEY) [[ -z "${DO_ACCESS_KEY:-}" ]] && export DO_ACCESS_KEY="${v}" ;;
+        DO_SPACES_WRITE_KEY_ID) [[ -z "${DO_SPACES_WRITE_KEY_ID:-}" ]] && export DO_SPACES_WRITE_KEY_ID="${v}" ;;
+        DO_SPACES_ACCESS_KEY) [[ -z "${DO_SPACES_ACCESS_KEY:-}" ]] && export DO_SPACES_ACCESS_KEY="${v}" ;;
+        DO_SPACES_SECRET_KEY) [[ -z "${DO_SPACES_SECRET_KEY:-}" ]] && export DO_SPACES_SECRET_KEY="${v}" ;;
+      esac
+    done < "${env_candidate}"
+  fi
+done
+
+if [[ -n "${DO_ACCESS_KEY_ID:-}" && -n "${DO_ACCESS_KEY:-}" ]]; then
+  export DO_SPACES_ACCESS_KEY="${DO_ACCESS_KEY_ID}"
+  export DO_SPACES_SECRET_KEY="${DO_ACCESS_KEY}"
+elif [[ -n "${DO_SPACES_WRITE_KEY_ID:-}" && -z "${DO_SPACES_SECRET_KEY:-}" && -n "${DO_SPACES_ACCESS_KEY:-}" ]]; then
+  export DO_SPACES_SECRET_KEY="${DO_SPACES_ACCESS_KEY}"
+  export DO_SPACES_ACCESS_KEY="${DO_SPACES_WRITE_KEY_ID}"
+fi
+
 if [[ -z "${DO_SPACES_ACCESS_KEY:-}" || -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
-  echo "ERROR: Set DO_SPACES_ACCESS_KEY and DO_SPACES_SECRET_KEY before running." >&2
+  echo "ERROR: Set DO_ACCESS_KEY_ID and DO_ACCESS_KEY in ${ROOT_DIR}/.env before running." >&2
   exit 2
 fi
 

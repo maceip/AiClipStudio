@@ -36,7 +36,7 @@ class VoiceRecorderEngineTest {
     context = ApplicationProvider.getApplicationContext()
     File(context.filesDir, "recordings").deleteRecursively()
     ShadowAudioRecord.clearSource()
-    ShadowMediaPlayer.reset()
+    ShadowMediaPlayer.resetStaticState()
     engine = VoiceRecorderEngine(context)
   }
 
@@ -45,7 +45,7 @@ class VoiceRecorderEngineTest {
     engine.stopRecording()
     engine.stopPreview()
     ShadowAudioRecord.clearSource()
-    ShadowMediaPlayer.reset()
+    ShadowMediaPlayer.resetStaticState()
   }
 
   private fun registerToneSource(amplitude: Short = 3_600) {
@@ -187,10 +187,19 @@ class VoiceRecorderEngineTest {
     engine.stopRecording()
     assertNotNull(engine.state.value.lastRecordedTake)
 
-    ShadowAudioRecord.setSource { _, _, _, _ ->
-      Thread.sleep(5L)
-      0
-    }
+    ShadowAudioRecord.setSource(
+      object : ShadowAudioRecord.AudioRecordSource {
+        override fun readInShortArray(
+          audioData: ShortArray,
+          offsetInShorts: Int,
+          sizeInShorts: Int,
+          isBlocking: Boolean,
+        ): Int {
+          Thread.sleep(5L)
+          return 0
+        }
+      },
+    )
     engine.startRecording(clipId = "clip-stale-check", beatId = "beat-1")
     waitUntil { engine.state.value.isRecording }
     val emptyTake = kotlinx.coroutines.runBlocking { engine.stopRecordingAsync() }

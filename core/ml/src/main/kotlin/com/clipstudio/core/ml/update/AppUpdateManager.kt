@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -368,6 +369,13 @@ class AppUpdateManager @Inject constructor(
         )
         throw c
       } catch (err: Throwable) {
+        if (call.isCanceled() || !currentCoroutineContext().isActive) {
+          _state.value = AppUpdateState.UpdateAvailable(
+            installedCommit = installedCommitSha(),
+            release = release,
+          )
+          throw CancellationException("Direct APK download cancelled", err)
+        }
         if (partFile.exists()) partFile.delete()
         _state.value = AppUpdateState.Error(err.message ?: "Failed to download direct APK update.")
         Result.failure(err)

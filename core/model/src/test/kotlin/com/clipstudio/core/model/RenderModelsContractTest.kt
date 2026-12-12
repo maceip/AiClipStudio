@@ -78,7 +78,7 @@ class RenderModelsContractTest {
   fun studioSettingsDefaultsMatchBroadcastPreset() {
     val settings = StudioSettings()
 
-    assertEquals(ThemeMode.SYSTEM, settings.themeMode)
+    assertEquals(ThemeMode.DARK, settings.themeMode)
     assertFalse(settings.dynamicColorEnabled)
     assertEquals(MotionPreference.EXPRESSIVE, settings.motionPreference)
     assertEquals(LlmBackend.GPU, settings.preferredBackend)

@@ -38,14 +38,14 @@ class ClipPlayerControllerTest {
   @Before
   fun setUp() {
     context = ApplicationProvider.getApplicationContext()
-    ShadowMediaPlayer.reset()
+    ShadowMediaPlayer.resetStaticState()
     controller = ClipPlayerController(context)
   }
 
   @After
   fun tearDown() {
     controller.release()
-    ShadowMediaPlayer.reset()
+    ShadowMediaPlayer.resetStaticState()
   }
 
   private fun pumpMainUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
@@ -136,7 +136,7 @@ class ClipPlayerControllerTest {
     assertEquals("beat-0", controller.state.value.activeAudioBeatId)
     val mp0 = controller.currentBeatMediaPlayer()
     assertNotNull(mp0)
-    assertTrue(Shadows.shadowOf(mp0!!).isPlaying)
+    assertTrue(mp0!!.isPlaying)
 
     // Advance virtual playback ticker at 1.5x speed
     controller.setPlaybackSpeed(1.5f)
@@ -153,7 +153,7 @@ class ClipPlayerControllerTest {
     assertEquals("beat-2", controller.state.value.activeAudioBeatId)
     val mp2 = controller.currentBeatMediaPlayer()
     assertNotNull(mp2)
-    assertTrue(Shadows.shadowOf(mp2!!).isPlaying)
+    assertTrue(mp2!!.isPlaying)
 
     controller.release()
     assertFalse(controller.state.value.isPlaying)

@@ -123,9 +123,15 @@ class ModelHarnessModelsContractTest {
     )
     assertFalse(missingSpeakerBin.hasVoiceClone)
 
-    val readyVoice = empty.copy(
+    val legacySpeakerBin = empty.copy(
       voiceRefWavPath = "/tmp/ref.wav",
       voiceSpeakerBinPath = "/tmp/speaker.bin",
+    )
+    assertFalse(legacySpeakerBin.hasVoiceClone)
+
+    val readyVoice = empty.copy(
+      voiceRefWavPath = "/tmp/ref.wav",
+      voiceSpeakerBinPath = "/tmp/ming_voice.bin",
     )
     assertTrue(readyVoice.hasVoiceClone)
     assertFalse(readyVoice.hasVideoClone)

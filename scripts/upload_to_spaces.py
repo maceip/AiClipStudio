@@ -311,11 +311,31 @@ def main() -> int:
 
     if args.env_file:
         load_env_file(args.env_file)
+    else:
+        repo_env = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
+        if os.path.isfile(repo_env):
+            load_env_file(repo_env)
 
-    access_key = os.environ.get("DO_SPACES_ACCESS_KEY", "").strip()
-    secret_key = os.environ.get("DO_SPACES_SECRET_KEY", "").strip()
+    access_key = (
+        os.environ.get("DO_ACCESS_KEY_ID", "").strip()
+        or os.environ.get("DO_SPACES_WRITE_KEY_ID", "").strip()
+        or os.environ.get("DO_SPACES_ACCESS_KEY", "").strip()
+    )
+    secret_key = (
+        os.environ.get("DO_ACCESS_KEY", "").strip()
+        or os.environ.get("DO_SPACES_SECRET_KEY", "").strip()
+        or (
+            os.environ.get("DO_SPACES_ACCESS_KEY", "").strip()
+            if os.environ.get("DO_SPACES_WRITE_KEY_ID", "").strip()
+            else ""
+        )
+    )
     if not access_key or not secret_key:
-        print("ERROR: Missing DO_SPACES_ACCESS_KEY or DO_SPACES_SECRET_KEY", file=sys.stderr)
+        print(
+            "ERROR: Missing DigitalOcean Spaces credentials "
+            "(set DO_ACCESS_KEY_ID + DO_ACCESS_KEY in .env, or DO_SPACES_ACCESS_KEY + DO_SPACES_SECRET_KEY)",
+            file=sys.stderr,
+        )
         return 2
 
     if not os.path.isfile(args.file):
