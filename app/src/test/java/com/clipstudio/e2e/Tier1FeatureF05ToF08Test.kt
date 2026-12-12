@@ -333,7 +333,7 @@ class Tier1FeatureF05ToF08Test {
     runBlocking {
       container.modelRepository.ensureSeeded()
       val seeded = container.modelRepository.observeModels().first()
-      assertEquals(4, seeded.size)
+      assertEquals(5, seeded.size)
       assertEquals("qwen3-0.6b-litertlm", seeded.firstOrNull { it.isSelected }?.id)
 
       container.modelRepository.selectModel("gemma-4-e2b-it-litertlm")
@@ -356,8 +356,8 @@ class Tier1FeatureF05ToF08Test {
     assertEquals(6, dittoStatus.totalFiles)
 
     assertTrue(mingStatus.ready)
-    assertEquals(15, mingStatus.presentFiles)
-    assertEquals(15, mingStatus.totalFiles)
+    assertEquals(17, mingStatus.presentFiles)
+    assertEquals(17, mingStatus.totalFiles)
   }
 
   @Test
