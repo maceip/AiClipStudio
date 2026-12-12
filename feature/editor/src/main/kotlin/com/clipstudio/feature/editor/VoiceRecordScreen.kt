@@ -596,6 +596,10 @@ fun VoiceRecordScreen(
     onUpdateBeatNarration = viewModel::updateBeatNarration,
     onNext = { onNext(clipId) },
     onOpenAvatar = { onOpenAvatar(clipId) },
+    onRecordBeat = { beat ->
+      viewModel.selectBeat(beat.id)
+      viewModel.startOrStopRecording(clipId)
+    },
   )
 }
 

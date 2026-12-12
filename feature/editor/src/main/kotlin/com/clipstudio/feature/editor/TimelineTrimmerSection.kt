@@ -13,7 +13,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,19 +76,20 @@ internal fun MultiTrackTimelineCard(
   @Suppress("UNUSED_PARAMETER") selectedBeatId: String?,
   hasClipVoiceover: Boolean,
   hasUnsavedTrim: Boolean,
-  @Suppress("UNUSED_PARAMETER") canUndo: Boolean,
-  @Suppress("UNUSED_PARAMETER") canRedo: Boolean,
+  canUndo: Boolean,
+  canRedo: Boolean,
   onTrimChange: (Long, Long, Boolean) -> Unit,
   @Suppress("UNUSED_PARAMETER") onSetTrimMode: (Boolean) -> Unit,
   onSeek: (Long) -> Unit,
   @Suppress("UNUSED_PARAMETER") onZoomChange: (Float) -> Unit,
-  @Suppress("UNUSED_PARAMETER") onSplitAtPlayhead: () -> Unit,
-  @Suppress("UNUSED_PARAMETER") onRippleDeleteSelected: () -> Unit,
-  @Suppress("UNUSED_PARAMETER") onUndo: () -> Unit,
-  @Suppress("UNUSED_PARAMETER") onRedo: () -> Unit,
+  onSplitAtPlayhead: () -> Unit,
+  onRippleDeleteSelected: () -> Unit,
+  onUndo: () -> Unit,
+  onRedo: () -> Unit,
   onCommitTrim: () -> Unit,
   onOpenBroll: () -> Unit = {},
   waveformPeaks: List<Float> = emptyList(),
+  showTimelineEditIcons: Boolean = false,
 ) {
   val safeTotal = totalDurationMs.coerceAtLeast(1_000L)
   val primaryColor = MaterialTheme.colorScheme.primary
@@ -119,17 +128,51 @@ internal fun MultiTrackTimelineCard(
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.Bold,
         )
-        Text(
-          text = "Save Trim",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = if (hasUnsavedTrim) primaryColor else primaryColor.copy(alpha = 0.72f),
-          modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onCommitTrim)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-            .testTag("editor_save_trim_button"),
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          if (showTimelineEditIcons) {
+            IconButton(
+              onClick = onUndo,
+              enabled = canUndo,
+              modifier = Modifier.size(36.dp).testTag("editor_timeline_undo"),
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+              onClick = onRedo,
+              enabled = canRedo,
+              modifier = Modifier.size(36.dp).testTag("editor_timeline_redo"),
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+              onClick = onSplitAtPlayhead,
+              modifier = Modifier.size(36.dp).testTag("editor_timeline_split"),
+            ) {
+              Icon(Icons.Outlined.ContentCut, contentDescription = "Split beat at playhead", modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+              onClick = onRippleDeleteSelected,
+              enabled = beats.size > 1,
+              modifier = Modifier.size(36.dp).testTag("editor_timeline_delete"),
+            ) {
+              Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete beat", modifier = Modifier.size(18.dp))
+            }
+          }
+          Text(
+            text = "Save Trim",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = if (hasUnsavedTrim) primaryColor else primaryColor.copy(alpha = 0.72f),
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable(onClick = onCommitTrim)
+              .padding(horizontal = 6.dp, vertical = 4.dp)
+              .testTag("editor_save_trim_button"),
+          )
+        }
       }
 
       // Clean chartreuse waveform scrubber & trim bar matching 7_editor_after.png

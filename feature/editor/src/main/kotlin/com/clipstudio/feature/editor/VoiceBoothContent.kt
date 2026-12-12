@@ -67,6 +67,7 @@ fun VoiceRecordScreenContent(
   onNext: () -> Unit = {},
   showAvatarStepAction: Boolean = false,
   onOpenAvatar: () -> Unit = {},
+  onRecordBeat: (StoryBeat) -> Unit = {},
 ) {
   val clip = uiState.clip
   val beats = clip?.beats.orEmpty()
@@ -101,7 +102,11 @@ fun VoiceRecordScreenContent(
           Column(modifier = Modifier.weight(1f)) {
             Text("Voice", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
             Text(
-              text = if (clip == null) "" else "$spoken of ${beats.size} beats spoken · ${clip.title}",
+              text = when {
+                clip == null -> ""
+                showAvatarStepAction -> "$spoken of ${beats.size} beats · ${uiState.selectedVoice.label} (${uiState.creatorCloneProfile.voiceDisplayName})"
+                else -> "$spoken of ${beats.size} beats spoken · ${clip.title}"
+              },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
@@ -299,6 +304,18 @@ fun VoiceRecordScreenContent(
                         .testTag("voice_edit_beat_${beat.orderIndex}"),
                     )
                   }
+                }
+              }
+              if (showAvatarStepAction && !working) {
+                IconButton(
+                  onClick = { onRecordBeat(beat) },
+                  modifier = Modifier.size(44.dp).testTag("voice_mic_record_beat_${beat.orderIndex}"),
+                ) {
+                  Icon(
+                    Icons.Outlined.Mic,
+                    contentDescription = "Record beat ${index + 1} with mic",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
                 }
               }
               if (wav != null) {

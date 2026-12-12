@@ -356,6 +356,14 @@ class ModelManagerViewModel @Inject constructor(
     }
   }
 
+  fun selectSystemVoice() {
+    viewModelScope.launch {
+      settingsRepository.setSpeechEngine(SpeechEnginePreference.SYSTEM_TTS)
+      settingsRepository.setSelectedVoiceBundleId("system-tts")
+      messageFlow.value = "System TTS is now active"
+    }
+  }
+
   fun selectBackend(backend: LlmBackend) {
     viewModelScope.launch {
       settingsRepository.setPreferredBackend(backend)
@@ -525,6 +533,7 @@ fun ModelManagerScreen(
       }
     },
     onDownloadBundle = viewModel::downloadBundle,
+    onSelectSystemVoice = viewModel::selectSystemVoice,
     onImportFile = { openDocLauncher.launch(arrayOf("*/*")) },
   )
 }
@@ -537,6 +546,7 @@ fun ModelManagerScreenContent(
   onScriptModelTrailingClick: (LlmModelSpec) -> Unit = {},
   onVoiceBundleClick: (ModelBundleSpec, BundleDiskStatus, Boolean) -> Unit = { _, _, _ -> },
   onDownloadBundle: (ModelBundleSpec) -> Unit = {},
+  onSelectSystemVoice: () -> Unit = {},
   onImportFile: () -> Unit = {},
   cleanFriendlyLabels: Boolean = false,
 ) {
@@ -581,11 +591,15 @@ fun ModelManagerScreenContent(
       }
 
       uiState.message?.let { msg ->
+        val isErrorMsg = msg.contains("error", ignoreCase = true) ||
+          msg.contains("fail", ignoreCase = true) ||
+          msg.contains("insufficient", ignoreCase = true) ||
+          msg.contains("corrupt", ignoreCase = true)
         item {
           Text(
             text = msg,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
+            color = if (isErrorMsg) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
           )
         }
       }
@@ -665,6 +679,15 @@ fun ModelManagerScreenContent(
               verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
             ) {
               Text("Voice Model", style = MaterialTheme.typography.titleMedium)
+              if (cleanFriendlyLabels) {
+                StudioRadioOptionRow(
+                  title = "System TTS",
+                  subtitle = "Instant built-in Android speech · Zero download",
+                  selected = uiState.selectedVoiceBundleId == "system-tts",
+                  onClick = onSelectSystemVoice,
+                  modifier = Modifier.testTag("voice_model_option_system_tts"),
+                )
+              }
               voiceBundles.forEach { (spec, status) ->
                 val stageLabel = uiState.downloadStages[spec.id]
                 val progressFrac = uiState.bundleDownloadProgress[spec.id]

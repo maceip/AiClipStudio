@@ -165,13 +165,14 @@ private class StudioLiquidDragState(
     }
   }
 
-  fun release() {
+  fun release(expectedTarget: Float? = null) {
     if (reducedMotion) return
     animationScope.launch {
-      if (value != targetValue) {
+      val goal = expectedTarget ?: targetValue
+      if (value != goal) {
         val threshold = (valueRange.endInclusive - valueRange.start) * 0.025f
         snapshotFlow { valueAnim.value }
-          .filter { abs(it - valueAnim.targetValue) < threshold }
+          .filter { abs(it - goal) < threshold }
           .first()
       }
       launch { pressProgressAnim.animateTo(0f, pressSpec) }
@@ -213,7 +214,7 @@ private class StudioLiquidDragState(
         if (velocity != 0f) {
           launch { velocityAnim.animateTo(0f, velocitySpec) }
         }
-        release()
+        release(expectedTarget = target)
       }
     }
   }
@@ -376,7 +377,8 @@ fun StudioLiquidGlassDock(
         }
       }
 
-      var currentIndex by remember(selectedIndex) { mutableIntStateOf(selectedIndex) }
+      val latestDestinations by androidx.compose.runtime.rememberUpdatedState(destinations)
+      val latestOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelect)
       val dragState = remember(animationScope, tabsCount, reducedMotion) {
         StudioLiquidDragState(
           animationScope = animationScope,
@@ -387,16 +389,7 @@ fun StudioLiquidGlassDock(
       }
 
       LaunchedEffect(selectedIndex) {
-        currentIndex = selectedIndex
         dragState.animateToIndex(selectedIndex)
-      }
-      LaunchedEffect(dragState, destinations) {
-        snapshotFlow { currentIndex }
-          .drop(1)
-          .collectLatest { index ->
-            dragState.animateToIndex(index)
-            destinations.getOrNull(index)?.let { onSelect(it.id) }
-          }
       }
 
       val highlight = remember(animationScope, reducedMotion, useAgslGlass) {
@@ -414,7 +407,7 @@ fun StudioLiquidGlassDock(
       }
 
       val dockDragModifier = if (!reducedMotion) {
-        Modifier.pointerInput(tabWidth, isLtr, tabsCount) {
+        Modifier.pointerInput(tabWidth, isLtr, tabsCount, dragState, highlight) {
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var dragStarted = false
@@ -439,9 +432,8 @@ fun StudioLiquidGlassDock(
             }
             if (dragStarted) {
               val snapped = dragState.targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
-              currentIndex = snapped
               dragState.animateToIndex(snapped)
-              dragState.release()
+              latestDestinations.getOrNull(snapped)?.let { latestOnSelect(it.id) }
               highlight.onDragEnd(startPos)
               animationScope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f)) }
             }
@@ -451,7 +443,7 @@ fun StudioLiquidGlassDock(
         Modifier
       }
 
-      val tabSlotContent: @Composable RowScope.(tinted: Boolean) -> Unit = { tinted ->
+      val tabSlotContent: @Composable RowScope.(tinted: Boolean, interactive: Boolean) -> Unit = { tinted, interactive ->
         destinations.forEachIndexed { index, item ->
           val isSelected = index == selectedIndex
           StudioDockTabSlot(
@@ -462,10 +454,10 @@ fun StudioLiquidGlassDock(
               isSelected -> activeColor
               else -> inactiveColor
             },
+            interactive = interactive,
             onClick = {
-              currentIndex = index
               dragState.animateToIndex(index)
-              onSelect(item.id)
+              latestOnSelect(item.id)
             },
           )
         }
@@ -510,10 +502,10 @@ fun StudioLiquidGlassDock(
               .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            tabSlotContent(false)
+            tabSlotContent(false, true)
           }
 
-          // LAYER 2: Offscreen Chartreuse-tinted clone recorded into `tabsBackdrop` (no duplicate semantics!)
+          // LAYER 2: Offscreen Chartreuse-tinted clone recorded into `tabsBackdrop` (no duplicate semantics or touch interception!)
           Row(
             modifier = Modifier
               .clearAndSetSemantics {}
@@ -539,7 +531,7 @@ fun StudioLiquidGlassDock(
               .graphicsLayer(colorFilter = ColorFilter.tint(activeColor)),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            tabSlotContent(true)
+            tabSlotContent(true, false)
           }
         }
 
@@ -628,7 +620,7 @@ fun StudioLiquidGlassDock(
               .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            tabSlotContent(false)
+            tabSlotContent(false, true)
           }
         }
       }
@@ -641,6 +633,7 @@ private fun RowScope.StudioDockTabSlot(
   item: StudioNavDestinationItem,
   selected: Boolean,
   tintColor: Color,
+  interactive: Boolean = true,
   onClick: () -> Unit,
 ) {
   val motion = LocalStudioMotion.current
@@ -651,12 +644,8 @@ private fun RowScope.StudioDockTabSlot(
     label = "dock_tab_tint_${item.id}",
   )
 
-  Column(
-    modifier = Modifier
-      .weight(1f)
-      .fillMaxHeight()
-      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-      .clip(Capsule())
+  val interactiveModifier = if (interactive) {
+    Modifier
       .clickable(
         interactionSource = remember { MutableInteractionSource() },
         indication = ripple(color = tintColor),
@@ -668,6 +657,17 @@ private fun RowScope.StudioDockTabSlot(
         this.contentDescription = item.label
       }
       .testTag(item.testTag)
+  } else {
+    Modifier
+  }
+
+  Column(
+    modifier = Modifier
+      .weight(1f)
+      .fillMaxHeight()
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      .clip(Capsule())
+      .then(interactiveModifier)
       .graphicsLayer {
         if (selected) {
           val s = tabScale()

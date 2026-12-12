@@ -386,6 +386,32 @@
     .changes-list li {
       margin-bottom: 6px;
     }
+    .audit-divider {
+      border-top: 1px solid var(--border);
+      margin: 14px 0 12px;
+    }
+    .audit-subhead {
+      margin: 0 0 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+    .audit-gaps-list {
+      margin: 0 0 10px;
+      padding-left: 18px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .audit-gaps-list li {
+      margin-bottom: 5px;
+    }
+    .audit-verified-note {
+      margin: 8px 0 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
 
     .anno-summary-list {
       display: flex;
@@ -590,7 +616,7 @@
         </div>
       </div>
       <div class="anno-hint">
-        Drag on either screen to draw an arrow · Double-click any arrow or text to edit · <a href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/ux_storybook.html?v=4" target="_blank" rel="noopener">Prior Swarm Archive</a>
+        Global Voice & Avatar Clones configured once in Clones · Drag on either screen to draw an arrow · Double-click to label · <a href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/ux_storybook.html?v=4" target="_blank" rel="noopener">Swarm Archive (12 Docs)</a>
       </div>
     </div>
 
@@ -1289,12 +1315,21 @@
         const changesBullets = (step.changes || [])
           .map(item => `<li>${escapeHtml(item)}</li>`)
           .join("");
+        const gapsBullets = (step.unfinishedGaps || [])
+          .map(item => `<li>${escapeHtml(item)}</li>`)
+          .join("");
+        const auditSectionHtml = (gapsBullets || step.verifiedInHead) ? `
+          <div class="audit-divider"></div>
+          ${gapsBullets ? `<h4 class="audit-subhead">Unfinished Swarm & Runtime Gaps in HEAD</h4><ul class="audit-gaps-list">${gapsBullets}</ul>` : ""}
+          ${step.verifiedInHead ? `<div class="audit-verified-note">Verified in HEAD: ${escapeHtml(step.verifiedInHead)}</div>` : ""}
+        ` : "";
 
         const fixCardHtml = step.suggestedFix ? `
           <div class="fix-box">
             <h3>Proposed Fix — ${escapeHtml(step.suggestedFix.title)}</h3>
             ${changesBullets ? `<ul class="changes-list">${changesBullets}</ul>` : `<p>${escapeHtml(step.suggestedFix.summary)}</p>`}
             <button type="button" class="btn btn-primary" data-apply-fix="${step.id}">Apply Fix with Antigravity</button>
+            ${auditSectionHtml}
           </div>
         ` : "";
 

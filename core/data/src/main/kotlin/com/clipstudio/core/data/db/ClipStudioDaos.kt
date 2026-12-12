@@ -42,6 +42,18 @@ interface ClipProjectDao {
   @Query("DELETE FROM clip_projects WHERE id = :clipId")
   suspend fun deleteClip(clipId: String)
 
+  @Query("UPDATE clip_projects SET trimStartMs = :startMs, trimEndMs = :endMs, updatedAtEpochMs = :updatedAt WHERE id = :clipId")
+  suspend fun updateClipTrimRange(clipId: String, startMs: Long, endMs: Long, updatedAt: Long)
+
+  @Query("UPDATE clip_projects SET playbackSpeed = :playbackSpeed, updatedAtEpochMs = :updatedAt WHERE id = :clipId")
+  suspend fun updateClipPlaybackSpeed(clipId: String, playbackSpeed: Float, updatedAt: Long)
+
+  @Query("UPDATE clip_projects SET avatarStyle = :avatarStyle, updatedAtEpochMs = :updatedAt WHERE id = :clipId")
+  suspend fun updateClipAvatarStyle(clipId: String, avatarStyle: String, updatedAt: Long)
+
+  @Query("UPDATE clip_projects SET status = :status, updatedAtEpochMs = :updatedAt WHERE id = :clipId")
+  suspend fun updateClipStatus(clipId: String, status: String, updatedAt: Long)
+
   @Query("UPDATE story_beats SET voiceoverPath = :voiceoverPath WHERE id = :beatId")
   suspend fun updateBeatVoiceover(beatId: String, voiceoverPath: String?)
 
@@ -96,6 +108,9 @@ interface RenderJobDao {
 
   @Query("DELETE FROM render_jobs WHERE id = :jobId")
   suspend fun deleteJob(jobId: String)
+
+  @Query("DELETE FROM render_jobs WHERE clipId = :clipId")
+  suspend fun deleteJobsForClip(clipId: String)
 }
 
 @Dao
@@ -116,7 +131,20 @@ interface LlmModelDao {
   suspend fun upsertModel(model: LlmModelEntity)
 
   @Query("UPDATE llm_models SET isSelected = (id = :modelId)")
-  suspend fun selectModel(modelId: String)
+  suspend fun setSelectedModelFlag(modelId: String)
+
+  @Transaction
+  suspend fun selectModel(modelId: String) {
+    if (getModel(modelId) != null) {
+      setSelectedModelFlag(modelId)
+    }
+  }
+
+  @Query("SELECT COUNT(*) FROM llm_models WHERE isSelected = 1")
+  suspend fun countSelectedModels(): Int
+
+  @Query("UPDATE llm_models SET status = 'INSTALLED' WHERE status = 'LOADED' AND id != :activeModelId")
+  suspend fun demoteOtherLoadedModels(activeModelId: String)
 
   @Query(
     """

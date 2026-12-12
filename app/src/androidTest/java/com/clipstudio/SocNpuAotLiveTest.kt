@@ -166,4 +166,25 @@ class SocNpuAotLiveTest {
       harness.unloadRuntime()
     }
   }
+
+  @Test
+  fun allElevenMediaTekMt6991ModelsExecuteOnHardwareNpu() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val registry = ModelHarnessRegistry(context)
+    if (registry.detectDeviceSocFamily() != DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991) {
+      return
+    }
+    val results = com.clipstudio.core.ml.harness.SocNpuSmokeRunner.runAllMt6991Checks(
+      rawLibDir = context.applicationInfo.nativeLibraryDir,
+      modelsRoot = registry.sideloadModelsRoot().absolutePath,
+      cacheRoot = File(context.codeCacheDir, "mt6991_11_suite"),
+    )
+    assertEquals(11, results.size)
+    val failures = results.filter { !it.passed }
+    assertTrue(
+      "MT6991 models failed hardware NPU check: " +
+        failures.joinToString { "${it.fileName}: ${it.detail}" },
+      failures.isEmpty(),
+    )
+  }
 }

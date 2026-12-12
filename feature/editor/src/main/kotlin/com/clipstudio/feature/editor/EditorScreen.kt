@@ -147,6 +147,9 @@ fun EditorScreenContent(
   onToggleBurnInLowerThird: (Boolean) -> Unit = { enabled ->
     onIntent(EditorIntent.SetBurnInLowerThird(enabled))
   },
+  onToggleAutoCaptions: (Boolean) -> Unit = { enabled ->
+    onIntent(EditorIntent.SetAutoCaptions(enabled))
+  },
 ) {
   val context = LocalContext.current
 
@@ -559,15 +562,20 @@ fun EditorScreenContent(
             onCommitTrim = { onIntent(EditorIntent.CommitTrimRange) },
             onOpenBroll = { onOpenBroll(clipId) },
             waveformPeaks = uiState.waveformPeaks,
+            showTimelineEditIcons = singleExportPlacement,
           )
         }
 
         uiState.statusMessage?.let { msg ->
+          val looksLikeError = msg.contains("error", ignoreCase = true) ||
+            msg.contains("fail", ignoreCase = true) ||
+            msg.contains("missing", ignoreCase = true) ||
+            msg.contains("unable", ignoreCase = true)
           item {
             Text(
               text = msg,
               style = MaterialTheme.typography.bodySmall,
-              color = StudioSuccess,
+              color = if (looksLikeError) MaterialTheme.colorScheme.error else StudioSuccess,
             )
           }
         }
@@ -590,6 +598,7 @@ fun EditorScreenContent(
         uiState = uiState,
         showSheetCaptionSwitch = showSheetCaptionSwitch,
         onToggleBurnInLowerThird = onToggleBurnInLowerThird,
+        onToggleAutoCaptions = onToggleAutoCaptions,
         onSelectResolution = { res -> onIntent(EditorIntent.SelectResolution(res)) },
         onSelectFrameRate = { fps -> onIntent(EditorIntent.SelectFrameRate(fps)) },
         onDismiss = { onIntent(EditorIntent.SetExportSheetVisible(false)) },
@@ -736,6 +745,7 @@ private fun EditorExportModalSheet(
   uiState: EditorUiState,
   showSheetCaptionSwitch: Boolean = false,
   onToggleBurnInLowerThird: (Boolean) -> Unit = {},
+  onToggleAutoCaptions: (Boolean) -> Unit = {},
   onSelectResolution: (ExportResolution) -> Unit,
   onSelectFrameRate: (ExportFrameRate) -> Unit,
   onDismiss: () -> Unit,
@@ -765,7 +775,8 @@ private fun EditorExportModalSheet(
       val voicedTracks = plan?.voicedSegmentCount ?: uiState.voicedBeatCount
       val videoLabel = when {
         uiState.hasSourceVideo -> "Source Video"
-        uiState.avatarEnrolledOnDisk -> "Animated Avatar"
+        uiState.avatarEnrolledOnDisk && (uiState.dittoAnimatedExportReady || voicedTracks > 0) -> "Animated Avatar"
+        uiState.avatarEnrolledOnDisk -> "Avatar Portrait"
         else -> "Studio Stage"
       }
       val speedText = if (uiState.playerState.playbackSpeed == 1f) "1x" else "${uiState.playerState.playbackSpeed}x"
@@ -811,6 +822,21 @@ private fun EditorExportModalSheet(
               androidx.compose.material3.Switch(
                 checked = uiState.burnInLowerThird,
                 onCheckedChange = onToggleBurnInLowerThird,
+              )
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Word-synced auto captions",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              androidx.compose.material3.Switch(
+                checked = uiState.autoCaptionsEnabled,
+                onCheckedChange = onToggleAutoCaptions,
               )
             }
           } else {

@@ -116,6 +116,7 @@ sealed interface EditorIntent {
   data class SelectResolution(val resolution: ExportResolution) : EditorIntent
   data class SelectFrameRate(val frameRate: ExportFrameRate) : EditorIntent
   data class SetBurnInLowerThird(val enabled: Boolean) : EditorIntent
+  data class SetAutoCaptions(val enabled: Boolean) : EditorIntent
   data class UpdateBeats(val beats: List<StoryBeat>) : EditorIntent
   data object EnqueueRender : EditorIntent
   data object ClearMessage : EditorIntent
@@ -264,6 +265,12 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(burnInLowerThird = intent.enabled) }
         viewModelScope.launch {
           settingsRepository.setBurnInLowerThird(intent.enabled)
+        }
+      }
+      is EditorIntent.SetAutoCaptions -> {
+        _uiState.update { it.copy(autoCaptionsEnabled = intent.enabled) }
+        viewModelScope.launch {
+          settingsRepository.setAutoCaptions(intent.enabled)
         }
       }
       is EditorIntent.UpdateBeats -> updateBeats(intent.beats)

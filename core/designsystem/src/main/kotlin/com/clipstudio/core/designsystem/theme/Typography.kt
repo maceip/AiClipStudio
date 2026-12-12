@@ -8,24 +8,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.clipstudio.core.designsystem.R
 
+// Bundled font assets are static Regular (400) TTFs; register only Normal weight so Android
+// synthesizes bold/semibold weights instead of flattening FontWeight.Bold to 400.
 val DisplayFontFamily = FontFamily(
   Font(R.font.space_grotesk, FontWeight.Normal),
-  Font(R.font.space_grotesk, FontWeight.Medium),
-  Font(R.font.space_grotesk, FontWeight.SemiBold),
-  Font(R.font.space_grotesk, FontWeight.Bold),
 )
 
 val BodyFontFamily = FontFamily(
   Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-  Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-  Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-  Font(R.font.plus_jakarta_sans, FontWeight.Bold),
 )
 
 val MonoFontFamily = FontFamily(
   Font(R.font.jetbrains_mono, FontWeight.Normal),
-  Font(R.font.jetbrains_mono, FontWeight.Medium),
-  Font(R.font.jetbrains_mono, FontWeight.Bold),
 )
 
 val ClipStudioTypography = Typography(

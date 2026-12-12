@@ -218,10 +218,31 @@ class StudioPreferencesDataStore @Inject constructor(
   }
 
   suspend fun updateSpeechEngine(engine: SpeechEnginePreference) {
-    context.studioDataStore.edit { it[Keys.SPEECH_ENGINE] = engine.name }
+    context.studioDataStore.edit { prefs ->
+      prefs[Keys.SPEECH_ENGINE] = engine.name
+      val currentBundle = prefs[Keys.SELECTED_VOICE_BUNDLE_ID]
+      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = when (engine) {
+        SpeechEnginePreference.SYSTEM_TTS -> "system-tts"
+        SpeechEnginePreference.MING_3_0 -> "audio-tts-ming"
+        SpeechEnginePreference.QWEN3_TTS -> {
+          if (currentBundle == "qwen3-tts-1.7b-litert") currentBundle else "audio-tts-qwen3-0.6b"
+        }
+      }
+    }
   }
 
   suspend fun updateSelectedVoiceBundleId(bundleId: String) {
-    context.studioDataStore.edit { it[Keys.SELECTED_VOICE_BUNDLE_ID] = bundleId }
+    context.studioDataStore.edit { prefs ->
+      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = bundleId
+      val syncedEngine = when {
+        bundleId == "system-tts" -> SpeechEnginePreference.SYSTEM_TTS
+        bundleId == "audio-tts-ming" -> SpeechEnginePreference.MING_3_0
+        bundleId.contains("qwen3", ignoreCase = true) -> SpeechEnginePreference.QWEN3_TTS
+        else -> null
+      }
+      if (syncedEngine != null) {
+        prefs[Keys.SPEECH_ENGINE] = syncedEngine.name
+      }
+    }
   }
 }

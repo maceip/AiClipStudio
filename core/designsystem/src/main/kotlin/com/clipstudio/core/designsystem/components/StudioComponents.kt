@@ -7,6 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1500,9 +1503,11 @@ fun StudioAsyncTaskRow(
       }
       if (safeProgress != null) {
         val percent = (safeProgress * 100f).roundToInt()
-        StatusPill(
+        Text(
           text = "$percent%",
-          accentColor = studioInfoAccent(),
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = studioInfoAccent(),
         )
       }
     }
@@ -1652,7 +1657,7 @@ fun WaveformVisualizer(
     .fillMaxWidth()
     .height(56.dp),
 ) {
-  Canvas(modifier = modifier) {
+  Canvas(modifier = modifier.clipToBounds()) {
     if (amplitudes.isEmpty()) {
       val lineH = 2.dp.toPx()
       drawRoundRect(
@@ -1663,17 +1668,21 @@ fun WaveformVisualizer(
       )
       return@Canvas
     }
+    if (size.width <= 0f || size.height <= 0f) return@Canvas
     val samples = amplitudes
     val barCount = samples.size.coerceAtLeast(1)
-    val gap = 4.dp.toPx()
-    val totalGap = gap * (barCount - 1)
-    val barWidth = ((size.width - totalGap) / barCount).coerceAtLeast(2.dp.toPx())
+    val step = size.width / barCount.toFloat()
+    val maxGap = 4.dp.toPx()
+    val gap = minOf(maxGap, step * 0.38f)
+    val barWidth = (step - gap).coerceAtLeast(1.dp.toPx().coerceAtMost(step))
+    val totalDrawnWidth = barCount * barWidth + (barCount - 1) * gap
+    val startOffset = ((size.width - totalDrawnWidth) / 2f).coerceAtLeast(0f)
     val centerY = size.height / 2f
 
     samples.forEachIndexed { index, rawAmp ->
       val amp = rawAmp.coerceIn(0.08f, 1f)
       val barHeight = size.height * amp
-      val x = index * (barWidth + gap)
+      val x = startOffset + index * (barWidth + gap)
       val ratio = index.toFloat() / barCount.toFloat()
       val color = if (ratio <= progressFraction) activeColor else inactiveColor
       drawRoundRect(
@@ -1720,6 +1729,7 @@ fun <T> StudioUnderlineTabBar(
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
         .selectableGroup(),
       horizontalArrangement = Arrangement.spacedBy(22.dp),
       verticalAlignment = Alignment.CenterVertically,

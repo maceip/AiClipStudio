@@ -98,6 +98,7 @@ class SettingsViewModel @Inject constructor(
   fun downloadUpdate(release: AppUpdateReleaseInfo) = viewModelScope.launch {
     appUpdateManager.downloadAndPrepareInstall(release)
   }
+  fun cancelUpdateDownload() = appUpdateManager.cancelDownload()
 
   fun refreshInstallPermission() = appUpdateManager.refreshInstallPermissionState()
   fun canInstallPackages(): Boolean = appUpdateManager.canInstallPackages()
@@ -198,6 +199,7 @@ fun SettingsScreen(
     onUpdateAction = {
       when (val st = updateState) {
         is AppUpdateState.UpdateAvailable -> viewModel.downloadUpdate(st.release)
+        is AppUpdateState.Downloading -> viewModel.cancelUpdateDownload()
         is AppUpdateState.PermissionRequired -> {
           unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
         }
@@ -207,6 +209,7 @@ fun SettingsScreen(
     },
     onSelectSpeechEngine = viewModel::setSpeechEngine,
     onSelectDefaultResolution = viewModel::setDefaultResolution,
+    onToggleAutoCaptions = viewModel::setAutoCaptions,
     onTestSelectedSpeechEngine = auditionSelectedSpeechEngine,
   )
 }
@@ -221,6 +224,7 @@ fun SettingsScreenContent(
   onUpdateAction: () -> Unit = {},
   onSelectSpeechEngine: (SpeechEnginePreference) -> Unit = {},
   onSelectDefaultResolution: (ExportResolution) -> Unit = {},
+  onToggleAutoCaptions: (Boolean) -> Unit = {},
   showSpeechTestAction: Boolean = false,
   onTestSelectedSpeechEngine: () -> Unit = {},
 ) {
@@ -456,6 +460,23 @@ fun SettingsScreenContent(
               onSelect = onSelectDefaultResolution,
               testTagPrefix = "settings_export_aspect",
             )
+            if (showSpeechTestAction) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Word-synced auto captions",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                androidx.compose.material3.Switch(
+                  checked = settings.autoCaptionsEnabled,
+                  onCheckedChange = onToggleAutoCaptions,
+                )
+              }
+            }
           }
         }
       }
