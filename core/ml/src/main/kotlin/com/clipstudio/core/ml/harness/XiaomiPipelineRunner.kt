@@ -2224,13 +2224,24 @@ object XiaomiPipelineRunner {
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
 
-    val enhancedBmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    val dstSide = 880
+    val enhancedBmp = Bitmap.createBitmap(dstSide, dstSide, Bitmap.Config.ARGB_8888)
     val src256 = IntArray(256 * 256)
     val prev256 = IntArray(256 * 256)
     val stab256 = IntArray(256 * 256)
     var hasPrev = false
-    val up512 = IntArray(512 * 512)
-    val sharp512 = IntArray(512 * 512)
+    val hR = FloatArray(256 * dstSide)
+    val hG = FloatArray(256 * dstSide)
+    val hB = FloatArray(256 * dstSide)
+    val upDst = IntArray(dstSide * dstSide)
+    val sharpDst = IntArray(dstSide * dstSide)
+    val lumDst = FloatArray(dstSide * dstSide)
+    val tmpDst = FloatArray(dstSide * dstSide)
+    val fineDst = FloatArray(dstSide * dstSide)
+    val medDst = FloatArray(dstSide * dstSide)
+    val tapIdx = IntArray(dstSide * 6)
+    val tapW = FloatArray(dstSide * 6)
+    buildLanczos3Table(256, dstSide, tapIdx, tapW)
     val nWaveBars = 48
     val smoothBars = FloatArray(nWaveBars) { 0f }
 
@@ -2264,8 +2275,8 @@ object XiaomiPipelineRunner {
               hasPrev = true
             }
             System.arraycopy(src256, 0, prev256, 0, src256.size)
-            upscale2xBicubicAndSharpen(stab256, up512, sharp512)
-            enhancedBmp.setPixels(sharp512, 0, 512, 0, 0, 512, 512)
+            upscaleLanczos3AndClarify(stab256, 256, dstSide, tapIdx, tapW, hR, hG, hB, upDst, lumDst, tmpDst, fineDst, medDst, sharpDst)
+            enhancedBmp.setPixels(sharpDst, 0, dstSide, 0, 0, dstSide, dstSide)
           }
 
           canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
@@ -2380,6 +2391,126 @@ object XiaomiPipelineRunner {
       runCatching { aCodec.stop(); aCodec.release() }
       if (muxerStarted) runCatching { muxer.stop() }
       runCatching { muxer.release() }
+    }
+  }
+
+  private fun buildLanczos3Table(srcSize: Int, dstSize: Int, tapIdx: IntArray, tapW: FloatArray) {
+    val scale = srcSize.toDouble() / dstSize.toDouble()
+    for (d in 0 until dstSize) {
+      val center = (d + 0.5) * scale - 0.5
+      val left = kotlin.math.floor(center).toInt() - 2
+      var sum = 0.0
+      val base = d * 6
+      for (k in 0 until 6) {
+        val s = left + k
+        val ax = abs(center - s)
+        val w = when {
+          ax < 1e-8 -> 1.0
+          ax >= 3.0 -> 0.0
+          else -> {
+            val pix = Math.PI * ax
+            val pix3 = pix / 3.0
+            (kotlin.math.sin(pix) / pix) * (kotlin.math.sin(pix3) / pix3)
+          }
+        }
+        tapIdx[base + k] = s.coerceIn(0, srcSize - 1)
+        tapW[base + k] = w.toFloat()
+        sum += w
+      }
+      if (sum > 1e-9) {
+        val inv = (1.0 / sum).toFloat()
+        for (k in 0 until 6) tapW[base + k] *= inv
+      }
+    }
+  }
+
+  private fun upscaleLanczos3AndClarify(
+    srcPx: IntArray,
+    srcSize: Int,
+    dstSize: Int,
+    tapIdx: IntArray,
+    tapW: FloatArray,
+    hR: FloatArray,
+    hG: FloatArray,
+    hB: FloatArray,
+    upPx: IntArray,
+    lum: FloatArray,
+    tmp1: FloatArray,
+    blurFine: FloatArray,
+    blurMed: FloatArray,
+    dstPx: IntArray,
+  ) {
+    for (y in 0 until srcSize) {
+      val sRow = y * srcSize
+      val hRow = y * dstSize
+      for (dx in 0 until dstSize) {
+        val tb = dx * 6
+        var r = 0f; var g = 0f; var b = 0f
+        for (k in 0 until 6) {
+          val px = srcPx[sRow + tapIdx[tb + k]]
+          val w = tapW[tb + k]
+          r += ((px shr 16) and 0xFF) * w
+          g += ((px shr 8) and 0xFF) * w
+          b += (px and 0xFF) * w
+        }
+        hR[hRow + dx] = r; hG[hRow + dx] = g; hB[hRow + dx] = b
+      }
+    }
+    for (dy in 0 until dstSize) {
+      val tb = dy * 6
+      val r0 = tapIdx[tb] * dstSize; val w0 = tapW[tb]
+      val r1 = tapIdx[tb + 1] * dstSize; val w1 = tapW[tb + 1]
+      val r2 = tapIdx[tb + 2] * dstSize; val w2 = tapW[tb + 2]
+      val r3 = tapIdx[tb + 3] * dstSize; val w3 = tapW[tb + 3]
+      val r4 = tapIdx[tb + 4] * dstSize; val w4 = tapW[tb + 4]
+      val r5 = tapIdx[tb + 5] * dstSize; val w5 = tapW[tb + 5]
+      val dRow = dy * dstSize
+      for (dx in 0 until dstSize) {
+        val rv = (hR[r0 + dx] * w0 + hR[r1 + dx] * w1 + hR[r2 + dx] * w2 + hR[r3 + dx] * w3 + hR[r4 + dx] * w4 + hR[r5 + dx] * w5).toInt().coerceIn(0, 255)
+        val gv = (hG[r0 + dx] * w0 + hG[r1 + dx] * w1 + hG[r2 + dx] * w2 + hG[r3 + dx] * w3 + hG[r4 + dx] * w4 + hG[r5 + dx] * w5).toInt().coerceIn(0, 255)
+        val bv = (hB[r0 + dx] * w0 + hB[r1 + dx] * w1 + hB[r2 + dx] * w2 + hB[r3 + dx] * w3 + hB[r4 + dx] * w4 + hB[r5 + dx] * w5).toInt().coerceIn(0, 255)
+        upPx[dRow + dx] = (0xFF shl 24) or (rv shl 16) or (gv shl 8) or bv
+        lum[dRow + dx] = 0.299f * rv + 0.587f * gv + 0.114f * bv
+      }
+    }
+    separableBoxBlur(lum, tmp1, blurFine, dstSize, radius = 2)
+    separableBoxBlur(blurFine, tmp1, blurMed, dstSize, radius = 3)
+    val total = dstSize * dstSize
+    for (i in 0 until total) {
+      val dFine = lum[i] - blurFine[i]
+      val dMed = lum[i] - blurMed[i]
+      val mask = ((abs(dFine) - 1.8f) / 3.0f).coerceIn(0f, 1f)
+      val delta = (0.85f * dFine * mask + 0.22f * dMed).coerceIn(-22f, 22f).toInt()
+      if (delta == 0) {
+        dstPx[i] = upPx[i]
+      } else {
+        val c = upPx[i]
+        val nr = (((c shr 16) and 0xFF) + delta).coerceIn(0, 255)
+        val ng = (((c shr 8) and 0xFF) + delta).coerceIn(0, 255)
+        val nb = ((c and 0xFF) + delta).coerceIn(0, 255)
+        dstPx[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+      }
+    }
+  }
+
+  private fun separableBoxBlur(src: FloatArray, tmp: FloatArray, dst: FloatArray, n: Int, radius: Int) {
+    val inv = 1f / (2 * radius + 1)
+    for (y in 0 until n) {
+      val row = y * n
+      var sum = src[row] * (radius + 1)
+      for (k in 1..radius) sum += src[row + k.coerceAtMost(n - 1)]
+      for (x in 0 until n) {
+        tmp[row + x] = sum * inv
+        sum += src[row + (x + radius + 1).coerceAtMost(n - 1)] - src[row + (x - radius).coerceAtLeast(0)]
+      }
+    }
+    for (x in 0 until n) {
+      var sum = tmp[x] * (radius + 1)
+      for (k in 1..radius) sum += tmp[k.coerceAtMost(n - 1) * n + x]
+      for (y in 0 until n) {
+        dst[y * n + x] = sum * inv
+        sum += tmp[(y + radius + 1).coerceAtMost(n - 1) * n + x] - tmp[(y - radius).coerceAtLeast(0) * n + x]
+      }
     }
   }
 
