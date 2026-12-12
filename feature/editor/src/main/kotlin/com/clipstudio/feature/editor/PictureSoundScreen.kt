@@ -104,6 +104,8 @@ fun PictureSoundScreenContent(
 ) {
   val colors = studioColors()
   val session = uiState.session
+  // The session owns the operation of the edit in flight, so every step presents the same record.
+  val state = uiState.copy(operation = uiState.operation ?: session.operation)
   Column(
     modifier = modifier
       .fillMaxSize()
@@ -114,38 +116,40 @@ fun PictureSoundScreenContent(
       .testTag("picture_sound_screen"),
     verticalArrangement = Arrangement.spacedBy(StudioSpace.s20),
   ) {
-    Composition(session, uiState, "picture")
+    Composition(session, state, "picture")
 
     when (uiState.step) {
-      PictureSoundStep.VISUAL -> VisualState(uiState, onIntent)
-      PictureSoundStep.SOURCE -> SourceState(uiState, onIntent)
-      PictureSoundStep.IMPORT -> ImportState(uiState, onIntent)
-      PictureSoundStep.CAPTURE -> CaptureState(uiState, onIntent)
-      PictureSoundStep.GENERATE -> GenerateState(uiState, onIntent)
-      PictureSoundStep.TRIM -> TrimState(uiState, onIntent)
-      PictureSoundStep.PLACE -> PlaceState(uiState, onIntent)
-      PictureSoundStep.SNAP -> SnapState(uiState, onIntent)
-      PictureSoundStep.PRESENTER -> PresenterState(uiState, onIntent)
-      PictureSoundStep.HIDE -> HideState(uiState, onIntent)
-      PictureSoundStep.LAYOUTS -> LayoutsState(uiState, onIntent)
-      PictureSoundStep.POSITION -> PositionState(uiState, onIntent)
-      PictureSoundStep.MIX -> MixState(uiState, onIntent)
-      PictureSoundStep.SOUND -> SoundState(uiState, onIntent)
-      PictureSoundStep.TRANSITION -> TransitionState(uiState, onIntent)
-      PictureSoundStep.REVIEWCUT -> ReviewCutState(uiState, onIntent)
-      PictureSoundStep.OUTFIT -> OutfitState(uiState, onIntent)
-      PictureSoundStep.SCOPE -> ScopeState(uiState, onIntent)
-      PictureSoundStep.GRAPHIC -> GraphicState(uiState, onIntent)
-      PictureSoundStep.STYLE -> StyleState(uiState, onIntent)
-      PictureSoundStep.TICKER -> TickerState(uiState, onIntent)
-      PictureSoundStep.GTIME -> GTimeState(uiState, onIntent)
-      PictureSoundStep.LINKED -> LinkedState(uiState, onIntent)
-      PictureSoundStep.CAPTIONS -> CaptionsState(uiState, onIntent)
-      PictureSoundStep.CAPTIONTEXT -> CaptionTextState(uiState, onIntent)
-      PictureSoundStep.FRAME -> FrameState(uiState, onIntent)
+      PictureSoundStep.VISUAL -> VisualState(state, onIntent)
+      PictureSoundStep.SOURCE -> SourceState(state, onIntent)
+      PictureSoundStep.IMPORT -> ImportState(state, onIntent)
+      PictureSoundStep.CAPTURE -> CaptureState(state, onIntent)
+      PictureSoundStep.GENERATE -> GenerateState(state, onIntent)
+      PictureSoundStep.TRIM -> TrimState(state, onIntent)
+      PictureSoundStep.PLACE -> PlaceState(state, onIntent)
+      PictureSoundStep.SNAP -> SnapState(state, onIntent)
+      PictureSoundStep.PRESENTER -> PresenterState(state, onIntent)
+      PictureSoundStep.HIDE -> HideState(state, onIntent)
+      PictureSoundStep.LAYOUTS -> LayoutsState(state, onIntent)
+      PictureSoundStep.POSITION -> PositionState(state, onIntent)
+      PictureSoundStep.MIX -> MixState(state, onIntent)
+      PictureSoundStep.SOUND -> SoundState(state, onIntent)
+      PictureSoundStep.TRANSITION -> TransitionState(state, onIntent)
+      PictureSoundStep.REVIEWCUT -> ReviewCutState(state, onIntent)
+      PictureSoundStep.OUTFIT -> OutfitState(state, onIntent)
+      PictureSoundStep.SCOPE -> ScopeState(state, onIntent)
+      PictureSoundStep.GRAPHIC -> GraphicState(state, onIntent)
+      PictureSoundStep.STYLE -> StyleState(state, onIntent)
+      PictureSoundStep.TICKER -> TickerState(state, onIntent)
+      PictureSoundStep.GTIME -> GTimeState(state, onIntent)
+      PictureSoundStep.LINKED -> LinkedState(state, onIntent)
+      PictureSoundStep.CAPTIONS -> CaptionsState(state, onIntent)
+      PictureSoundStep.CAPTIONTEXT -> CaptionTextState(state, onIntent)
+      PictureSoundStep.FRAME -> FrameState(state, onIntent)
     }
 
-    if (session.message != null) {
+    // A confirmation belongs to the operation record, which also offers Undo. Refusals have no
+    // record, so they are shown here.
+    if (session.message != null && session.operation == null) {
       Text(
         text = session.message,
         style = StudioType.helper,
@@ -154,9 +158,44 @@ fun PictureSoundScreenContent(
       )
     }
 
-    if (uiState.returnLabel != null) {
+    // After persistence the creator can undo the last edit or read the history of this project.
+    if (session.ledger.transactions.isNotEmpty()) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+      ) {
+        // The operation record already offers Undo while its confirmation is on screen.
+        if (session.operation?.allowedActions?.contains(OperationAction.UNDO) != true) {
+          StudioTextAction(
+            label = "Undo",
+            onClick = { onIntent(PictureSoundIntent.Undo) },
+            testTag = "picture_undo",
+          )
+        }
+        StudioTextAction(
+          label = if (session.historyOpen) "Close history" else "History",
+          onClick = { onIntent(PictureSoundIntent.History) },
+          testTag = "picture_history",
+        )
+      }
+    }
+
+    if (session.historyOpen) {
+      session.ledger.transactions.reversed().forEach { transaction ->
+        val receipt = session.ledger.receiptFor(transaction.requestId)
+        Text(
+          text = "Revision " + transaction.revision + " · " + (receipt?.operation ?: "edit") +
+            " · " + transaction.actor.name.lowercase(),
+          style = StudioType.helper,
+          color = colors.muted,
+          modifier = Modifier.testTag("picture_history_" + transaction.id),
+        )
+      }
+    }
+
+    if (state.returnLabel != null) {
       StudioReturnAction(
-        returnLabel = uiState.returnLabel,
+        returnLabel = state.returnLabel,
         onReturn = { onIntent(PictureSoundIntent.NamedReturn) },
         testTag = "picture_return",
       )
@@ -535,11 +574,80 @@ private fun TrimState(uiState: PictureSoundUiState, onIntent: (PictureSoundInten
     modifier = Modifier.testTag("trim_not_yet"),
   )
 
+  // The source seconds are set here. Without a saved video there is nothing to trim.
+  val asset = session.state.asset(session.import.assetId.orEmpty())
+  val durationUs = asset?.durationUs ?: 0L
+  val inUs = trim?.startUs ?: 23_000_000L
+  val outUs = trim?.endUs ?: 29_000_000L
+  val second = 1_000_000L
+
+  if (asset == null) {
+    Text(
+      text = "Choose a video first.",
+      style = StudioType.helper,
+      color = colors.muted,
+      modifier = Modifier.testTag("trim_needs_video"),
+    )
+  } else {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = "In " + formatClock(inUs),
+        style = StudioType.time,
+        color = colors.ink,
+        modifier = Modifier.testTag("trim_in_value"),
+      )
+      StudioTextAction(
+        label = "Earlier",
+        onClick = { onIntent(PictureSoundIntent.ChooseSourceSeconds((inUs - second).coerceAtLeast(0L), outUs)) },
+        enabled = inUs - second >= 0L,
+        testTag = "trim_in_earlier",
+      )
+      StudioTextAction(
+        label = "Later",
+        onClick = { onIntent(PictureSoundIntent.ChooseSourceSeconds(inUs + second, outUs)) },
+        enabled = inUs + second < outUs,
+        testTag = "trim_in_later",
+      )
+    }
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = "Out " + formatClock(outUs),
+        style = StudioType.time,
+        color = colors.ink,
+        modifier = Modifier.testTag("trim_out_value"),
+      )
+      StudioTextAction(
+        label = "Earlier",
+        onClick = { onIntent(PictureSoundIntent.ChooseSourceSeconds(inUs, outUs - second)) },
+        enabled = outUs - second > inUs,
+        testTag = "trim_out_earlier",
+      )
+      StudioTextAction(
+        label = "Later",
+        onClick = { onIntent(PictureSoundIntent.ChooseSourceSeconds(inUs, (outUs + second).coerceAtMost(durationUs))) },
+        enabled = outUs + second <= durationUs,
+        testTag = "trim_out_later",
+      )
+    }
+  }
+
   StudioPrimaryAction(
     label = "Place in clip",
     onClick = { onIntent(PictureSoundIntent.PlaceInClip) },
     operation = uiState.operation,
-    unavailableReason = if (trim == null) "Drag the source handles first." else null,
+    unavailableReason = when {
+      asset == null -> "Choose a video first."
+      trim == null -> "Choose the source seconds first."
+      else -> null
+    },
     onOperationAction = { onIntent(PictureSoundIntent.Operation(it)) },
     testTag = "trim_place",
   )

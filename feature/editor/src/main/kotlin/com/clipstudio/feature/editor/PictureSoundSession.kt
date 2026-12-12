@@ -539,6 +539,9 @@ data class PictureSoundSession(
 
   // ---- history ----------------------------------------------------------------------------------
 
+  /** Dismisses the confirmation of a finished operation. Nothing is undone. */
+  fun dismissOperation(): PictureSoundSession = copy(operation = null, message = null)
+
   fun openHistory(): PictureSoundSession = copy(historyOpen = true)
 
   fun closeHistory(): PictureSoundSession = copy(historyOpen = false)

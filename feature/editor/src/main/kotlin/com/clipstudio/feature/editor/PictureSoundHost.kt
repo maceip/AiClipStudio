@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.model.ClipProject
+import com.clipstudio.core.model.OperationAction
 import com.clipstudio.core.model.OperationPhase
 import com.clipstudio.core.model.OperationRecord
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -251,9 +252,15 @@ class PictureSoundViewModel @Inject constructor(
         PictureSoundIntent.Apply -> session.apply()
         PictureSoundIntent.CancelProposal -> session.cancelProposal()
         PictureSoundIntent.Undo -> session.undo(session.ledger.transactions.lastOrNull()?.id.orEmpty())
-        PictureSoundIntent.History -> session.openHistory()
+        PictureSoundIntent.History ->
+          if (session.historyOpen) session.closeHistory() else session.openHistory()
         PictureSoundIntent.NamedReturn, PictureSoundIntent.BackToEdit -> session
-        is PictureSoundIntent.Operation -> session
+        is PictureSoundIntent.Operation -> when (intent.action) {
+          OperationAction.UNDO -> session.undo(session.ledger.transactions.lastOrNull()?.id.orEmpty())
+          OperationAction.DISMISS -> session.dismissOperation()
+          OperationAction.CANCEL -> session.cancelProposal()
+          else -> session
+        }
       }
       state.copy(picture = next)
     }
@@ -388,7 +395,10 @@ fun ClipEditorHost(
       ClipEditorTools(
         onBack = onNavigateBack,
         onExport = { exportViewModel.onIntent(EditorIntent.SetExportSheetVisible(true)) },
-        onPictureSound = { surface = EditorSurface.PICTURE_SOUND },
+        onPictureSound = {
+          applySpeechSelection(pictureViewModel, pictureState.picture, speechState.speech)
+          surface = EditorSurface.PICTURE_SOUND
+        },
         onVoice = { onOpenVoice(clipId) },
         onAvatar = { onOpenAvatar(clipId) },
         onBroll = { onOpenBroll(clipId) },
@@ -510,4 +520,28 @@ fun ClipEditorTools(
       )
     }
   }
+}
+
+/**
+ * Carries the word selection of the speech editor into the picture and sound surface.
+ *
+ * Both selections are character offsets inside one sentence's caption, so the same range is used.
+ * The sentence is matched by the words the active performance says, because the two surfaces build
+ * their sentence ids independently.
+ */
+private fun applySpeechSelection(
+  pictureViewModel: PictureSoundViewModel,
+  picture: PictureSoundSession?,
+  speech: SpeechEditingSession?,
+) {
+  val selection = speech?.selection ?: return
+  if (selection.isEmpty) return
+  val captions = picture?.state?.captionText ?: return
+  val spoken = speech.activeCaption(selection.sentenceId)
+  val sentenceId = captions.entries.firstOrNull { entry -> entry.value == spoken }?.key
+    ?: captions.entries.firstOrNull { entry -> entry.key == selection.sentenceId }?.key
+    ?: return
+  pictureViewModel.onPictureIntent(
+    PictureSoundIntent.SelectWords(sentenceId, selection.start, selection.end),
+  )
 }
