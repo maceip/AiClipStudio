@@ -608,7 +608,8 @@ class LiteRtAudioGenHarness @Inject constructor(
               require(audioRms >= 0.001 && peak >= 0.005f) {
                 "Speech synthesis produced silent audio — re-record a clear voice sample in Clones and try again."
               }
-              PcmAudioResampler.writePcm16MonoWav(outWav, HostMath.SAMPLE_RATE, samples)
+              val mastered = PcmAudioResampler.masterBroadcastSpeech(samples, HostMath.SAMPLE_RATE)
+              PcmAudioResampler.writePcm16MonoWav(outWav, HostMath.SAMPLE_RATE, mastered)
               val decoded = PcmAudioResampler.parsePcm16MonoWav(outWav)
               Result.success(
                 AudioSynthesisResult(

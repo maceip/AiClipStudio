@@ -159,4 +159,78 @@ object PcmAudioResampler {
     }
     return windows
   }
+
+  /**
+   * Studio broadcast speech mastering applied to synthesized voiceover beats:
+   *  - 75 Hz high-pass filter (removes DC offset & sub-bass rumble)
+   *  - +1.8 dB @ 3.2 kHz peaking presence shelf (crisp vocal intelligibility)
+   *  - Consistent broadcast RMS leveling (0.145) + soft-knee limiter (-1 dBFS) + 10 ms de-click fades
+   */
+  fun masterBroadcastSpeech(samples: FloatArray, sampleRateHz: Int): FloatArray {
+    if (samples.isEmpty() || sampleRateHz <= 0) return samples.copyOf()
+    val rc = 1.0 / (2.0 * Math.PI * 75.0)
+    val dt = 1.0 / sampleRateHz
+    val alpha = (rc / (rc + dt)).toFloat()
+    val hp = FloatArray(samples.size)
+    var prevX = 0f
+    var prevY = 0f
+    for (i in samples.indices) {
+      val x = samples[i]
+      val y = alpha * (prevY + x - prevX)
+      hp[i] = y
+      prevX = x
+      prevY = y
+    }
+
+    val f0 = 3200.0
+    val q = 1.1
+    val dbGain = 1.8
+    val aAmp = Math.pow(10.0, dbGain / 40.0)
+    val w0 = 2.0 * Math.PI * f0 / sampleRateHz
+    val cosW = kotlin.math.cos(w0)
+    val sinW = kotlin.math.sin(w0)
+    val bwAlpha = sinW / (2.0 * q)
+    val a0 = 1.0 + bwAlpha / aAmp
+    val b0 = ((1.0 + bwAlpha * aAmp) / a0).toFloat()
+    val b1 = ((-2.0 * cosW) / a0).toFloat()
+    val b2 = ((1.0 - bwAlpha * aAmp) / a0).toFloat()
+    val a1 = ((-2.0 * cosW) / a0).toFloat()
+    val a2 = ((1.0 - bwAlpha / aAmp) / a0).toFloat()
+    val eq = FloatArray(hp.size)
+    var x1 = 0f
+    var x2 = 0f
+    var y1 = 0f
+    var y2 = 0f
+    var sumSq = 0.0
+    for (i in hp.indices) {
+      val x0 = hp[i]
+      val y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+      eq[i] = y0
+      sumSq += y0.toDouble() * y0.toDouble()
+      x2 = x1
+      x1 = x0
+      y2 = y1
+      y1 = y0
+    }
+
+    val curRms = kotlin.math.sqrt(sumSq / eq.size.coerceAtLeast(1)).coerceAtLeast(1e-5)
+    val gain = (0.145 / curRms).toFloat().coerceAtMost(8.0f)
+    val out = FloatArray(eq.size) { i ->
+      val v = eq[i] * gain
+      val av = kotlin.math.abs(v)
+      if (av <= 0.78f) {
+        v
+      } else {
+        val sign = if (v >= 0f) 1f else -1f
+        sign * (0.78f + 0.14f * kotlin.math.tanh(((av - 0.78f) / 0.14f).toDouble()).toFloat())
+      }
+    }
+    val fade = minOf((sampleRateHz * 0.010).toInt(), out.size / 4)
+    for (i in 0 until fade) {
+      val w = 0.5f * (1f - kotlin.math.cos(Math.PI * i / fade).toFloat())
+      out[i] *= w
+      out[out.size - 1 - i] *= w
+    }
+    return out
+  }
 }

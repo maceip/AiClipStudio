@@ -320,4 +320,22 @@ class MingAudioFrontendTest {
     val outPeak = quietOut.maxOf { kotlin.math.abs(it) }
     assertTrue("Expected normalized peak near 0.80, got $outPeak", outPeak in 0.75f..0.85f)
   }
+
+  @Test
+  fun masterBroadcastSpeechLevelsQuietSignalRemovesDcAndSoftLimitsPeaks() {
+    val sr = 44_100
+    val quietWithDc = FloatArray(sr) { i ->
+      (0.05 + 0.04 * kotlin.math.sin(2.0 * kotlin.math.PI * 300.0 * i / sr)).toFloat()
+    }
+    val mastered = PcmAudioResampler.masterBroadcastSpeech(quietWithDc, sr)
+    assertEquals(quietWithDc.size, mastered.size)
+    assertTrue(mastered.all { it.isFinite() })
+    val mean = mastered.drop(sr / 4).average()
+    assertTrue("Expected DC offset removed (< 0.01), got $mean", kotlin.math.abs(mean) < 0.01)
+    val rms = kotlin.math.sqrt(mastered.sumOf { it.toDouble() * it.toDouble() } / mastered.size)
+    assertTrue("Expected broadcast RMS near 0.14, got $rms", rms in 0.10..0.20)
+    val peak = mastered.maxOf { kotlin.math.abs(it) }
+    assertTrue("Expected soft-limited peak <= 0.94, got $peak", peak <= 0.94f)
+    assertEquals(0f, mastered.first(), 1e-5f)
+  }
 }
