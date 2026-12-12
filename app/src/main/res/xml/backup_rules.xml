@@ -6,8 +6,9 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="models" />
+    <exclude domain="file" path="avatar_models" />
+    <exclude domain="file" path="tts" />
+    <exclude domain="file" path="exports" />
+    <exclude domain="file" path="enrollments" />
 </full-backup-content>

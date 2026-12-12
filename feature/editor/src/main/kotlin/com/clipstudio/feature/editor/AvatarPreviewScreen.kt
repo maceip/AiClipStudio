@@ -583,7 +583,18 @@ class AvatarPreviewViewModel @Inject constructor(
             onProgress = { done, total ->
               if (total > 0) {
                 val pct = (done * 100 / total).coerceIn(0, 100)
-                _uiState.update { it.copy(dittoStatusMessage = "Rendering face · $pct% ($done/$total)") }
+                val liveBmp = if (done >= 1) {
+                  val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
+                  runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
+                } else {
+                  null
+                }
+                _uiState.update {
+                  it.copy(
+                    dittoDrivenBitmap = liveBmp ?: it.dittoDrivenBitmap,
+                    dittoStatusMessage = "Rendering face · $pct% ($done/$total)",
+                  )
+                }
               }
             },
           ).getOrElse { err ->
@@ -877,7 +888,7 @@ fun AvatarPreviewScreenContent(
   @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: () -> Unit = {},
   @Suppress("UNUSED_PARAMETER") onSelectAccelerator: (AvatarAccelerator) -> Unit = {},
   @Suppress("UNUSED_PARAMETER") onSelectStyle: (AvatarStyle) -> Unit = {},
-  @Suppress("UNUSED_PARAMETER") onSelectBeatForDitto: (String) -> Unit = {},
+  onSelectBeatForDitto: (String) -> Unit = {},
   onToggleCamera: () -> Unit = {},
   onCaptureSelfie: () -> Unit = {},
   onPickPhoto: () -> Unit = {},
@@ -887,6 +898,8 @@ fun AvatarPreviewScreenContent(
   @Suppress("UNUSED_PARAMETER") onPickPortraitVideo: () -> Unit = {},
   @Suppress("UNUSED_PARAMETER") onLoadTfliteModel: () -> Unit = {},
   @Suppress("UNUSED_PARAMETER") onToggleLipSyncPreview: () -> Unit = {},
+  showBeatTabsAndEditorAction: Boolean = false,
+  onOpenEditor: () -> Unit = {},
   portraitPlayerViewContent: (@Composable () -> Unit)? = null,
   cameraPreviewContent: (@Composable () -> Unit)? = null,
 ) {
@@ -1031,6 +1044,20 @@ fun AvatarPreviewScreenContent(
       }
 
       // Teleprompter card directly below Portrait Stage matching 6_talker_after.png
+      if (showBeatTabsAndEditorAction && !uiState.clip?.beats.isNullOrEmpty()) {
+        item {
+          val beats = uiState.clip!!.beats
+          val selectedBeat = beats.firstOrNull { it.id == uiState.selectedBeatId } ?: beats.first()
+          StudioUnderlineTabBar(
+            options = beats,
+            selectedOption = selectedBeat,
+            labelProvider = { beat -> "Beat ${beat.orderIndex + 1}" },
+            onSelect = { beat -> onSelectBeatForDitto(beat.id) },
+            testTagPrefix = "avatar_beat_tab",
+          )
+        }
+      }
+
       if (uiState.scriptWords.isNotEmpty() && !uiState.isCameraActive) {
         item {
           val windowStart = (uiState.activeWordIndex - 3).coerceAtLeast(0)
@@ -1112,18 +1139,42 @@ fun AvatarPreviewScreenContent(
 
       // Primary chartreuse CTA matching 6_talker_after.png
       item {
-        ExpressivePrimaryButton(
-          text = when {
-            ditto.isLoading -> "Loading…"
-            uiState.isDrivingDitto -> "Stop"
-            else -> "Animate Beat & Play Audio"
-          },
-          enabled = !ditto.isLoading,
-          onClick = onDriveFromBeatAudio,
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ditto_drive_audio_button"),
-        )
+        if (showBeatTabsAndEditorAction) {
+          Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
+            ExpressiveOutlinedPillButton(
+              text = when {
+                ditto.isLoading -> "Loading…"
+                uiState.isDrivingDitto -> "Stop Preview"
+                else -> "Animate Beat & Play Audio"
+              },
+              enabled = !ditto.isLoading,
+              onClick = onDriveFromBeatAudio,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ditto_drive_audio_button"),
+            )
+            ExpressivePrimaryButton(
+              text = "Open in Timeline Editor",
+              onClick = onOpenEditor,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("avatar_open_editor_button"),
+            )
+          }
+        } else {
+          ExpressivePrimaryButton(
+            text = when {
+              ditto.isLoading -> "Loading…"
+              uiState.isDrivingDitto -> "Stop"
+              else -> "Animate Beat & Play Audio"
+            },
+            enabled = !ditto.isLoading,
+            onClick = onDriveFromBeatAudio,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("ditto_drive_audio_button"),
+          )
+        }
       }
 
       val statusOrError = uiState.dittoStatusMessage ?: ditto.lastError

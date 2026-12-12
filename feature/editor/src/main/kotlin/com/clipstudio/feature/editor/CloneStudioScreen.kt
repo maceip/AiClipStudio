@@ -742,44 +742,73 @@ class CloneStudioViewModel @Inject constructor(
       )
     }
     val previewOutDir = File(appContext.cacheDir, "talkinghead_preview/clone_studio")
+    val metaFile = File(previewOutDir, "render.meta")
+    val expectedSignature = "${wavFile.absolutePath}:${wavFile.length()}:${wavFile.lastModified()}:${File(profileDir, "f_ref.bin").lastModified()}"
     previewLoopJob = viewModelScope.launch {
       try {
-        dittoHarness.unloadRuntime()
-        val renderer = TalkingHeadRenderer(appContext, harnessRegistry)
-        val rendered = renderer.render(
-          profileDir = profileDir,
-          speechWav = wavFile,
-          outDir = previewOutDir,
-          samplingSteps = 20,
-          frameFormat = TalkingHeadFrameFormat.JPEG,
-          onStage = { stage ->
-            val label = when (stage) {
-              TalkingHeadStage.READING_AUDIO -> "Reading voice sample…"
-              TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
-              TalkingHeadStage.LISTENING -> "Analyzing speech…"
-              TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
-              TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
-            }
-            _uiState.update { it.copy(avatarStatusMessage = label) }
-          },
-          onProgress = { done, total ->
-            if (total > 0) {
-              val pct = (done * 100 / total).coerceIn(0, 100)
-              _uiState.update { it.copy(avatarStatusMessage = "Rendering face · $pct% ($done/$total)") }
-            }
-          },
-        ).getOrElse { err ->
-          _uiState.update {
-            it.copy(
-              isPreviewingTalkingAvatar = false,
-              avatarStatusMessage = err.message ?: "Talking-head render failed",
-            )
+        val cachedFrames = withContext(Dispatchers.IO) {
+          if (metaFile.isFile && runCatching { metaFile.readText() }.getOrNull() == expectedSignature) {
+            previewOutDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+              ?.sortedBy { it.name }
+              ?.takeIf { it.size >= 5 }
+          } else {
+            null
           }
-          return@launch
         }
-
-        val frameFiles = rendered.frameFiles
-        val fps = rendered.fps.coerceAtLeast(1)
+        val frameFiles: List<File>
+        val fps: Int
+        if (cachedFrames != null) {
+          frameFiles = cachedFrames
+          fps = 25
+        } else {
+          dittoHarness.unloadRuntime()
+          val renderer = TalkingHeadRenderer(appContext, harnessRegistry)
+          val rendered = renderer.render(
+            profileDir = profileDir,
+            speechWav = wavFile,
+            outDir = previewOutDir,
+            samplingSteps = 20,
+            frameFormat = TalkingHeadFrameFormat.JPEG,
+            onStage = { stage ->
+              val label = when (stage) {
+                TalkingHeadStage.READING_AUDIO -> "Reading voice sample…"
+                TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
+                TalkingHeadStage.LISTENING -> "Analyzing speech…"
+                TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
+                TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
+              }
+              _uiState.update { it.copy(avatarStatusMessage = label) }
+            },
+            onProgress = { done, total ->
+              if (total > 0) {
+                val pct = (done * 100 / total).coerceIn(0, 100)
+                val liveBmp = if (done >= 1) {
+                  val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
+                  runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
+                } else {
+                  null
+                }
+                _uiState.update {
+                  it.copy(
+                    drivenAvatarBitmap = liveBmp ?: it.drivenAvatarBitmap,
+                    avatarStatusMessage = "Rendering face · $pct% ($done/$total)",
+                  )
+                }
+              }
+            },
+          ).getOrElse { err ->
+            _uiState.update {
+              it.copy(
+                isPreviewingTalkingAvatar = false,
+                avatarStatusMessage = err.message ?: "Talking-head render failed",
+              )
+            }
+            return@launch
+          }
+          withContext(Dispatchers.IO) { runCatching { metaFile.writeText(expectedSignature) } }
+          frameFiles = rendered.frameFiles
+          fps = rendered.fps.coerceAtLeast(1)
+        }
         if (frameFiles.isEmpty()) {
           _uiState.update {
             it.copy(isPreviewingTalkingAvatar = false, avatarStatusMessage = "No frames were rendered.")
@@ -1008,6 +1037,7 @@ fun CloneStudioScreenContent(
   onClearVideoClone: () -> Unit,
   onToggleTalkingPreview: () -> Unit,
   onRenameVoice: (String) -> Unit = {},
+  showNextStepActions: Boolean = false,
   cameraViewContent: (@Composable () -> Unit)? = null,
 ) {
   val clone = uiState.cloneProfile
@@ -1284,6 +1314,17 @@ fun CloneStudioScreenContent(
                 color = MaterialTheme.colorScheme.primary,
               )
             }
+
+            if (showNextStepActions && clone.hasVoiceClone) {
+              ExpressivePrimaryButton(
+                text = "Next: Create Avatar",
+                icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                onClick = { onSelectTab(CloneStudioTab.VIDEO) },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("clone_voice_continue_avatar_button"),
+              )
+            }
           }
         }
       } else {
@@ -1429,29 +1470,42 @@ fun CloneStudioScreenContent(
                   }
                 }
 
-                ExpressivePrimaryButton(
-                  text = if (uiState.isEnrollingAvatar) "Saving Avatar…" else "Save Avatar Clone",
-                  icon = Icons.Outlined.Face,
-                  enabled = !uiState.isEnrollingAvatar && !uiState.dittoState.isLoading && uiState.portraitCropBitmap != null,
-                  onClick = onEnrollVideoClone,
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("clone_video_enroll_button"),
-                )
+                if (!showNextStepActions || !clone.hasVideoClone || uiState.isReplacingAvatar) {
+                  ExpressivePrimaryButton(
+                    text = if (uiState.isEnrollingAvatar) "Saving Avatar…" else "Save Avatar Clone",
+                    icon = Icons.Outlined.Face,
+                    enabled = !uiState.isEnrollingAvatar && !uiState.dittoState.isLoading && uiState.portraitCropBitmap != null,
+                    onClick = onEnrollVideoClone,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .testTag("clone_video_enroll_button"),
+                  )
+                }
 
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
                 ) {
-                  ExpressivePrimaryButton(
-                    text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking Avatar",
-                    icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
-                    enabled = clone.hasVideoClone && uiState.driveableAudioPath != null && !uiState.dittoState.isLoading,
-                    onClick = onToggleTalkingPreview,
-                    modifier = Modifier
-                      .weight(1f)
-                      .testTag("clone_video_preview_talking_button"),
-                  )
+                  if (showNextStepActions && clone.hasVideoClone) {
+                    ExpressiveOutlinedPillButton(
+                      text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking",
+                      icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
+                      onClick = onToggleTalkingPreview,
+                      modifier = Modifier
+                        .weight(1f)
+                        .testTag("clone_video_preview_talking_button"),
+                    )
+                  } else {
+                    ExpressivePrimaryButton(
+                      text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking Avatar",
+                      icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
+                      enabled = clone.hasVideoClone && uiState.driveableAudioPath != null && !uiState.dittoState.isLoading,
+                      onClick = onToggleTalkingPreview,
+                      modifier = Modifier
+                        .weight(1f)
+                        .testTag("clone_video_preview_talking_button"),
+                    )
+                  }
                   if (clone.hasVideoClone) {
                     ExpressiveOutlinedPillButton(
                       text = "Reset",
@@ -1459,6 +1513,17 @@ fun CloneStudioScreenContent(
                       onClick = onClearVideoClone,
                     )
                   }
+                }
+
+                if (showNextStepActions && clone.hasVideoClone) {
+                  ExpressivePrimaryButton(
+                    text = "Use Voice & Avatar in Clip",
+                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                    onClick = onOpenSpark,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .testTag("clone_video_use_in_clip_button"),
+                  )
                 }
 
                 uiState.avatarError?.let { err ->

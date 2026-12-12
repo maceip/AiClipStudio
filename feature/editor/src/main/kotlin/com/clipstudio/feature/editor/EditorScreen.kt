@@ -137,6 +137,7 @@ fun EditorScreenContent(
   onOpenBroll: (String) -> Unit,
   exoPlayerProvider: (() -> ExoPlayer)? = null,
   @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: (Int) -> Unit = {},
+  singleExportPlacement: Boolean = false,
 ) {
   val context = LocalContext.current
 
@@ -317,11 +318,13 @@ fun EditorScreenContent(
                 )
               }
             }
-            ExpressivePrimaryButton(
-              text = "Export",
-              onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
-              modifier = Modifier.testTag("editor_export_button"),
-            )
+            if (!singleExportPlacement) {
+              ExpressivePrimaryButton(
+                text = "Export",
+                onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
+                modifier = Modifier.testTag("editor_export_button"),
+              )
+            }
           }
         }
 
@@ -335,7 +338,8 @@ fun EditorScreenContent(
               .then(sharedThumbModifier)
               .background(clipArtworkBrush(clip?.accentSeed ?: 0)),
           ) {
-            if (uiState.playerState.hasMedia && exoPlayerProvider != null) {
+            val hasVideoBackdrop = uiState.playerState.hasMedia && exoPlayerProvider != null
+            if (hasVideoBackdrop) {
               AndroidView(
                 factory = { ctx ->
                   PlayerView(ctx).apply {
@@ -345,13 +349,14 @@ fun EditorScreenContent(
                 },
                 modifier = Modifier.fillMaxSize(),
               )
-            } else if (!uiState.avatarPortraitPngPath.isNullOrBlank()) {
+            }
+            if (!uiState.avatarPortraitPngPath.isNullOrBlank() || uiState.avatarPortraitBitmap != null) {
               val activeBeatId = uiState.activeBeat?.id
               val activeBeatOrder = uiState.activeBeat?.orderIndex
               val activeBeatStartMs = remember(clip?.beats, activeBeatId) {
                 clip?.beats.orEmpty().takeWhile { it.id != activeBeatId }.sumOf { it.durationMs }
               }
-              val beatFrameFiles = remember(clipId, activeBeatId, activeBeatOrder) {
+              val beatFrameFiles = remember(clipId, activeBeatId, activeBeatOrder, uiState.playerState.isPlaying) {
                 val candidates = listOfNotNull(
                   activeBeatOrder?.let { File(context.cacheDir, "talkinghead_preview/$clipId/beat_$it") },
                   activeBeatId?.let { File(context.cacheDir, "talkinghead_preview/$clipId/$it") },
@@ -369,20 +374,30 @@ fun EditorScreenContent(
                 -1
               }
               val activeFramePath = if (frameIdx >= 0) beatFrameFiles[frameIdx].absolutePath else uiState.avatarPortraitPngPath
-              val avatarBmp = remember(activeFramePath) {
-                runCatching { BitmapFactory.decodeFile(activeFramePath) }.getOrNull()
+              val avatarBmp = remember(activeFramePath, uiState.avatarPortraitBitmap) {
+                activeFramePath?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+                  ?: uiState.avatarPortraitBitmap
               }
               if (avatarBmp != null) {
                 Image(
                   bitmap = avatarBmp.asImageBitmap(),
                   contentDescription = "Avatar preview",
                   contentScale = ContentScale.Crop,
-                  modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 18.dp)
-                    .size(116.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(1.5.dp, ChartreuseElectric, RoundedCornerShape(18.dp)),
+                  modifier = if (hasVideoBackdrop) {
+                    Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(top = 14.dp, end = 14.dp)
+                      .size(92.dp)
+                      .clip(RoundedCornerShape(16.dp))
+                      .border(1.5.dp, ChartreuseElectric, RoundedCornerShape(16.dp))
+                  } else {
+                    Modifier
+                      .align(Alignment.TopCenter)
+                      .padding(top = 18.dp)
+                      .size(116.dp)
+                      .clip(RoundedCornerShape(18.dp))
+                      .border(1.5.dp, ChartreuseElectric, RoundedCornerShape(18.dp))
+                  },
                 )
               }
             }

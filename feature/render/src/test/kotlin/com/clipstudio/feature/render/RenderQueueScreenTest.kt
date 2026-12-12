@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -75,7 +76,10 @@ class RenderQueueScreenTest {
       }
     }
 
-    composeRule.waitUntil(5_000L) { vm.uiState.value.jobs.isNotEmpty() }
+    composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
+      vm.uiState.value.jobs.isNotEmpty()
+    }
     composeRule.onNodeWithTag("render_play_mp4_${completedJob.id}").assertIsDisplayed()
     composeRule.onNodeWithTag("render_save_gallery_${completedJob.id}").assertIsDisplayed()
     composeRule.onNodeWithTag("render_share_mp4_${completedJob.id}").assertIsDisplayed()
@@ -116,7 +120,10 @@ class RenderQueueScreenTest {
       }
     }
 
-    composeRule.waitUntil(5_000L) { vm.uiState.value.jobs.size == 4 }
+    composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
+      vm.uiState.value.jobs.size == 4
+    }
     composeRule.waitForIdle()
 
     assertTrue(composeRule.onAllNodesWithText("Watch MP4", substring = true).fetchSemanticsNodes().isEmpty())
@@ -146,17 +153,18 @@ class RenderQueueScreenTest {
     }
 
     composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
       vm.uiState.value.latestClip?.id == clip.id &&
         clip.id in vm.uiState.value.avatarEnrolledClipIds
     }
     composeRule.waitForIdle()
 
-    composeRule.onNode(hasText("Static Studio Portrait", substring = true)).assertIsDisplayed()
+    composeRule.onNode(hasText("Still Portrait", substring = true)).assertIsDisplayed()
     assertTrue(
-      "Must NOT claim Animated Ditto Avatar or Ditto Enrolled without 6/6 weights",
+      "Must NOT claim Animated Avatar or Ditto Enrolled without 6/6 weights",
       composeRule.onAllNodesWithText("Ditto Enrolled", substring = true).fetchSemanticsNodes().isEmpty() &&
         composeRule.onAllNodesWithText("Ditto Avatar Enrolled", substring = true).fetchSemanticsNodes().isEmpty() &&
-        composeRule.onAllNodesWithText("Animated Ditto Avatar", substring = true).fetchSemanticsNodes().isEmpty(),
+        composeRule.onAllNodesWithText("Animated Avatar", substring = true).fetchSemanticsNodes().isEmpty(),
     )
   }
 
@@ -177,15 +185,16 @@ class RenderQueueScreenTest {
     }
 
     composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
       vm.uiState.value.latestClip?.id == clip.id &&
         vm.uiState.value.isAnimatedDittoReady &&
         clip.id in vm.uiState.value.avatarEnrolledClipIds
     }
     composeRule.waitForIdle()
 
-    composeRule.onNode(hasText("Animated Ditto Avatar", substring = true)).assertIsDisplayed()
+    composeRule.onNode(hasText("Animated Avatar", substring = true)).assertIsDisplayed()
     assertTrue(
-      composeRule.onAllNodesWithText("Static Studio Portrait", substring = true).fetchSemanticsNodes().isEmpty(),
+      composeRule.onAllNodesWithText("Still Portrait", substring = true).fetchSemanticsNodes().isEmpty(),
     )
   }
 }

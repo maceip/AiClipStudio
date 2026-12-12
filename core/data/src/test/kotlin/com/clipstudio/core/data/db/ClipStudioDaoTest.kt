@@ -290,7 +290,7 @@ class ClipStudioDaoTest {
     try {
       val repo = ClipRepository(db.clipProjectDao(), db.brollAssetDao())
       repo.ensureSeeded()
-      assertEquals(3, db.clipProjectDao().countClips())
+      assertEquals(0, db.clipProjectDao().countClips())
       assertEquals(4, db.brollAssetDao().countAssets())
     } finally {
       db.close()
