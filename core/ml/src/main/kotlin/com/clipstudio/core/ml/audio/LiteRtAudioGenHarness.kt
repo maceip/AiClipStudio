@@ -529,6 +529,9 @@ class LiteRtAudioGenHarness @Inject constructor(
       ?: error("libomni_runner.so is not packaged in APK jniLibs/arm64-v8a or nativeLibraryDir")
     val cacheDir = File(context.cacheDir, "omni_tts_cache").apply { mkdirs() }
     val litertlmFile = File(bundleDir, "qwen3_tts_int4_v2.litertlm").takeIf { it.isFile }
+    if (litertlmFile != null && !speakerEmbeddingPath.isNullOrBlank()) {
+      error("Qwen3-TTS 0.6B uses a built-in female preset voice and does not support cloned voices. Use Ming-3.0 for your cloned voice.")
+    }
     val modelArg = litertlmFile?.absolutePath ?: bundleDir.absolutePath
     val lang = languageTag.trim().ifBlank { "en" }
 

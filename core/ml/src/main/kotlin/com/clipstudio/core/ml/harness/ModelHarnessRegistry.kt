@@ -507,7 +507,7 @@ class ModelHarnessRegistry @Inject constructor(
       ),
       ModelBundleSpec(
         id = BUNDLE_QWEN3_TTS_0_6B,
-        displayName = "Qwen3-TTS 0.6B Base (LiteRT-LM INT4 v2)",
+        displayName = "Qwen3-TTS 0.6B (Built-in Female Voice · No Cloning)",
         modality = ModelModality.AUDIO_TTS,
         repoId = "litert-community/Qwen3-TTS-12Hz-0.6B-Base",
         license = "Apache-2.0",

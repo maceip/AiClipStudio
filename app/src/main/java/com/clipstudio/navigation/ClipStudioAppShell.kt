@@ -549,6 +549,7 @@ fun ClipStudioAppShell() {
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
                   onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
+                  onNext = { id -> navController.replaceTop(StudioNavKey.Editor(id)) },
                 )
               }
 

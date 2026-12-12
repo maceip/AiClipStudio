@@ -484,9 +484,9 @@ fun SettingsScreen(
             )
             Text(
               text = when (settings.speechEngine) {
-                SpeechEnginePreference.SYSTEM_TTS -> "Built-in Android TTS fallback when neural TTS is idle"
-                SpeechEnginePreference.QWEN3_TTS -> "24 kHz zero-shot neural voice cloning via speaker embedding"
-                SpeechEnginePreference.MING_3_0 -> "44.1 kHz studio speech synthesis & on-device voice cloning"
+                SpeechEnginePreference.SYSTEM_TTS -> "Built-in Android TTS voice (does not support voice cloning)"
+                SpeechEnginePreference.QWEN3_TTS -> "24 kHz built-in female preset voice (does not support voice cloning)"
+                SpeechEnginePreference.MING_3_0 -> "44.1 kHz studio speech & on-device voice cloning (used for your cloned voice)"
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
