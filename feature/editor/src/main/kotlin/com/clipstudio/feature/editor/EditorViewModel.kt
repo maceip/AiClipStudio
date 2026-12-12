@@ -115,6 +115,7 @@ sealed interface EditorIntent {
   data class SetExportSheetVisible(val visible: Boolean) : EditorIntent
   data class SelectResolution(val resolution: ExportResolution) : EditorIntent
   data class SelectFrameRate(val frameRate: ExportFrameRate) : EditorIntent
+  data class UpdateBeats(val beats: List<StoryBeat>) : EditorIntent
   data object EnqueueRender : EditorIntent
   data object ClearMessage : EditorIntent
 }
@@ -258,8 +259,55 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(selectedFrameRate = intent.frameRate) }
         refreshCompositionMetadata()
       }
+      is EditorIntent.UpdateBeats -> updateBeats(intent.beats)
       EditorIntent.EnqueueRender -> enqueueRender()
       EditorIntent.ClearMessage -> _uiState.update { it.copy(statusMessage = null) }
+    }
+  }
+
+  private fun updateBeats(editedBeats: List<StoryBeat>) {
+    val clip = _uiState.value.clip ?: return
+    if (editedBeats.isEmpty()) return
+    val oldById = clip.beats.associateBy { it.id }
+    val changedNarrationIds = editedBeats.filter { beat ->
+      val prev = oldById[beat.id]
+      prev != null && prev.narration.trim() != beat.narration.trim()
+    }.map { it.id }.toSet()
+    val sanitized = editedBeats.mapIndexed { idx, beat ->
+      val cleanNarration = beat.narration.trim().ifBlank { oldById[beat.id]?.narration.orEmpty() }
+      val cleanHeadline = beat.headline.trim().ifBlank {
+        cleanNarration.split(Regex("\\s+")).take(6).joinToString(" ").ifBlank { beat.role.displayTitle }
+      }
+      beat.copy(
+        orderIndex = idx,
+        headline = cleanHeadline,
+        narration = cleanNarration,
+        voiceoverPath = if (beat.id in changedNarrationIds) null else beat.voiceoverPath,
+      )
+    }
+    viewModelScope.launch {
+      withContext(NonCancellable) {
+        clipRepository.updateClipScriptPreservingMedia(
+          clipId = clip.id,
+          title = clip.title,
+          ideaPrompt = clip.ideaPrompt,
+          deskTag = clip.deskTag,
+          beats = sanitized,
+        )
+        changedNarrationIds.forEach { beatId ->
+          clipRepository.attachBeatVoiceover(clip.id, beatId, null)
+        }
+      }
+      _uiState.update {
+        it.copy(
+          statusMessage = if (changedNarrationIds.isNotEmpty()) {
+            "Beats saved — re-speak edited beats in Voice"
+          } else {
+            "Beats saved"
+          },
+        )
+      }
+      refreshCompositionMetadata()
     }
   }
 

@@ -2,7 +2,6 @@ package com.clipstudio.feature.spark
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -112,6 +111,7 @@ fun SparkScreenContent(
   onOpenModelManager: () -> Unit,
   onOpenPreview: (() -> Unit)? = null,
   onBack: (() -> Unit)? = null,
+  unifiedContinueFooter: Boolean = false,
 ) {
   val haptic = LocalHapticFeedback.current
   val focusManager = LocalFocusManager.current
@@ -289,6 +289,7 @@ fun SparkScreenContent(
             beat = beat,
             index = index,
             totalCount = uiState.beats.size,
+            ordinalOnlyHeader = unifiedContinueFooter,
             isRewriting = isRewriting,
             isQueued = isQueued,
             activeTone = uiState.activeRewriteTones[beat.id],
@@ -343,26 +344,52 @@ fun SparkScreenContent(
         }
 
         item {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-          ) {
-            ExpressiveOutlinedPillButton(
-              text = "Open Timeline",
-              icon = Icons.Outlined.MovieCreation,
-              onClick = { onIntent(SparkIntent.SaveAndOpenEditor) },
-              modifier = Modifier
-                .weight(1f)
-                .testTag("spark_to_editor_button"),
-            )
-            ExpressivePrimaryButton(
-              text = "Continue to Voice",
-              icon = Icons.Outlined.Mic,
-              onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
-              modifier = Modifier
-                .weight(1f)
-                .testTag("spark_to_voice_button"),
-            )
+          if (unifiedContinueFooter) {
+            Column(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              ExpressivePrimaryButton(
+                text = "Continue to Voice & Avatar",
+                icon = Icons.Outlined.Mic,
+                onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("spark_to_voice_button"),
+              )
+              Text(
+                text = "Skip straight to timeline",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                  .clickable { onIntent(SparkIntent.SaveAndOpenEditor) }
+                  .padding(vertical = 6.dp, horizontal = 12.dp)
+                  .testTag("spark_to_editor_button"),
+              )
+            }
+          } else {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              ExpressiveOutlinedPillButton(
+                text = "Open Timeline",
+                icon = Icons.Outlined.MovieCreation,
+                onClick = { onIntent(SparkIntent.SaveAndOpenEditor) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("spark_to_editor_button"),
+              )
+              ExpressivePrimaryButton(
+                text = "Continue to Voice",
+                icon = Icons.Outlined.Mic,
+                onClick = { onIntent(SparkIntent.SaveAndRecordVoice) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("spark_to_voice_button"),
+              )
+            }
           }
         }
       }
@@ -375,6 +402,7 @@ private fun EditableBeatCard(
   beat: StoryBeat,
   index: Int,
   totalCount: Int,
+  ordinalOnlyHeader: Boolean = false,
   isRewriting: Boolean,
   isQueued: Boolean,
   activeTone: RewriteTone?,
@@ -407,17 +435,6 @@ private fun EditableBeatCard(
         scaleX = scale
         scaleY = scale
         shadowElevation = if (isDragging) 16f else 0f
-      }
-      .pointerInput(beat.id, index) {
-        detectDragGesturesAfterLongPress(
-          onDragStart = { onDragStart() },
-          onDragEnd = { onDragEnd() },
-          onDragCancel = { onDragEnd() },
-          onDrag = { change, dragAmount ->
-            change.consume()
-            onDragDelta(dragAmount.y)
-          },
-        )
       }
       .testTag("spark_beat_card_$index"),
   ) {
@@ -454,7 +471,7 @@ private fun EditableBeatCard(
               .testTag("spark_beat_drag_handle_$index"),
           )
           Text(
-            text = "${index + 1}. ${beat.role.displayTitle}",
+            text = if (ordinalOnlyHeader) "${index + 1}" else "${index + 1}. ${beat.role.displayTitle}",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
           )

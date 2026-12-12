@@ -501,6 +501,13 @@ class CloneStudioViewModel @Inject constructor(
     }
   }
 
+  fun renameVoiceClone(newName: String) {
+    val cleaned = newName.trim().ifBlank { "My Voice Clone" }
+    viewModelScope.launch {
+      creatorCloneStore.updateVoiceDisplayName(cleaned)
+    }
+  }
+
   /** Speaks the test sentence in the cloned voice, or replays it if it was already generated. */
   fun synthesizeAndPlayTestPhrase() {
     _uiState.value.lastSynthesizedTestWavPath?.takeIf { File(it).isFile }?.let { existing ->
@@ -762,41 +769,46 @@ class CloneStudioViewModel @Inject constructor(
           fps = 25
         } else {
           dittoHarness.unloadRuntime()
+          memoryOrchestrator.enterPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
           val renderer = TalkingHeadRenderer(appContext, harnessRegistry)
-          val rendered = renderer.render(
-            profileDir = profileDir,
-            speechWav = wavFile,
-            outDir = previewOutDir,
-            samplingSteps = 20,
-            frameFormat = TalkingHeadFrameFormat.JPEG,
-            onStage = { stage ->
-              val label = when (stage) {
-                TalkingHeadStage.READING_AUDIO -> "Reading voice sample…"
-                TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
-                TalkingHeadStage.LISTENING -> "Analyzing speech…"
-                TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
-                TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
-              }
-              _uiState.update { it.copy(avatarStatusMessage = label) }
-            },
-            onProgress = { done, total ->
-              if (total > 0) {
-                val pct = (done * 100 / total).coerceIn(0, 100)
-                val liveBmp = if (done >= 1) {
-                  val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
-                  runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
-                } else {
-                  null
+          val rendered = try {
+            renderer.render(
+              profileDir = profileDir,
+              speechWav = wavFile,
+              outDir = previewOutDir,
+              samplingSteps = 20,
+              frameFormat = TalkingHeadFrameFormat.JPEG,
+              onStage = { stage ->
+                val label = when (stage) {
+                  TalkingHeadStage.READING_AUDIO -> "Reading voice sample…"
+                  TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
+                  TalkingHeadStage.LISTENING -> "Analyzing speech…"
+                  TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
+                  TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
                 }
-                _uiState.update {
-                  it.copy(
-                    drivenAvatarBitmap = liveBmp ?: it.drivenAvatarBitmap,
-                    avatarStatusMessage = "Rendering face · $pct% ($done/$total)",
-                  )
+                _uiState.update { it.copy(avatarStatusMessage = label) }
+              },
+              onProgress = { done, total ->
+                if (total > 0) {
+                  val pct = (done * 100 / total).coerceIn(0, 100)
+                  val liveBmp = if (done >= 1) {
+                    val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
+                    runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
+                  } else {
+                    null
+                  }
+                  _uiState.update {
+                    it.copy(
+                      drivenAvatarBitmap = liveBmp ?: it.drivenAvatarBitmap,
+                      avatarStatusMessage = "Rendering face · $pct% ($done/$total)",
+                    )
+                  }
                 }
-              }
-            },
-          ).getOrElse { err ->
+              },
+            )
+          } finally {
+            memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+          }.getOrElse { err ->
             _uiState.update {
               it.copy(
                 isPreviewingTalkingAvatar = false,

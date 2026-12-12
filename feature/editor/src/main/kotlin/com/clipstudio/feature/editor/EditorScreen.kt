@@ -29,9 +29,12 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -41,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +87,7 @@ import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
+import com.clipstudio.core.model.StoryBeat
 import java.io.File
 import kotlinx.coroutines.CancellationException
 
@@ -138,6 +143,8 @@ fun EditorScreenContent(
   exoPlayerProvider: (() -> ExoPlayer)? = null,
   @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: (Int) -> Unit = {},
   singleExportPlacement: Boolean = false,
+  showSheetCaptionSwitch: Boolean = false,
+  onToggleBurnInLowerThird: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
 
@@ -173,6 +180,7 @@ fun EditorScreenContent(
 
   var unsavedBackProgress by remember { mutableFloatStateOf(0f) }
   var showDiscardPrompt by remember { mutableStateOf(false) }
+  var showBeatEditorSheet by remember { mutableStateOf(false) }
   PredictiveBackHandler(enabled = uiState.hasUnsavedTrim && !uiState.showExportSheet) { progressFlow ->
     try {
       progressFlow.collect { backEvent -> unsavedBackProgress = backEvent.progress }
@@ -231,6 +239,12 @@ fun EditorScreenContent(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            EditorBottomTextAction(
+              label = "Beats",
+              highlighted = false,
+              onClick = { showBeatEditorSheet = true },
+              modifier = Modifier.testTag("editor_beats_chip"),
+            )
             EditorBottomTextAction(
               label = "Voice",
               highlighted = false,
@@ -402,7 +416,7 @@ fun EditorScreenContent(
               }
             }
 
-            // Crisp lower-third banner with chartreuse left bar matching 7_editor_after.png
+            // Crisp lower-third banner with chartreuse left bar matching 7_editor_after.png (tap to edit beats)
             uiState.activeBeat?.let { beat ->
               Row(
                 modifier = Modifier
@@ -411,7 +425,9 @@ fun EditorScreenContent(
                   .padding(StudioSpacing.md)
                   .clip(RoundedCornerShape(12.dp))
                   .background(Color(0xD80B0D0F))
-                  .padding(end = StudioSpacing.md, top = 10.dp, bottom = 10.dp),
+                  .clickable { showBeatEditorSheet = true }
+                  .padding(end = StudioSpacing.md, top = 10.dp, bottom = 10.dp)
+                  .testTag("editor_lower_third_edit"),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Box(
@@ -422,7 +438,10 @@ fun EditorScreenContent(
                     .background(ChartreuseElectric),
                 )
                 Spacer(Modifier.width(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                  modifier = Modifier.weight(1f),
+                  verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                   Text(
                     text = beat.headline,
                     style = MaterialTheme.typography.labelLarge,
@@ -439,6 +458,13 @@ fun EditorScreenContent(
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                  imageVector = Icons.Outlined.Edit,
+                  contentDescription = "Edit story beats",
+                  tint = Color.White.copy(alpha = 0.7f),
+                  modifier = Modifier.size(18.dp),
+                )
               }
             }
           }
@@ -546,9 +572,22 @@ fun EditorScreenContent(
       }
     }
 
+    if (showBeatEditorSheet && clip != null) {
+      EditorBeatsModalSheet(
+        beats = clip.beats,
+        onDismiss = { showBeatEditorSheet = false },
+        onSave = { updated ->
+          onIntent(EditorIntent.UpdateBeats(updated))
+          showBeatEditorSheet = false
+        },
+      )
+    }
+
     if (uiState.showExportSheet) {
       EditorExportModalSheet(
         uiState = uiState,
+        showSheetCaptionSwitch = showSheetCaptionSwitch,
+        onToggleBurnInLowerThird = onToggleBurnInLowerThird,
         onSelectResolution = { res -> onIntent(EditorIntent.SelectResolution(res)) },
         onSelectFrameRate = { fps -> onIntent(EditorIntent.SelectFrameRate(fps)) },
         onDismiss = { onIntent(EditorIntent.SetExportSheetVisible(false)) },
@@ -612,8 +651,90 @@ private fun EditorBottomTextAction(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun EditorBeatsModalSheet(
+  beats: List<StoryBeat>,
+  onDismiss: () -> Unit,
+  onSave: (List<StoryBeat>) -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var editableBeats by remember(beats) { mutableStateOf(beats) }
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    modifier = Modifier.testTag("editor_beats_modal_sheet"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = StudioSpacing.lg, vertical = StudioSpacing.sm),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+    ) {
+      Text(
+        text = "Edit Story Beats",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+      )
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f, fill = false)
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      ) {
+        editableBeats.forEachIndexed { idx, beat ->
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              text = "${idx + 1}. ${beat.role.displayTitle}",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            OutlinedTextField(
+              value = beat.narration,
+              onValueChange = { updatedText ->
+                editableBeats = editableBeats.mapIndexed { i, b ->
+                  if (i == idx) b.copy(narration = updatedText) else b
+                }
+              },
+              minLines = 2,
+              maxLines = 4,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("editor_beat_edit_input_$idx"),
+            )
+          }
+        }
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      ) {
+        ExpressiveOutlinedPillButton(
+          text = "Cancel",
+          onClick = onDismiss,
+          modifier = Modifier.weight(1f),
+        )
+        ExpressivePrimaryButton(
+          text = "Save Beats",
+          onClick = { onSave(editableBeats) },
+          modifier = Modifier
+            .weight(1.4f)
+            .testTag("editor_save_beats_button"),
+        )
+      }
+      Spacer(Modifier.height(StudioSpacing.xs))
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun EditorExportModalSheet(
   uiState: EditorUiState,
+  showSheetCaptionSwitch: Boolean = false,
+  onToggleBurnInLowerThird: (Boolean) -> Unit = {},
   onSelectResolution: (ExportResolution) -> Unit,
   onSelectFrameRate: (ExportFrameRate) -> Unit,
   onDismiss: () -> Unit,
@@ -675,12 +796,30 @@ private fun EditorExportModalSheet(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          Text(
-            text = if (uiState.burnInLowerThird) "Lower-third captions burned in" else "Lower-third captions off",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = ChartreuseElectric,
-          )
+          if (showSheetCaptionSwitch) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Burn-in lower-third captions",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              androidx.compose.material3.Switch(
+                checked = uiState.burnInLowerThird,
+                onCheckedChange = onToggleBurnInLowerThird,
+              )
+            }
+          } else {
+            Text(
+              text = if (uiState.burnInLowerThird) "Lower-third captions burned in" else "Lower-third captions off",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = ChartreuseElectric,
+            )
+          }
         }
       }
 

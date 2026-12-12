@@ -264,4 +264,46 @@ class MemoryBudgetOrchestratorTest {
     assertTrue(audioRes.isFailure)
     assertEquals(ActivePipelinePhase.IDLE, orchestrator.phase.value)
   }
+
+  @Test
+  fun coResidentModeKeepsLlmAndAudioTtsWarmWhileEvictingForAvatarRender() = runBlocking {
+    val orchestrator = MemoryBudgetOrchestrator(allowCoResidentTextAndVoice = true)
+    val evicted = mutableListOf<Pair<String, ActivePipelinePhase>>()
+
+    listOf(
+      MemoryBudgetOrchestrator.KEY_LLM,
+      MemoryBudgetOrchestrator.KEY_AUDIO_TTS,
+      MemoryBudgetOrchestrator.KEY_AVATAR_RUNTIME,
+    ).forEach { key ->
+      orchestrator.register(
+        object : MemoryManagedEngine {
+          override val engineKey: String = key
+          override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
+            evicted += key to targetPhase
+          }
+        },
+      )
+    }
+
+    orchestrator.enterPhase(ActivePipelinePhase.TEXT_GEN)
+    assertTrue(
+      "TEXT_GEN must NOT evict KEY_AUDIO_TTS when co-resident mode is enabled",
+      evicted.none { it.first == MemoryBudgetOrchestrator.KEY_AUDIO_TTS },
+    )
+    evicted.clear()
+
+    orchestrator.enterPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
+    assertTrue(
+      "AUDIO_TTS_SYNTH must NOT evict KEY_LLM when co-resident mode is enabled",
+      evicted.none { it.first == MemoryBudgetOrchestrator.KEY_LLM },
+    )
+    evicted.clear()
+
+    orchestrator.enterPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+    assertTrue(
+      "VIDEO_AVATAR_RENDER must still evict both KEY_LLM and KEY_AUDIO_TTS",
+      (MemoryBudgetOrchestrator.KEY_LLM to ActivePipelinePhase.VIDEO_AVATAR_RENDER) in evicted &&
+        (MemoryBudgetOrchestrator.KEY_AUDIO_TTS to ActivePipelinePhase.VIDEO_AVATAR_RENDER) in evicted,
+    )
+  }
 }

@@ -147,6 +147,9 @@ class LiteRtAudioGenHarness @Inject constructor(
   ).firstOrNull { it.isFile && ModelHarnessRegistry.hasValidTfliteHeader(it) }
 
   override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
+    if (targetPhase == ActivePipelinePhase.TEXT_GEN && memoryOrchestrator.allowCoResidentTextAndVoice) {
+      return
+    }
     if (targetPhase != ActivePipelinePhase.AUDIO_TTS_SYNTH &&
       targetPhase != ActivePipelinePhase.IDLE
     ) {

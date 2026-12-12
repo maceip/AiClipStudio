@@ -1,6 +1,7 @@
 package com.clipstudio.feature.editor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,9 +27,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -57,7 +63,10 @@ fun VoiceRecordScreenContent(
   onCancelSpeaking: () -> Unit = {},
   onSpeakBeat: (StoryBeat) -> Unit = {},
   onToggleBeatPlayback: (String?) -> Unit = {},
+  onUpdateBeatNarration: (beatId: String, narration: String) -> Unit = { _, _ -> },
   onNext: () -> Unit = {},
+  showAvatarStepAction: Boolean = false,
+  onOpenAvatar: () -> Unit = {},
 ) {
   val clip = uiState.clip
   val beats = clip?.beats.orEmpty()
@@ -65,6 +74,8 @@ fun VoiceRecordScreenContent(
   val allSpoken = beats.isNotEmpty() && spoken == beats.size
   val working = uiState.isSynthesizingTts
   val hasClone = uiState.clonedVoicePath != null
+  var editingBeatId by remember(clip?.id) { mutableStateOf<String?>(null) }
+  var editingDraft by remember(clip?.id) { mutableStateOf("") }
 
   Box(
     modifier = Modifier
@@ -141,12 +152,31 @@ fun VoiceRecordScreenContent(
                 Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(28.dp))
                 Text("All ${beats.size} beats are spoken in your voice", style = MaterialTheme.typography.titleMedium)
               }
-              ExpressivePrimaryButton(
-                text = "Next: make the video",
-                onClick = onNext,
-                modifier = Modifier.fillMaxWidth().testTag("voice_next_button"),
-              )
-              TextButton(onClick = onSpeakAll, modifier = Modifier.testTag("voice_bake_all_button")) { Text("Speak them all again") }
+              if (showAvatarStepAction) {
+                ExpressivePrimaryButton(
+                  text = "Next: Animate Talking Avatar",
+                  onClick = onOpenAvatar,
+                  modifier = Modifier.fillMaxWidth().testTag("voice_animate_avatar_button"),
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  TextButton(onClick = onNext, modifier = Modifier.testTag("voice_next_button")) {
+                    Text("Skip to timeline")
+                  }
+                  TextButton(onClick = onSpeakAll, modifier = Modifier.testTag("voice_bake_all_button")) {
+                    Text("Speak again")
+                  }
+                }
+              } else {
+                ExpressivePrimaryButton(
+                  text = "Next: make the video",
+                  onClick = onNext,
+                  modifier = Modifier.fillMaxWidth().testTag("voice_next_button"),
+                )
+                TextButton(onClick = onSpeakAll, modifier = Modifier.testTag("voice_bake_all_button")) { Text("Speak them all again") }
+              }
             }
           }
 
@@ -169,50 +199,123 @@ fun VoiceRecordScreenContent(
       itemsIndexed(beats, key = { _, b -> b.id }) { index, beat ->
         val wav = beat.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
         val isPlaying = uiState.recorderState.isPlayingPreview && uiState.recorderState.playingPath == wav && wav != null
+        val isEditing = editingBeatId == beat.id
         StudioHairlineCard(modifier = Modifier.fillMaxWidth().testTag("voice_beat_card_${beat.orderIndex}")) {
-          Row(
-            modifier = Modifier.padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          if (isEditing) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(StudioSpacing.md),
+              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
               Text(
                 "${index + 1}. ${beat.headline}",
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
-              Text(
-                beat.narration,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+              OutlinedTextField(
+                value = editingDraft,
+                onValueChange = { editingDraft = it },
+                minLines = 2,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth().testTag("voice_beat_edit_input_${beat.orderIndex}"),
               )
-              Text(
-                text = when {
-                  uiState.speakingBeatId == beat.id -> "Speaking now…"
-                  wav != null -> "Spoken · ${String.format(Locale.US, "%.1f", beat.durationMs / 1000f)} s"
-                  else -> "Not spoken yet"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (wav != null) StudioSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            if (wav != null) {
-              IconButton(onClick = { onToggleBeatPlayback(wav) }, modifier = Modifier.size(48.dp).testTag("voice_play_beat_${beat.orderIndex}")) {
-                Icon(
-                  if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                  contentDescription = if (isPlaying) "Stop" else "Play beat ${index + 1}",
-                )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                TextButton(
+                  onClick = { editingBeatId = null },
+                  modifier = Modifier.testTag("voice_beat_cancel_${beat.orderIndex}"),
+                ) {
+                  Text("Cancel")
+                }
+                TextButton(
+                  onClick = {
+                    val trimmed = editingDraft.trim()
+                    if (trimmed.isNotBlank()) {
+                      onUpdateBeatNarration(beat.id, trimmed)
+                    }
+                    editingBeatId = null
+                  },
+                  enabled = editingDraft.isNotBlank(),
+                  modifier = Modifier.testTag("voice_beat_save_${beat.orderIndex}"),
+                ) {
+                  Text("Save")
+                }
               }
             }
-            if (hasClone && !working) {
-              ExpressiveOutlinedPillButton(
-                text = if (wav != null) "Redo" else "Speak",
-                onClick = { onSpeakBeat(beat) },
-                modifier = Modifier.testTag("voice_retake_beat_${beat.orderIndex}"),
-              )
+          } else {
+            Row(
+              modifier = Modifier.padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+            ) {
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  "${index + 1}. ${beat.headline}",
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  beat.narration,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 3,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.clickable(enabled = !working) {
+                    editingBeatId = beat.id
+                    editingDraft = beat.narration
+                  },
+                )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  Text(
+                    text = when {
+                      uiState.speakingBeatId == beat.id -> "Speaking now…"
+                      wav != null -> "Spoken · ${String.format(Locale.US, "%.1f", beat.durationMs / 1000f)} s"
+                      else -> "Not spoken yet"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (wav != null) StudioSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  if (!working) {
+                    Text(
+                      text = "Edit",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier
+                        .clickable {
+                          editingBeatId = beat.id
+                          editingDraft = beat.narration
+                        }
+                        .padding(vertical = 2.dp)
+                        .testTag("voice_edit_beat_${beat.orderIndex}"),
+                    )
+                  }
+                }
+              }
+              if (wav != null) {
+                IconButton(onClick = { onToggleBeatPlayback(wav) }, modifier = Modifier.size(48.dp).testTag("voice_play_beat_${beat.orderIndex}")) {
+                  Icon(
+                    if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                    contentDescription = if (isPlaying) "Stop" else "Play beat ${index + 1}",
+                  )
+                }
+              }
+              if (hasClone && !working) {
+                ExpressiveOutlinedPillButton(
+                  text = if (wav != null) "Redo" else "Speak",
+                  onClick = { onSpeakBeat(beat) },
+                  modifier = Modifier.testTag("voice_retake_beat_${beat.orderIndex}"),
+                )
+              }
             }
           }
         }

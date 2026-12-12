@@ -25,8 +25,10 @@ interface MemoryManagedEngine {
   suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase)
 }
 
-@Singleton
-class MemoryBudgetOrchestrator @Inject constructor() {
+class MemoryBudgetOrchestrator(
+  val allowCoResidentTextAndVoice: Boolean = false,
+) {
+  constructor() : this(allowCoResidentTextAndVoice = false)
   // Serializes enterPhase() transitions so concurrent phase switches never interleave eviction.
   private val transitionMutex = Mutex()
 
@@ -114,18 +116,18 @@ class MemoryBudgetOrchestrator @Inject constructor() {
       KEY_LLM,
       KEY_AUDIO_TTS,
     )
-    ActivePipelinePhase.AUDIO_TTS_SYNTH -> setOf(
-      KEY_AVATAR_ENROLLMENT,
-      KEY_AVATAR_RUNTIME,
-      KEY_VOICE_ENROLLMENT,
-      KEY_LLM,
-    )
-    ActivePipelinePhase.TEXT_GEN -> setOf(
-      KEY_AVATAR_ENROLLMENT,
-      KEY_AVATAR_RUNTIME,
-      KEY_VOICE_ENROLLMENT,
-      KEY_AUDIO_TTS,
-    )
+    ActivePipelinePhase.AUDIO_TTS_SYNTH -> buildSet {
+      add(KEY_AVATAR_ENROLLMENT)
+      add(KEY_AVATAR_RUNTIME)
+      add(KEY_VOICE_ENROLLMENT)
+      if (!allowCoResidentTextAndVoice) add(KEY_LLM)
+    }
+    ActivePipelinePhase.TEXT_GEN -> buildSet {
+      add(KEY_AVATAR_ENROLLMENT)
+      add(KEY_AVATAR_RUNTIME)
+      add(KEY_VOICE_ENROLLMENT)
+      if (!allowCoResidentTextAndVoice) add(KEY_AUDIO_TTS)
+    }
     ActivePipelinePhase.IDLE -> emptySet()
   }
 
@@ -135,5 +137,7 @@ class MemoryBudgetOrchestrator @Inject constructor() {
     const val KEY_VOICE_ENROLLMENT = "engine_voice_enrollment"
     const val KEY_AVATAR_ENROLLMENT = "engine_avatar_enrollment"
     const val KEY_AVATAR_RUNTIME = "engine_avatar_runtime"
+    /** 12 GB+ class phones (reported as ~11+ GiB usable) can safely keep LLM and Voice TTS warm together. */
+    const val CO_RESIDENT_MIN_RAM_BYTES = 11L * 1024L * 1024L * 1024L
   }
 }

@@ -561,43 +561,48 @@ class AvatarPreviewViewModel @Inject constructor(
           frameFiles = cachedFrames
           fps = 25
         } else {
-          // Free preview harness memory before running the full verified 25 fps TalkingHeadRenderer
+          // Evict co-resident LLM & Voice models cleanly via MemoryBudgetOrchestrator before running 25 fps Ditto
           dittoHarness.unloadRuntime()
+          memoryOrchestrator.enterPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
           val renderer = TalkingHeadRenderer(appContext, harnessRegistry)
-          val rendered = renderer.render(
-            profileDir = profileDir,
-            speechWav = wavFile,
-            outDir = previewOutDir,
-            samplingSteps = 20,
-            frameFormat = TalkingHeadFrameFormat.JPEG,
-            onStage = { stage ->
-              val label = when (stage) {
-                TalkingHeadStage.READING_AUDIO -> "Reading beat audio…"
-                TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
-                TalkingHeadStage.LISTENING -> "Analyzing speech…"
-                TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
-                TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
-              }
-              _uiState.update { it.copy(dittoStatusMessage = label) }
-            },
-            onProgress = { done, total ->
-              if (total > 0) {
-                val pct = (done * 100 / total).coerceIn(0, 100)
-                val liveBmp = if (done >= 1) {
-                  val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
-                  runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
-                } else {
-                  null
+          val rendered = try {
+            renderer.render(
+              profileDir = profileDir,
+              speechWav = wavFile,
+              outDir = previewOutDir,
+              samplingSteps = 20,
+              frameFormat = TalkingHeadFrameFormat.JPEG,
+              onStage = { stage ->
+                val label = when (stage) {
+                  TalkingHeadStage.READING_AUDIO -> "Reading beat audio…"
+                  TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
+                  TalkingHeadStage.LISTENING -> "Analyzing speech…"
+                  TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
+                  TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
                 }
-                _uiState.update {
-                  it.copy(
-                    dittoDrivenBitmap = liveBmp ?: it.dittoDrivenBitmap,
-                    dittoStatusMessage = "Rendering face · $pct% ($done/$total)",
-                  )
+                _uiState.update { it.copy(dittoStatusMessage = label) }
+              },
+              onProgress = { done, total ->
+                if (total > 0) {
+                  val pct = (done * 100 / total).coerceIn(0, 100)
+                  val liveBmp = if (done >= 1) {
+                    val latestFile = File(previewOutDir, String.format(java.util.Locale.US, "%05d.jpg", done - 1))
+                    runCatching { BitmapFactory.decodeFile(latestFile.absolutePath) }.getOrNull()
+                  } else {
+                    null
+                  }
+                  _uiState.update {
+                    it.copy(
+                      dittoDrivenBitmap = liveBmp ?: it.dittoDrivenBitmap,
+                      dittoStatusMessage = "Rendering face · $pct% ($done/$total)",
+                    )
+                  }
                 }
-              }
-            },
-          ).getOrElse { err ->
+              },
+            )
+          } finally {
+            memoryOrchestrator.finishPhase(ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+          }.getOrElse { err ->
             _uiState.update {
               it.copy(
                 isDrivingDitto = false,
@@ -885,7 +890,7 @@ fun AvatarPreviewScreen(
 fun AvatarPreviewScreenContent(
   uiState: AvatarPreviewUiState,
   onBack: () -> Unit,
-  @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: () -> Unit = {},
+  onOpenCloneStudio: () -> Unit = {},
   @Suppress("UNUSED_PARAMETER") onSelectAccelerator: (AvatarAccelerator) -> Unit = {},
   @Suppress("UNUSED_PARAMETER") onSelectStyle: (AvatarStyle) -> Unit = {},
   onSelectBeatForDitto: (String) -> Unit = {},
@@ -1095,57 +1100,70 @@ fun AvatarPreviewScreenContent(
         }
       }
 
-      // Take Selfie | Pick Photo side-by-side matching 6_talker_after.png
-      item {
-        if (uiState.isCameraActive) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            ExpressivePrimaryButton(
-              text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
-              enabled = !uiState.isCapturingSelfie,
-              onClick = onCaptureSelfie,
-              modifier = Modifier.weight(1f),
-            )
-            ExpressiveOutlinedPillButton(
-              text = "Close",
-              onClick = onToggleCamera,
-              modifier = Modifier.weight(1f),
-            )
-          }
-        } else {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            ExpressiveOutlinedPillButton(
-              text = "Take Selfie",
-              onClick = onToggleCamera,
-              modifier = Modifier
-                .weight(1f)
-                .testTag("avatar_take_selfie_button"),
-            )
-            ExpressiveOutlinedPillButton(
-              text = "Pick Photo",
-              onClick = onPickPhoto,
-              modifier = Modifier
-                .weight(1f)
-                .testTag("ditto_pick_photo_button"),
-            )
+      // Per-clip Take Selfie | Pick Photo ONLY appears in legacy as-is mode;
+      // in global-persona architecture (showBeatTabsAndEditorAction = true), Avatar Clone is configured once in Clones!
+      if (!showBeatTabsAndEditorAction) {
+        item {
+          if (uiState.isCameraActive) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+            ) {
+              ExpressivePrimaryButton(
+                text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
+                enabled = !uiState.isCapturingSelfie,
+                onClick = onCaptureSelfie,
+                modifier = Modifier.weight(1f),
+              )
+              ExpressiveOutlinedPillButton(
+                text = "Close",
+                onClick = onToggleCamera,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          } else {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+            ) {
+              ExpressiveOutlinedPillButton(
+                text = "Take Selfie",
+                onClick = onToggleCamera,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("avatar_take_selfie_button"),
+              )
+              ExpressiveOutlinedPillButton(
+                text = "Pick Photo",
+                onClick = onPickPhoto,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("ditto_pick_photo_button"),
+              )
+            }
           }
         }
       }
 
-      // Primary chartreuse CTA matching 6_talker_after.png
+      // Primary chartreuse CTA
       item {
         if (showBeatTabsAndEditorAction) {
-          Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            ExpressivePrimaryButton(
+              text = "Open in Timeline Editor",
+              onClick = onOpenEditor,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("avatar_open_editor_button"),
+            )
             ExpressiveOutlinedPillButton(
               text = when {
                 ditto.isLoading -> "Loading…"
                 uiState.isDrivingDitto -> "Stop Preview"
-                else -> "Animate Beat & Play Audio"
+                else -> "Play Beat Lip-Sync"
               },
               enabled = !ditto.isLoading,
               onClick = onDriveFromBeatAudio,
@@ -1153,12 +1171,14 @@ fun AvatarPreviewScreenContent(
                 .fillMaxWidth()
                 .testTag("ditto_drive_audio_button"),
             )
-            ExpressivePrimaryButton(
-              text = "Open in Timeline Editor",
-              onClick = onOpenEditor,
+            Text(
+              text = "Edit global avatar in Clones",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier
-                .fillMaxWidth()
-                .testTag("avatar_open_editor_button"),
+                .clickable(onClick = onOpenCloneStudio)
+                .padding(vertical = 6.dp, horizontal = 12.dp)
+                .testTag("avatar_edit_global_persona_link"),
             )
           }
         } else {

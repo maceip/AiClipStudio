@@ -282,8 +282,13 @@ class SparkViewModel @Inject constructor(
     when (intent) {
       is SparkIntent.SetInitialIdea -> {
         isDraftClearedOnExit = false
-        if (intent.idea.isNotBlank() && _uiState.value.ideaInput.isBlank()) {
-          updateState { it.copy(ideaInput = intent.idea) }
+        val trimmed = intent.idea.trim()
+        val current = _uiState.value
+        if (trimmed.isNotBlank() && (current.ideaInput.isBlank() || (current.beats.isEmpty() && !current.isGeneratingBeats && current.ideaInput.trim() != trimmed))) {
+          updateState { it.copy(ideaInput = trimmed, error = null) }
+          if (_uiState.value.beats.isEmpty() && !_uiState.value.isGeneratingBeats) {
+            generateFourBeats()
+          }
         }
       }
       SparkIntent.StartNewStory -> {

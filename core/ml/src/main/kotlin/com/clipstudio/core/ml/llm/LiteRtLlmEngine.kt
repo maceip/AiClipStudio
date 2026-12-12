@@ -81,6 +81,9 @@ class LiteRtLlmEngine @Inject constructor(
   }
 
   override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
+    if (targetPhase == ActivePipelinePhase.AUDIO_TTS_SYNTH && memoryOrchestrator.allowCoResidentTextAndVoice) {
+      return
+    }
     if (targetPhase != ActivePipelinePhase.TEXT_GEN &&
       targetPhase != ActivePipelinePhase.IDLE
     ) {
@@ -102,6 +105,24 @@ class LiteRtLlmEngine @Inject constructor(
   }
 
   private fun isTensorG6AotModel(file: File): Boolean = isTensorG6AotModel(file.name)
+
+  private fun resolvePersistentCacheDir(): File {
+    val baseDir = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
+    val target = File(baseDir, "litert_lm_cache").apply { mkdirs() }
+    // Preserve any already-compiled OpenCL/mldrift shader & weight caches from legacy cacheDir so
+    // users never pay a 60-second cold recompile after upgrading.
+    runCatching {
+      context.cacheDir.listFiles { f ->
+        f.isFile && (f.name.contains("mldrift", ignoreCase = true) || f.name.endsWith(".xnnpack_cache"))
+      }?.forEach { legacy ->
+        val dest = File(target, legacy.name)
+        if (!dest.exists() || dest.length() == 0L) {
+          legacy.renameTo(dest)
+        }
+      }
+    }
+    return target
+  }
 
   private fun sanitizeBackendForFile(requested: LlmBackend, file: File): LlmBackend =
     sanitizeBackendForFile(fileName = file.name, requested = requested)
@@ -203,6 +224,7 @@ class LiteRtLlmEngine @Inject constructor(
             else -> listOf(LlmBackend.CPU)
           }
 
+          val persistentCacheDir = resolvePersistentCacheDir()
           var lastThrowable: Throwable? = null
           for (candidate in candidateBackends) {
             try {
@@ -210,7 +232,7 @@ class LiteRtLlmEngine @Inject constructor(
               val config = EngineConfig(
                 modelPath = file.absolutePath,
                 backend = litertBackend,
-                cacheDir = context.cacheDir.absolutePath,
+                cacheDir = persistentCacheDir.absolutePath,
               )
               val initializedEngine = Engine(config).also { it.initialize() }
               engine = initializedEngine

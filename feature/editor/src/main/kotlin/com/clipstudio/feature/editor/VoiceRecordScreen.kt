@@ -371,6 +371,40 @@ class VoiceRecordViewModel @Inject constructor(
     _uiState.update { it.copy(isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null, statusMessage = null) }
   }
 
+  fun updateBeatNarration(beatId: String, newNarration: String) {
+    val clip = _uiState.value.clip ?: return
+    val trimmed = newNarration.trim()
+    if (trimmed.isBlank()) return
+    val existing = clip.beats.firstOrNull { it.id == beatId } ?: return
+    val narrationChanged = existing.narration.trim() != trimmed
+    val updatedBeats = clip.beats.map { beat ->
+      if (beat.id == beatId) {
+        val nextHeadline = beat.headline.trim().ifBlank {
+          trimmed.split(Regex("\\s+")).take(6).joinToString(" ").ifBlank { beat.role.displayTitle }
+        }
+        beat.copy(
+          narration = trimmed,
+          headline = nextHeadline,
+          voiceoverPath = if (narrationChanged) null else beat.voiceoverPath,
+        )
+      } else {
+        beat
+      }
+    }
+    viewModelScope.launch {
+      clipRepository.updateClipScriptPreservingMedia(
+        clipId = clip.id,
+        title = clip.title,
+        ideaPrompt = clip.ideaPrompt,
+        deskTag = clip.deskTag,
+        beats = updatedBeats,
+      )
+      if (narrationChanged) {
+        clipRepository.attachBeatVoiceover(clip.id, beatId, null)
+      }
+    }
+  }
+
   /** Speaks the beats in the creator's cloned voice via Ming-3.0. Never silently falls back to a preset voice. */
   private fun synthesizeTargetBeats(clip: ClipProject, beats: List<StoryBeat>) {
     val targets = beats.filter { it.narration.isNotBlank() }
@@ -558,6 +592,7 @@ fun VoiceRecordScreen(
     onCancelSpeaking = viewModel::cancelSpeaking,
     onSpeakBeat = viewModel::speakBeat,
     onToggleBeatPlayback = viewModel::toggleBeatPlayback,
+    onUpdateBeatNarration = viewModel::updateBeatNarration,
     onNext = { onNext(clipId) },
   )
 }

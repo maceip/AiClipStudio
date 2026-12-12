@@ -118,9 +118,11 @@ class MainActivity : ComponentActivity() {
           val textPackReady = states[PlayAiPackDeliveryManager.PACK_TEXT_QWEN3]?.status ==
             PlayAiPackStatus.COMPLETED
           val llmState = llmEngine.state.value
-          val isIdle = memoryOrchestrator.phase.value == ActivePipelinePhase.IDLE
+          val phase = memoryOrchestrator.phase.value
+          val canWarmLlm = phase == ActivePipelinePhase.IDLE ||
+            (phase == ActivePipelinePhase.AUDIO_TTS_SYNTH && memoryOrchestrator.allowCoResidentTextAndVoice)
           if (
-            isIdle &&
+            canWarmLlm &&
             llmState.mode != LlmEngineMode.LITERT_ON_DEVICE &&
             !llmState.isLoading &&
             (textPackReady || !attemptedStartupAutoLoad)
@@ -130,7 +132,7 @@ class MainActivity : ComponentActivity() {
               settingsRepository.settings.first().preferredBackend
             }.getOrDefault(llmState.backend)
             withContext(Dispatchers.IO) {
-              if (memoryOrchestrator.phase.value == ActivePipelinePhase.IDLE) {
+              if (!llmEngine.state.value.isReady && !llmEngine.state.value.isLoading) {
                 llmEngine.autoLoadInstalledModel(preferredBackend)
               }
             }
