@@ -39,6 +39,7 @@ data class LibraryUiState(
    * The delete confirmation reports this so the person can see that running work is only
    * stopped once they confirm.
    */
+  val completedExports: Map<String, String> = emptyMap(),
   val activeRenderClipIds: Set<String> = emptySet(),
 ) {
   val filteredClips: List<ClipProject>
@@ -110,8 +111,8 @@ class LibraryViewModel : ViewModel {
     filterState,
     llmEngine.state,
     creatorCloneStore.profile,
-    activeRenderClipIds(),
-  ) { clips, filter, engineState, cloneProfile, activeRenderIds ->
+    renderSummary(),
+  ) { clips, filter, engineState, cloneProfile, summary ->
     LibraryUiState(
       clips = clips,
       searchQuery = filter.query,
@@ -120,7 +121,8 @@ class LibraryViewModel : ViewModel {
       isLoading = false,
       hasVoiceClone = cloneProfile.hasVoiceClone,
       hasVideoClone = cloneProfile.hasVideoClone,
-      activeRenderClipIds = activeRenderIds,
+      activeRenderClipIds = summary.active,
+      completedExports = summary.exports,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -128,21 +130,25 @@ class LibraryViewModel : ViewModel {
     initialValue = LibraryUiState(),
   )
 
-  /**
-   * The projects whose render is still queued or running.
-   *
-   * Only the set of project ids is kept, so the library does not redraw on every progress
-   * update of a render.
-   */
-  private fun activeRenderClipIds(): Flow<Set<String>> =
+  private data class RenderSummary(
+    val active: Set<String> = emptySet(),
+    val exports: Map<String, String> = emptyMap(),
+  )
+
+  // Progress ticks do not change the library. Keep the last completed file during a new render.
+  private fun renderSummary(): Flow<RenderSummary> =
     renderQueueRepository?.observeJobs()
       ?.map { jobs ->
-        jobs.filter { it.status == RenderStatus.QUEUED || it.status == RenderStatus.RUNNING }
-          .map { it.clipId }
-          .toSet()
+        RenderSummary(
+          active = jobs.filter { it.status == RenderStatus.QUEUED || it.status == RenderStatus.RUNNING }
+            .map { it.clipId }.toSet(),
+          exports = jobs.filter { it.status == RenderStatus.COMPLETED && !it.outputPath.isNullOrBlank() }
+            .sortedBy { it.createdAtEpochMs }
+            .associate { it.clipId to requireNotNull(it.outputPath) },
+        )
       }
       ?.distinctUntilChanged()
-      ?: flowOf(emptySet())
+      ?: flowOf(RenderSummary())
 
   private fun seedAsync() {
     viewModelScope.launch {

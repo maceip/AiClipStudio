@@ -25,13 +25,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,9 +56,10 @@ import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.RenderQueueRepository
 import com.clipstudio.core.data.repository.SettingsRepository
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
+import com.clipstudio.core.designsystem.components.StudioTextAction
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.height
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.theme.LocalStudioBottomBarClearance
 import com.clipstudio.core.designsystem.theme.StudioDanger
@@ -562,39 +560,11 @@ fun WorkRenderQueueScreenContent(
 
       if (!notificationsGranted && uiState.jobs.any { it.status == RenderStatus.RUNNING || it.status == RenderStatus.QUEUED }) {
         item {
-          StudioHairlineCard(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("render_notif_permission_card"),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(StudioSpacing.md),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-            ) {
-              Icon(
-                Icons.Outlined.NotificationsActive,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-              )
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Show export progress in notifications", style = MaterialTheme.typography.titleSmall)
-                Text(
-                  text = "Shows export progress and a Cancel button while a video is being made.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              ExpressiveOutlinedPillButton(
-                text = "Allow",
-                onClick = onAllowNotifications,
-                modifier = Modifier.testTag("render_allow_notif_button"),
-              )
-            }
-          }
+          StudioTextAction(
+            label = "Show export progress in notifications",
+            onClick = onAllowNotifications,
+            testTag = "render_allow_notif_button",
+          )
         }
       }
 
@@ -723,14 +693,15 @@ private fun RenderJobCard(
       }
 
       if (job.status == RenderStatus.RUNNING || job.status == RenderStatus.QUEUED) {
-        ExpressiveWavyProgressBar(
-          progress = if (effectivePercent == 0) {
-            null
-          } else {
-            (effectivePercent / 100f).coerceIn(0f, 1f)
-          },
-          modifier = Modifier.fillMaxWidth(),
-        )
+        val line = Modifier.fillMaxWidth().height(3.dp)
+        if (effectivePercent == 0) {
+          LinearProgressIndicator(modifier = line)
+        } else {
+          LinearProgressIndicator(
+            progress = { (effectivePercent / 100f).coerceIn(0f, 1f) },
+            modifier = line,
+          )
+        }
         if (!stageText.isNullOrBlank()) {
           Text(
             text = stageText,
@@ -787,55 +758,40 @@ private fun RenderJobCard(
         itemVerticalAlignment = Alignment.CenterVertically,
       ) {
         when (job.status) {
-          RenderStatus.RUNNING, RenderStatus.QUEUED -> {
-            ExpressiveOutlinedPillButton(
-              text = "Cancel",
-              icon = Icons.Outlined.Close,
-              onClick = onCancel,
-            )
-          }
-          RenderStatus.FAILED, RenderStatus.CANCELLED -> {
-            ExpressiveOutlinedPillButton(
-              text = "Retry",
-              icon = Icons.Outlined.Refresh,
-              onClick = onRetry,
-            )
-          }
+          RenderStatus.RUNNING, RenderStatus.QUEUED ->
+            StudioTextAction(label = "Cancel", onClick = onCancel)
+          RenderStatus.FAILED, RenderStatus.CANCELLED ->
+            StudioTextAction(label = "Retry", onClick = onRetry)
           RenderStatus.COMPLETED -> {
             if (resolvedOutputSizeBytes == null) {
-              ExpressiveOutlinedPillButton(
-                text = "Export Again",
-                icon = Icons.Outlined.Refresh,
-                onClick = onRetry,
-              )
+              StudioTextAction(label = "Export again", onClick = onRetry)
             } else {
-              ExpressivePrimaryButton(
-                text = if (compactActionLabels) "Watch" else "Watch MP4",
-                icon = Icons.Rounded.PlayArrow,
+              StudioTextAction(
+                label = if (compactActionLabels) "Watch" else "Watch MP4",
                 onClick = onWatch,
-                modifier = Modifier.testTag("render_play_mp4_${job.id}"),
+                testTag = "render_play_mp4_${job.id}",
               )
-              ExpressiveOutlinedPillButton(
-                text = if (compactActionLabels) "Save" else "Save to Gallery",
-                icon = Icons.Outlined.SaveAlt,
+              StudioTextAction(
+                label = if (compactActionLabels) "Save" else "Save to Gallery",
                 onClick = onSaveToGallery,
-                modifier = Modifier.testTag("render_save_gallery_${job.id}"),
+                testTag = "render_save_gallery_${job.id}",
               )
-              ExpressiveOutlinedPillButton(
-                text = "Share",
-                icon = Icons.Outlined.Share,
+              StudioTextAction(
+                label = "Share",
                 onClick = onShare,
-                modifier = Modifier.testTag("render_share_mp4_${job.id}"),
+                testTag = "render_share_mp4_${job.id}",
               )
             }
           }
         }
-        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-          Icon(
-            Icons.Outlined.DeleteOutline,
-            contentDescription = "Remove from this list",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+        if (job.status != RenderStatus.RUNNING && job.status != RenderStatus.QUEUED) {
+          IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
+            Icon(
+              Icons.Outlined.DeleteOutline,
+              contentDescription = "Remove from this list",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
         }
       }
     }

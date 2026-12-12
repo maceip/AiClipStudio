@@ -280,19 +280,19 @@ fun EditorScreenContent(
               label = "Voice",
               highlighted = false,
               onClick = { onOpenVoice(clipId) },
-              modifier = Modifier.testTag("editor_voice_chip"),
+              modifier = Modifier.testTag("editor_open_voice"),
             )
             EditorBottomTextAction(
               label = "Avatar",
               highlighted = false,
               onClick = { onOpenAvatar(clipId) },
-              modifier = Modifier.testTag("editor_avatar_chip"),
+              modifier = Modifier.testTag("editor_open_avatar"),
             )
             EditorBottomTextAction(
               label = "B-Roll",
               highlighted = false,
               onClick = { onOpenBroll(clipId) },
-              modifier = Modifier.testTag("editor_broll_chip"),
+              modifier = Modifier.testTag("editor_open_broll"),
             )
             EditorBottomTextAction(
               label = "Export",
