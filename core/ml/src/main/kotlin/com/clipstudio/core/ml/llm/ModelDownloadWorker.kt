@@ -4,7 +4,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
@@ -35,6 +34,12 @@ class ModelDownloadWorker @AssistedInject constructor(
   private val modelRepository: ModelRepository,
 ) : CoroutineWorker(appContext, params) {
 
+  override suspend fun getForegroundInfo(): ForegroundInfo {
+    val modelId = inputData.getString(KEY_MODEL_ID) ?: "model_download"
+    val fileName = inputData.getString(KEY_FILE_NAME) ?: "AI model weights"
+    return buildForegroundInfo(modelId, fileName, "Downloading")
+  }
+
   override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
     val modelId = inputData.getString(KEY_MODEL_ID) ?: return@withContext Result.failure()
     val url = inputData.getString(KEY_DOWNLOAD_URL) ?: return@withContext Result.failure()
@@ -62,11 +67,11 @@ class ModelDownloadWorker @AssistedInject constructor(
       val needMb = requiredWithHeadroom / (1024L * 1024L)
       val availMb = availableBytes / (1024L * 1024L)
       val msg = "Insufficient storage: need $needMb MB (with 256 MB headroom), only $availMb MB free"
-      modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, existingBytes, null, null)
+      updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, existingBytes, null, null)
       return@withContext Result.failure(workDataOf(KEY_ERROR to msg))
     }
 
-    modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, existingBytes, null, null)
+    updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.DOWNLOADING, existingBytes, null, null)
     setProgress(
       workDataOf(
         KEY_MODEL_ID to modelId,
@@ -88,7 +93,7 @@ class ModelDownloadWorker @AssistedInject constructor(
         isStopped = { isStopped },
       ) { downloaded, total, resumedFrom, stage ->
         val status = if (stage == STAGE_VERIFYING) LlmModelStatus.VERIFYING else LlmModelStatus.DOWNLOADING
-        modelRepository.updateModelDownload(modelId, status, downloaded, null, null)
+        updateLlmRowIfSingleModel(subdir, modelId, status, downloaded, null, null)
         setProgress(
           workDataOf(
             KEY_MODEL_ID to modelId,
@@ -104,7 +109,7 @@ class ModelDownloadWorker @AssistedInject constructor(
       // row would stay DOWNLOADING forever after the user taps Cancel.
       withContext(NonCancellable) {
         val partBytes = if (partFile.isFile) partFile.length() else 0L
-        modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, partBytes, null, null)
+        updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.NOT_DOWNLOADED, partBytes, null, null)
       }
       throw c
     } catch (e: Exception) {
@@ -117,7 +122,8 @@ class ModelDownloadWorker @AssistedInject constructor(
 
     when (outcome) {
       is ResumableFileDownloader.Outcome.Success -> {
-        modelRepository.updateModelDownload(
+        updateLlmRowIfSingleModel(
+          subdir = subdir,
           modelId = modelId,
           status = LlmModelStatus.INSTALLED,
           downloadedBytes = outcome.file.length(),
@@ -135,7 +141,7 @@ class ModelDownloadWorker @AssistedInject constructor(
       is ResumableFileDownloader.Outcome.Stopped -> {
         // Keep .part file intact so the next attempt resumes via HTTP Range
         withContext(NonCancellable) {
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.NOT_DOWNLOADED, outcome.partBytes, null, null)
+          updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.NOT_DOWNLOADED, outcome.partBytes, null, null)
         }
         Result.failure(workDataOf(KEY_ERROR to "Download paused/cancelled"))
       }
@@ -143,14 +149,59 @@ class ModelDownloadWorker @AssistedInject constructor(
         if (outcome.retryable && runAttemptCount < MAX_AUTO_RETRIES) {
           // Transient fault: WorkManager re-runs with backoff once the network constraint is met,
           // resuming from the retained .part file.
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.DOWNLOADING, outcome.partBytes, null, null)
+          updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.DOWNLOADING, outcome.partBytes, null, null)
           Result.retry()
         } else {
-          modelRepository.updateModelDownload(modelId, LlmModelStatus.ERROR, outcome.partBytes, null, null)
+          updateLlmRowIfSingleModel(subdir, modelId, LlmModelStatus.ERROR, outcome.partBytes, null, null)
           Result.failure(workDataOf(KEY_ERROR to outcome.message))
         }
       }
     }
+  }
+
+  private suspend fun updateLlmRowIfSingleModel(
+    subdir: String?,
+    modelId: String,
+    status: LlmModelStatus,
+    downloadedBytes: Long,
+    localPath: String?,
+    verifiedSha256: String? = null,
+  ) {
+    if (subdir == null) {
+      modelRepository.updateModelDownload(
+        modelId = modelId,
+        status = status,
+        downloadedBytes = downloadedBytes,
+        localPath = localPath,
+        verifiedSha256 = verifiedSha256,
+      )
+    }
+  }
+
+  private fun buildForegroundInfo(
+    modelId: String,
+    fileName: String,
+    stage: String,
+  ): ForegroundInfo {
+    val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    if (manager != null) {
+      val channel = NotificationChannel(
+        DOWNLOAD_CHANNEL_ID,
+        "On-Device AI Model Downloads",
+        NotificationManager.IMPORTANCE_LOW,
+      )
+      manager.createNotificationChannel(channel)
+    }
+    val notification = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.stat_sys_download)
+      .setContentTitle("Downloading $fileName")
+      .setContentText(stage)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setProgress(0, 0, true)
+      .build()
+    val notificationId = modelId.hashCode().let { if (it == 0) 9001 else it }
+    return ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
   }
 
   private suspend fun promoteToForegroundIfPossible(
@@ -159,30 +210,7 @@ class ModelDownloadWorker @AssistedInject constructor(
     stage: String,
   ) {
     runCatching {
-      val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
-        val channel = NotificationChannel(
-          DOWNLOAD_CHANNEL_ID,
-          "On-Device AI Model Downloads",
-          NotificationManager.IMPORTANCE_LOW,
-        )
-        manager.createNotificationChannel(channel)
-      }
-      val notification = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
-        .setContentTitle("Downloading $fileName")
-        .setContentText(stage)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setProgress(0, 0, true)
-        .build()
-      val notificationId = modelId.hashCode().let { if (it == 0) 9001 else it }
-      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-      } else {
-        ForegroundInfo(notificationId, notification)
-      }
-      setForeground(info)
+      setForeground(buildForegroundInfo(modelId, fileName, stage))
     }
   }
 

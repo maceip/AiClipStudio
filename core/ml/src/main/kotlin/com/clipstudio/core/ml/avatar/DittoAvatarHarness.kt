@@ -34,5 +34,10 @@ interface DittoAvatarHarness {
     profile: AvatarEnrollmentProfile,
   ): Result<Bitmap>
 
+  suspend fun driveAudioWindowFrames(
+    pcm16kWindow6400: FloatArray,
+    profile: AvatarEnrollmentProfile,
+  ): Result<List<Bitmap>> = driveAudioWindow(pcm16kWindow6400, profile).map { listOf(it) }
+
   suspend fun unloadRuntime()
 }

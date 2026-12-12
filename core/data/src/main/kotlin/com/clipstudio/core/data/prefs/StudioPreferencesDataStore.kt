@@ -13,6 +13,7 @@ import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.MotionPreference
+import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.core.model.ThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -38,6 +39,8 @@ class StudioPreferencesDataStore @Inject constructor(
     val DEFAULT_FRAME_RATE = stringPreferencesKey("default_frame_rate")
     val AUTO_CAPTIONS = booleanPreferencesKey("auto_captions")
     val BURN_IN_LOWER_THIRD = booleanPreferencesKey("burn_in_lower_third")
+    val SPEECH_ENGINE = stringPreferencesKey("speech_engine")
+    val SELECTED_VOICE_BUNDLE_ID = stringPreferencesKey("selected_voice_bundle_id")
 
     val VOICE_PROFILE_ID = stringPreferencesKey("clone_voice_profile_id")
     val VOICE_DISPLAY_NAME = stringPreferencesKey("clone_voice_display_name")
@@ -77,6 +80,11 @@ class StudioPreferencesDataStore @Inject constructor(
       } ?: ExportFrameRate.FPS_30,
       autoCaptionsEnabled = prefs[Keys.AUTO_CAPTIONS] ?: true,
       burnInLowerThird = prefs[Keys.BURN_IN_LOWER_THIRD] ?: true,
+      speechEngine = prefs[Keys.SPEECH_ENGINE]?.let {
+        runCatching { SpeechEnginePreference.valueOf(it) }.getOrNull()
+      } ?: SpeechEnginePreference.MING_3_0,
+      selectedVoiceBundleId = prefs[Keys.SELECTED_VOICE_BUNDLE_ID]?.takeIf { it.isNotBlank() }
+        ?: "audio-tts-ming",
     )
   }
 
@@ -120,6 +128,12 @@ class StudioPreferencesDataStore @Inject constructor(
       prefs[Keys.VOICE_REF_DURATION_MS] = durationMs
       prefs[Keys.VOICE_USES_NEURAL_ENCODER] = usesNeuralEncoder
       prefs[Keys.VOICE_ENROLLED_AT_MS] = enrolledAtMs
+    }
+  }
+
+  suspend fun updateVoiceDisplayName(displayName: String) {
+    context.studioDataStore.edit { prefs ->
+      prefs[Keys.VOICE_DISPLAY_NAME] = displayName
     }
   }
 
@@ -201,5 +215,13 @@ class StudioPreferencesDataStore @Inject constructor(
 
   suspend fun updateBurnInLowerThird(enabled: Boolean) {
     context.studioDataStore.edit { it[Keys.BURN_IN_LOWER_THIRD] = enabled }
+  }
+
+  suspend fun updateSpeechEngine(engine: SpeechEnginePreference) {
+    context.studioDataStore.edit { it[Keys.SPEECH_ENGINE] = engine.name }
+  }
+
+  suspend fun updateSelectedVoiceBundleId(bundleId: String) {
+    context.studioDataStore.edit { it[Keys.SELECTED_VOICE_BUNDLE_ID] = bundleId }
   }
 }

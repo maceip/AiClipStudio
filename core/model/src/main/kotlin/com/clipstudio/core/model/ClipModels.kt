@@ -67,12 +67,42 @@ data class TimelineSegment(
 )
 
 @Serializable
+enum class OverlayKind(val label: String) {
+  LOWER_THIRD("Lower Third"),
+  TICKER("News Ticker"),
+  STAT_CARD("Stat Overlay"),
+  SOURCE_STAMP("Source Stamp"),
+}
+
+@Serializable
 enum class BrollKind(val label: String) {
   CAMERA_CAPTURE("Camera"),
   MEDIA_PICKER("Photo/Video"),
   LOWER_THIRD("Lower Third"),
   TICKER("News Ticker"),
   STAT_CARD("Stat Overlay"),
+  SOURCE_STAMP("Source Stamp");
+
+  val isMediaCapture: Boolean
+    get() = this == CAMERA_CAPTURE || this == MEDIA_PICKER
+
+  val isOverlay: Boolean
+    get() = !isMediaCapture
+
+  fun toOverlayKind(): OverlayKind? = when (this) {
+    CAMERA_CAPTURE, MEDIA_PICKER -> null
+    LOWER_THIRD -> OverlayKind.LOWER_THIRD
+    TICKER -> OverlayKind.TICKER
+    STAT_CARD -> OverlayKind.STAT_CARD
+    SOURCE_STAMP -> OverlayKind.SOURCE_STAMP
+  }
+}
+
+fun OverlayKind.toBrollKind(): BrollKind = when (this) {
+  OverlayKind.LOWER_THIRD -> BrollKind.LOWER_THIRD
+  OverlayKind.TICKER -> BrollKind.TICKER
+  OverlayKind.STAT_CARD -> BrollKind.STAT_CARD
+  OverlayKind.SOURCE_STAMP -> BrollKind.SOURCE_STAMP
 }
 
 @Serializable
@@ -84,7 +114,11 @@ data class BrollAsset(
   val mediaUri: String? = null,
   val subtitle: String = "",
   val accentColorHex: Long = 0xFFC4F82AL,
-)
+  val mimeType: String? = null,
+) {
+  val isImageMedia: Boolean
+    get() = mimeType?.startsWith("image/", ignoreCase = true) == true
+}
 
 @Serializable
 enum class AvatarStyle(val label: String, val studioPaletteHex: Long) {
@@ -133,6 +167,8 @@ data class ClipProject(
   val avatarStyle: AvatarStyle = AvatarStyle.NEWSROOM_ANCHOR,
   val accentSeed: Int = 0,
   val updatedAtEpochMs: Long = System.currentTimeMillis(),
+  val playbackSpeed: Float = 1.0f,
+  val avatarProfileId: String? = null,
 ) {
   val totalDurationMs: Long
     get() = beats.sumOf { it.durationMs }.coerceAtLeast(10_000L)

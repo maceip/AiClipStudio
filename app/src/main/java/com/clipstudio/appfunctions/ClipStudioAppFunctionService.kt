@@ -1,6 +1,7 @@
 package com.clipstudio.appfunctions
 
 import androidx.annotation.RequiresApi
+import androidx.appfunctions.AppFunctionAppUnknownException
 import androidx.appfunctions.AppFunctionDeclaration
 import androidx.appfunctions.AppFunctionInvalidArgumentException
 import androidx.appfunctions.AppFunctionSerializable
@@ -82,8 +83,15 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
     }
     val cleanDesk = params.deskTag?.trim()?.takeIf { it.isNotBlank() }?.uppercase() ?: "BREAKING"
 
+    runCatching {
+      if (!llmEngine.state.value.isReady) {
+        llmEngine.autoLoadInstalledModel()
+      }
+    }
+
     val clipId = "clip_${UUID.randomUUID().toString().take(8)}"
     val collected = StringBuilder()
+    var failureMessage: String? = null
     llmEngine.streamSparkBeats(cleanIdea).collect { event ->
       when (event) {
         is LlmTokenEvent.Delta -> collected.append(event.text)
@@ -93,8 +101,15 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
             collected.append(event.fullText)
           }
         }
-        is LlmTokenEvent.Failed -> Unit
+        is LlmTokenEvent.Failed -> {
+          failureMessage = event.message
+        }
       }
+    }
+    if (failureMessage != null || collected.isBlank()) {
+      throw AppFunctionAppUnknownException(
+        failureMessage ?: "Failed to generate Spark beats from idea.",
+      )
     }
 
     val beats = SparkScriptParser.parseBeats(clipId, collected.toString())

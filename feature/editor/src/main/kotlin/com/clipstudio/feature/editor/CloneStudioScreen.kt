@@ -10,10 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -44,11 +48,14 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -83,12 +90,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StatusPill
+import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.WaveformVisualizer
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -288,9 +295,6 @@ class CloneStudioViewModel @Inject constructor(
             faceDetectedInCrop = if (loadedPortrait != null) profile.avatarFaceDetected else current.faceDetectedInCrop,
           )
         }
-        if (stagedFromRecorder != null) {
-          saveVoiceClone()
-        }
       }
     }
   }
@@ -339,6 +343,13 @@ class CloneStudioViewModel @Inject constructor(
   fun selectTabByIndex(index: Int) {
     val tab = if (index == 1) CloneStudioTab.VIDEO else CloneStudioTab.VOICE
     _uiState.update { it.copy(selectedTab = tab) }
+  }
+
+  fun updateVoiceDisplayName(displayName: String) {
+    val clean = displayName.trim().ifBlank { "My Voice Clone" }
+    viewModelScope.launch {
+      creatorCloneStore.updateVoiceDisplayName(clean)
+    }
   }
 
   fun updateTranscript(text: String) {
@@ -417,10 +428,11 @@ class CloneStudioViewModel @Inject constructor(
     voiceRecorder.togglePreviewPlayback(path)
   }
 
-  fun saveVoiceClone() {
+  fun saveVoiceClone(displayName: String? = null) {
     val wavPath = _uiState.value.activeVoiceSamplePath
     if (wavPath.isNullOrBlank() || !File(wavPath).isFile) return
     val transcript = _uiState.value.calibrationTranscript.trim()
+    val resolvedName = (displayName ?: _uiState.value.cloneProfile.voiceDisplayName).trim().ifBlank { "My Voice Clone" }
     viewModelScope.launch {
       val sampleMs = withContext(Dispatchers.IO) {
         runCatching { PcmAudioResampler.parsePcm16MonoWav(File(wavPath)).durationMs }.getOrDefault(0L)
@@ -428,7 +440,6 @@ class CloneStudioViewModel @Inject constructor(
       if (sampleMs < CloneStudioUiState.MIN_SAMPLE_MS) {
         _uiState.update {
           it.copy(
-            stagedVoiceWavPath = null,
             voiceError = "That was only ${formatSeconds(sampleMs)}. Read the whole sentence — at least " +
               "${CloneStudioUiState.MIN_SAMPLE_MS / 1000} seconds.",
           )
@@ -445,6 +456,7 @@ class CloneStudioViewModel @Inject constructor(
         val ref24k = File(speakerBin.parentFile, "ref_44k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
         creatorCloneStore.saveVoiceClone(
           profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+          displayName = resolvedName,
           refWavPath = ref24k,
           speakerBinPath = speakerBin.absolutePath,
           transcript = transcript,
@@ -456,7 +468,7 @@ class CloneStudioViewModel @Inject constructor(
             isEnrollingVoice = false,
             stagedVoiceWavPath = ref24k,
             lastSynthesizedTestWavPath = null,
-            voiceStatusMessage = null,
+            voiceStatusMessage = "Voice clone saved on device.",
           )
         }
       }.onFailure { err ->
@@ -819,8 +831,8 @@ class CloneStudioViewModel @Inject constructor(
 fun CloneStudioScreen(
   initialTab: Int = 0,
   onOpenModelManager: () -> Unit,
-  onShowAvatarStep: () -> Unit,
-  onDone: () -> Unit,
+  onOpenSpark: () -> Unit,
+  onOpenSettings: () -> Unit = {},
   viewModel: CloneStudioViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -869,9 +881,18 @@ fun CloneStudioScreen(
     if (uri != null) viewModel.onPortraitUriPicked(uri)
   }
 
+  val wavPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importVoiceWavUri(uri)
+  }
+
   CloneStudioScreenContent(
     uiState = uiState,
+    onSelectTab = viewModel::selectTab,
     onOpenModelManager = onOpenModelManager,
+    onOpenSpark = onOpenSpark,
+    onOpenSettings = onOpenSettings,
     onToggleRecordVoice = {
       if (hasMicPermission || uiState.recorderState.isRecording) {
         viewModel.startOrStopVoiceSampleRecording()
@@ -879,8 +900,16 @@ fun CloneStudioScreen(
         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
       }
     },
-    onHearMyVoice = viewModel::synthesizeAndPlayTestPhrase,
-    onRedoVoice = viewModel::clearVoiceClone,
+    onTogglePauseRecord = viewModel::togglePauseResumeRecording,
+    onImportWav = { wavPickerLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/*")) },
+    onPlayAudioPath = viewModel::togglePlayback,
+    onTranscriptChange = viewModel::updateTranscript,
+    onRenameVoice = viewModel::updateVoiceDisplayName,
+    onSaveVoiceClone = { viewModel.saveVoiceClone() },
+    onClearVoiceClone = viewModel::clearVoiceClone,
+    onSelectVoiceEngine = viewModel::selectVoiceEngine,
+    onTestPhraseChange = viewModel::updateTestPhrase,
+    onSynthesizeAndPlayTest = viewModel::synthesizeAndPlayTestPhrase,
     onToggleCamera = {
       if (uiState.isCameraActive) {
         cameraSession.unbind()
@@ -912,11 +941,10 @@ fun CloneStudioScreen(
         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
       )
     },
-    onRedoAvatar = viewModel::startReplacingAvatar,
-    onKeepAvatar = viewModel::keepCurrentAvatar,
+    onSelectAccelerator = viewModel::selectAccelerator,
+    onEnrollVideoClone = viewModel::enrollVideoClone,
+    onClearVideoClone = viewModel::clearVideoClone,
     onToggleTalkingPreview = viewModel::toggleTalkingClonePreview,
-    onShowAvatarStep = onShowAvatarStep,
-    onDone = onDone,
     cameraViewContent = {
       AndroidView(
         factory = { ctx ->
@@ -935,3 +963,503 @@ fun CloneStudioScreen(
 }
 
 internal fun formatSeconds(ms: Long): String = String.format(Locale.US, "%.1f s", ms / 1000f)
+
+@Composable
+fun CloneStudioScreenContent(
+  uiState: CloneStudioUiState,
+  onSelectTab: (CloneStudioTab) -> Unit,
+  onOpenModelManager: () -> Unit,
+  onOpenSpark: () -> Unit,
+  onOpenSettings: () -> Unit = {},
+  onToggleRecordVoice: () -> Unit,
+  onTogglePauseRecord: () -> Unit,
+  onImportWav: () -> Unit,
+  onPlayAudioPath: (String?) -> Unit,
+  onTranscriptChange: (String) -> Unit,
+  onSaveVoiceClone: () -> Unit,
+  onClearVoiceClone: () -> Unit,
+  onSelectVoiceEngine: (NeuralVoiceOption) -> Unit,
+  onTestPhraseChange: (String) -> Unit,
+  onSynthesizeAndPlayTest: () -> Unit,
+  onToggleCamera: () -> Unit,
+  onCaptureSelfie: () -> Unit,
+  onPickPhoto: () -> Unit,
+  onSelectAccelerator: (AvatarAccelerator) -> Unit,
+  onEnrollVideoClone: () -> Unit,
+  onClearVideoClone: () -> Unit,
+  onToggleTalkingPreview: () -> Unit,
+  onRenameVoice: (String) -> Unit = {},
+  cameraViewContent: (@Composable () -> Unit)? = null,
+) {
+  val clone = uiState.cloneProfile
+  var voiceName by remember(clone.voiceDisplayName) {
+    mutableStateOf(clone.voiceDisplayName.ifBlank { "My Voice Clone" })
+  }
+  var isEditingName by remember { mutableStateOf(false) }
+
+  Scaffold(
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    containerColor = MaterialTheme.colorScheme.background,
+  ) { innerPadding ->
+    LazyColumn(
+      contentPadding = PaddingValues(
+        start = StudioSpacing.md,
+        end = StudioSpacing.md,
+        top = StudioSpacing.sm,
+        bottom = 112.dp,
+      ),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding)
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .testTag("clone_studio_screen"),
+    ) {
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          StudioUnderlineTabBar(
+            options = CloneStudioTab.entries,
+            selectedOption = uiState.selectedTab,
+            labelProvider = { tab ->
+              when (tab) {
+                CloneStudioTab.VOICE -> "Voice"
+                CloneStudioTab.VIDEO -> "Avatar"
+              }
+            },
+            onSelect = onSelectTab,
+            testTagPrefix = "clone_studio_tab",
+            largeStyle = true,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("clone_studio_settings_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Settings,
+              contentDescription = "Settings",
+              tint = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+      }
+
+      if (uiState.selectedTab == CloneStudioTab.VOICE) {
+        item {
+          val rec = uiState.recorderState
+          val stagedPath = uiState.activeVoiceSamplePath
+          val hasNewTake = !rec.isRecording && !stagedPath.isNullOrBlank()
+          val canSave = !uiState.isEnrollingVoice && hasNewTake
+          val isPlayingSample = rec.isPlayingPreview && rec.playingPath == stagedPath
+
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
+          ) {
+            // Inline Rename Voice row (replaces static Creator Voice Profile wall)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              if (isEditingName) {
+                OutlinedTextField(
+                  value = voiceName,
+                  onValueChange = { voiceName = it },
+                  singleLine = true,
+                  trailingIcon = {
+                    IconButton(
+                      onClick = {
+                        isEditingName = false
+                        onRenameVoice(voiceName)
+                      },
+                      modifier = Modifier.testTag("clone_voice_rename_done_button"),
+                    ) {
+                      Icon(Icons.Outlined.VerifiedUser, contentDescription = "Done")
+                    }
+                  },
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("clone_voice_rename_input"),
+                )
+              } else {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .clickable { isEditingName = true }
+                    .testTag("clone_voice_rename_trigger"),
+                ) {
+                  Text(
+                    text = voiceName,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Rename voice clone",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              Text(
+                text = formatTimecode(if (rec.elapsedMs > 0L) rec.elapsedMs else clone.voiceRefDurationMs),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+
+            StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(StudioSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+              ) {
+                OutlinedTextField(
+                  value = uiState.calibrationTranscript,
+                  onValueChange = onTranscriptChange,
+                  minLines = 2,
+                  maxLines = 4,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+
+                WaveformVisualizer(
+                  amplitudes = rec.waveformHistory,
+                  activeColor = when {
+                    rec.isRecording && rec.isPaused -> StudioWarning
+                    rec.isRecording -> StudioDanger
+                    else -> MaterialTheme.colorScheme.primary
+                  },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                )
+              }
+            }
+
+            // Large circular Mic Record button flanked by Import WAV & Play Take
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Import WAV",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                  .clickable(enabled = !rec.isRecording, onClick = onImportWav)
+                  .padding(10.dp)
+                  .testTag("clone_voice_import_button"),
+              )
+
+              Button(
+                onClick = onToggleRecordVoice,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.primary,
+                  contentColor = if (rec.isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                  .size(80.dp)
+                  .testTag("clone_voice_record_button"),
+              ) {
+                Icon(
+                  imageVector = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
+                  contentDescription = if (rec.isRecording) "Stop recording" else "Record voice sample",
+                  modifier = Modifier.size(34.dp),
+                )
+              }
+
+              Text(
+                text = if (isPlayingSample) "Stop" else "Play Take",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (!stagedPath.isNullOrBlank()) {
+                  MaterialTheme.colorScheme.onSurface
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                },
+                modifier = Modifier
+                  .clickable(enabled = !stagedPath.isNullOrBlank() && !rec.isRecording) {
+                    onPlayAudioPath(stagedPath)
+                  }
+                  .padding(10.dp),
+              )
+            }
+
+            // Compact Emerald Save Voice Clone (active ONLY after recording/import, distinct from Record)
+            Box(
+              modifier = Modifier.fillMaxWidth(),
+              contentAlignment = Alignment.Center,
+            ) {
+              Button(
+                onClick = onSaveVoiceClone,
+                enabled = canSave,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = Color(0xFF147D5B),
+                  contentColor = Color(0xFFECFDF5),
+                  disabledContainerColor = Color(0xFF1B231F),
+                  disabledContentColor = Color(0xFF6B7872),
+                ),
+                modifier = Modifier
+                  .height(42.dp)
+                  .testTag("clone_voice_save_button"),
+              ) {
+                Text(
+                  text = if (uiState.isEnrollingVoice) "Saving…" else "Save Voice Clone",
+                  style = MaterialTheme.typography.labelLarge,
+                )
+              }
+            }
+
+            if (clone.hasVoiceClone) {
+              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                  text = "Clear Saved Voice",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier
+                    .clickable(onClick = onClearVoiceClone)
+                    .padding(6.dp),
+                )
+              }
+            }
+
+            if (uiState.isEnrollingVoice) {
+              ExpressiveWavyProgressBar(
+                progress = uiState.voiceCloneProgress,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+
+            uiState.voiceError?.let { err ->
+              Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+
+            uiState.voiceStatusMessage?.let { msg ->
+              Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+        }
+      } else {
+        // VIDEO CLONE TAB (Ditto TalkingHead — zero status pills, zero manual download wall)
+        item {
+          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(276.dp)
+                  .background(Color(0xFF0E1410)),
+              ) {
+                when {
+                  uiState.isCameraActive && cameraViewContent != null -> {
+                    cameraViewContent()
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                      val ovalW = size.width * 0.44f
+                      val ovalH = size.height * 0.68f
+                      drawOval(
+                        color = ChartreuseElectric.copy(alpha = 0.78f),
+                        topLeft = Offset((size.width - ovalW) / 2f, (size.height - ovalH) / 2f),
+                        size = Size(ovalW, ovalH),
+                        style = Stroke(width = 3.dp.toPx()),
+                      )
+                    }
+                  }
+                  uiState.drivenAvatarBitmap != null -> {
+                    Image(
+                      bitmap = uiState.drivenAvatarBitmap.asImageBitmap(),
+                      contentDescription = "Animated avatar clone",
+                      contentScale = ContentScale.Fit,
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .padding(StudioSpacing.md)
+                        .testTag("clone_video_driven_preview"),
+                    )
+                  }
+                  uiState.portraitCropBitmap != null -> {
+                    Column(
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .padding(StudioSpacing.md),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                      verticalArrangement = Arrangement.Center,
+                    ) {
+                      Image(
+                        bitmap = uiState.portraitCropBitmap.asImageBitmap(),
+                        contentDescription = "256x256 portrait crop",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                          .size(188.dp)
+                          .clip(RoundedCornerShape(22.dp))
+                          .border(2.dp, ChartreuseElectric, RoundedCornerShape(22.dp)),
+                      )
+                      Spacer(Modifier.height(StudioSpacing.xs))
+                      Text(
+                        text = if (clone.hasVideoClone) "Avatar enrolled" else "Portrait ready",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                      )
+                    }
+                  }
+                  else -> {
+                    Column(
+                      modifier = Modifier
+                        .fillMaxSize()
+                        .padding(StudioSpacing.lg),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                      verticalArrangement = Arrangement.Center,
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Face,
+                        contentDescription = null,
+                        tint = ChartreuseElectric,
+                        modifier = Modifier.size(56.dp),
+                      )
+                      Spacer(Modifier.height(StudioSpacing.xs))
+                      Text(
+                        text = "Take a selfie or pick a portrait photo",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.88f),
+                      )
+                    }
+                  }
+                }
+                if (uiState.isEnrollingAvatar || uiState.dittoState.isLoading) {
+                  Box(
+                    modifier = Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(StudioSpacing.sm),
+                  ) {
+                    ExpressiveLoadingBadge(contained = true)
+                  }
+                }
+              }
+
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(StudioSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+              ) {
+                if (uiState.isCameraActive) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                  ) {
+                    ExpressivePrimaryButton(
+                      text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
+                      icon = Icons.Outlined.CameraAlt,
+                      enabled = !uiState.isCapturingSelfie,
+                      onClick = onCaptureSelfie,
+                      modifier = Modifier.weight(1f),
+                    )
+                    ExpressiveOutlinedPillButton(
+                      text = "Close",
+                      icon = Icons.Outlined.Close,
+                      onClick = onToggleCamera,
+                    )
+                  }
+                } else {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                  ) {
+                    ExpressivePrimaryButton(
+                      text = "Take Selfie",
+                      icon = Icons.Outlined.CameraAlt,
+                      onClick = onToggleCamera,
+                      modifier = Modifier
+                        .weight(1f)
+                        .testTag("clone_video_selfie_button"),
+                    )
+                    ExpressiveOutlinedPillButton(
+                      text = "Pick Photo",
+                      icon = Icons.Outlined.PhotoLibrary,
+                      onClick = onPickPhoto,
+                      modifier = Modifier
+                        .weight(1f)
+                        .testTag("clone_video_pick_photo_button"),
+                    )
+                  }
+                }
+
+                ExpressivePrimaryButton(
+                  text = if (uiState.isEnrollingAvatar) "Saving Avatar…" else "Save Avatar Clone",
+                  icon = Icons.Outlined.Face,
+                  enabled = !uiState.isEnrollingAvatar && !uiState.dittoState.isLoading && uiState.portraitCropBitmap != null,
+                  onClick = onEnrollVideoClone,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("clone_video_enroll_button"),
+                )
+
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                ) {
+                  ExpressivePrimaryButton(
+                    text = if (uiState.isPreviewingTalkingAvatar) "Stop Preview" else "Preview Talking Avatar",
+                    icon = if (uiState.isPreviewingTalkingAvatar) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
+                    enabled = clone.hasVideoClone && uiState.driveableAudioPath != null && !uiState.dittoState.isLoading,
+                    onClick = onToggleTalkingPreview,
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("clone_video_preview_talking_button"),
+                  )
+                  if (clone.hasVideoClone) {
+                    ExpressiveOutlinedPillButton(
+                      text = "Reset",
+                      icon = Icons.Outlined.DeleteOutline,
+                      onClick = onClearVideoClone,
+                    )
+                  }
+                }
+
+                uiState.avatarError?.let { err ->
+                  Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                }
+
+                uiState.avatarStatusMessage?.let { msg ->
+                  Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

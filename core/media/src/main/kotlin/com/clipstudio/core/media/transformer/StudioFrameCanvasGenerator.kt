@@ -14,10 +14,13 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import com.clipstudio.core.model.AvatarStyle
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
+import com.clipstudio.core.model.StoryBeat
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -65,6 +68,9 @@ data class StudioCompositionPlan(
   val audioSegments: List<StudioAudioSegmentPlan>,
   val voicedSegmentCount: Int,
   val silentSegmentCount: Int,
+  val effectiveBeats: List<StoryBeat> = emptyList(),
+  val playbackSpeed: Float = 1.0f,
+  val effectiveDurationMs: Long = (totalDurationMs / playbackSpeed.coerceIn(0.5f, 2.0f)).toLong().coerceAtLeast(500L),
 )
 
 /**
@@ -82,17 +88,43 @@ object StudioCompositionPlanner {
     frameRate: ExportFrameRate = ExportFrameRate.FPS_30,
     fileValidator: (String) -> Boolean = ::defaultAudioFileExists,
     wavDurationReader: (String) -> Long? = { path -> readWavDurationMs(File(path)) },
+    playbackSpeed: Float = clip.playbackSpeed,
   ): StudioCompositionPlan {
+    val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
     val orderedBeats = clip.beats.sortedBy { it.orderIndex }
-    val timelineTotalMs = if (orderedBeats.isNotEmpty()) {
+    val rawTimelineTotalMs = if (orderedBeats.isNotEmpty()) {
       orderedBeats.sumOf { it.durationMs.coerceAtLeast(500L) }
     } else {
       clip.trimRange.durationMs.coerceAtLeast(1_000L)
     }
 
+    val effectiveBeats = orderedBeats.map { beat ->
+      val baseDuration = beat.durationMs.coerceAtLeast(500L)
+      val beatVoice = beat.voiceoverPath?.trim()?.takeIf { it.isNotEmpty() && fileValidator(it) }
+      val measuredMs = beatVoice?.let { wavDurationReader(it)?.coerceAtLeast(0L) }
+      val effectiveBeatDuration = if (measuredMs != null) {
+        maxOf(baseDuration, measuredMs)
+      } else {
+        baseDuration
+      }
+      if (effectiveBeatDuration == beat.durationMs) beat else beat.copy(durationMs = effectiveBeatDuration)
+    }
+
+    val timelineTotalMs = if (effectiveBeats.isNotEmpty()) {
+      effectiveBeats.sumOf { it.durationMs }
+    } else {
+      clip.trimRange.durationMs.coerceAtLeast(1_000L)
+    }
+
     val effectiveTrimStart = clip.trimRange.startMs.coerceIn(0L, (timelineTotalMs - 500L).coerceAtLeast(0L))
-    val effectiveTrimEnd = clip.trimRange.endMs.coerceIn(effectiveTrimStart + 500L, timelineTotalMs)
+    val isUntrimmedAtEnd = effectiveBeats.isNotEmpty() && clip.trimRange.endMs >= rawTimelineTotalMs
+    val effectiveTrimEnd = if (isUntrimmedAtEnd) {
+      timelineTotalMs
+    } else {
+      clip.trimRange.endMs.coerceIn(effectiveTrimStart + 500L, timelineTotalMs)
+    }
     val totalDurationMs = (effectiveTrimEnd - effectiveTrimStart).coerceAtLeast(500L)
+    val effectiveDurationMs = (totalDurationMs / safeSpeed).toLong().coerceAtLeast(500L)
 
     val cleanVideoUri = clip.sourceVideoUri?.trim()?.takeIf { it.isNotEmpty() }
     val videoSegment = StudioVideoSegmentPlan(
@@ -106,7 +138,7 @@ object StudioCompositionPlanner {
       fps = frameRate.fps,
     )
 
-    val hasBeatLevelVoice = orderedBeats.any { beat ->
+    val hasBeatLevelVoice = effectiveBeats.any { beat ->
       val path = beat.voiceoverPath?.trim()
       !path.isNullOrEmpty() && fileValidator(path)
     }
@@ -118,7 +150,7 @@ object StudioCompositionPlanner {
 
     val audioSegments = mutableListOf<StudioAudioSegmentPlan>()
 
-    if (orderedBeats.isEmpty()) {
+    if (effectiveBeats.isEmpty()) {
       audioSegments += buildSingleAudioSegment(
         beatId = "clip_${clip.id}",
         beatIndex = 0,
@@ -131,7 +163,7 @@ object StudioCompositionPlanner {
     } else {
       var beatTimelineCursorMs = 0L
       var outputCursorMs = 0L
-      for ((idx, beat) in orderedBeats.withIndex()) {
+      for ((idx, beat) in effectiveBeats.withIndex()) {
         val beatDuration = beat.durationMs.coerceAtLeast(500L)
         val beatStart = beatTimelineCursorMs
         val beatEnd = beatTimelineCursorMs + beatDuration
@@ -176,6 +208,9 @@ object StudioCompositionPlanner {
       audioSegments = audioSegments,
       voicedSegmentCount = voicedCount,
       silentSegmentCount = silentCount,
+      effectiveBeats = effectiveBeats,
+      playbackSpeed = safeSpeed,
+      effectiveDurationMs = effectiveDurationMs,
     )
   }
 
@@ -352,10 +387,12 @@ object StudioFrameCanvasGenerator {
     clip: ClipProject,
     resolution: ExportResolution = ExportResolution.HD_1080_VERTICAL,
     frameRate: ExportFrameRate = ExportFrameRate.FPS_30,
+    playbackSpeed: Float = clip.playbackSpeed,
   ): StudioCompositionPlan = StudioCompositionPlanner.buildPlan(
     clip = clip,
     resolution = resolution,
     frameRate = frameRate,
+    playbackSpeed = playbackSpeed,
   )
 
   fun writeSilentPcm16MonoWav(
@@ -383,7 +420,7 @@ object StudioFrameCanvasGenerator {
     val safeH = height.coerceAtLeast(320)
     outputFile.parentFile?.mkdirs()
 
-    val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(safeW, safeH)
     try {
       val canvas = Canvas(bitmap)
       drawBackdropToCanvas(
@@ -529,10 +566,9 @@ object StudioFrameCanvasGenerator {
       .build()
 
     val titleTop = pillRect.bottom + height * 0.025f
-    canvas.save()
-    canvas.translate(marginX, titleTop)
-    titleLayout.draw(canvas)
-    canvas.restore()
+    canvas.withTranslation(marginX, titleTop) {
+      titleLayout.draw(this)
+    }
 
     // Optional subtitle / lead hook
     var headerBottom = titleTop + titleLayout.height

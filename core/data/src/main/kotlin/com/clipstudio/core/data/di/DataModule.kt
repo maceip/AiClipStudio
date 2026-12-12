@@ -1,7 +1,10 @@
 package com.clipstudio.core.data.di
 
 import android.content.Context
+import android.os.Build
 import androidx.room3.Room
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.clipstudio.core.data.db.BrollAssetDao
 import com.clipstudio.core.data.db.ClipProjectDao
@@ -21,18 +24,34 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 object DataModule {
+  private fun selectSqliteDriver(): SQLiteDriver {
+    if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+      return AndroidSQLiteDriver()
+    }
+    return runCatching {
+      System.loadLibrary("sqliteJni")
+      BundledSQLiteDriver()
+    }.getOrElse {
+      AndroidSQLiteDriver()
+    }
+  }
+
   @Provides
   @Singleton
   fun provideClipStudioDatabase(
     @ApplicationContext context: Context,
-  ): ClipStudioDatabase = Room.databaseBuilder<ClipStudioDatabase>(
-    context = context,
-    name = context.getDatabasePath("clip_studio.db").absolutePath,
-  )
-    .setDriver(BundledSQLiteDriver())
-    .setQueryCoroutineContext(Dispatchers.IO)
-    .fallbackToDestructiveMigration(dropAllTables = true)
-    .build()
+  ): ClipStudioDatabase {
+    val dbFile = context.getDatabasePath("clip_studio.db")
+    dbFile.parentFile?.mkdirs()
+    return Room.databaseBuilder<ClipStudioDatabase>(
+      context = context,
+      name = dbFile.absolutePath,
+    )
+      .setDriver(selectSqliteDriver())
+      .setQueryCoroutineContext(Dispatchers.IO)
+      .fallbackToDestructiveMigration(dropAllTables = true)
+      .build()
+  }
 
   @Provides
   fun provideClipProjectDao(db: ClipStudioDatabase): ClipProjectDao = db.clipProjectDao()

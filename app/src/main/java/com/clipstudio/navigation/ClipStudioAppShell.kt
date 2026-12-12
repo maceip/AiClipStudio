@@ -1,8 +1,5 @@
 package com.clipstudio.navigation
 
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
@@ -12,13 +9,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
@@ -30,8 +23,6 @@ import androidx.compose.material.icons.outlined.FaceRetouchingNatural
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
@@ -45,8 +36,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
@@ -56,6 +51,9 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import com.clipstudio.LocalStudioWindowConfiguration
+import com.clipstudio.core.designsystem.components.StudioLiquidGlassDock
+import com.clipstudio.core.designsystem.components.StudioLiquidGlassRail
+import com.clipstudio.core.designsystem.components.StudioNavDestinationItem
 import com.clipstudio.core.designsystem.theme.LocalNavAnimatedVisibilityScope
 import com.clipstudio.core.designsystem.theme.LocalSharedTransitionScope
 import com.clipstudio.core.designsystem.theme.LocalStudioMotion
@@ -72,6 +70,8 @@ import com.clipstudio.feature.settings.ModelManagerScreen
 import com.clipstudio.feature.settings.SettingsScreen
 import com.clipstudio.feature.spark.SparkLivePreviewPane
 import com.clipstudio.feature.spark.SparkScreen
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 enum class TopLevelDestination(
   val key: StudioNavKey,
@@ -79,12 +79,17 @@ enum class TopLevelDestination(
   val selectedIcon: ImageVector,
   val unselectedIcon: ImageVector,
 ) {
-  // Order follows how a clip is made: write it, give it a voice, give it a face, export it.
   LIBRARY(
     key = StudioNavKey.Library,
     label = "Library",
     selectedIcon = Icons.Filled.VideoLibrary,
     unselectedIcon = Icons.Outlined.VideoLibrary,
+  ),
+  CLONES(
+    key = StudioNavKey.CloneStudio(),
+    label = "Clones",
+    selectedIcon = Icons.Filled.FaceRetouchingNatural,
+    unselectedIcon = Icons.Outlined.FaceRetouchingNatural,
   ),
   SPARK(
     key = StudioNavKey.Spark(),
@@ -92,21 +97,9 @@ enum class TopLevelDestination(
     selectedIcon = Icons.Filled.AutoAwesome,
     unselectedIcon = Icons.Outlined.AutoAwesome,
   ),
-  VOICE(
-    key = StudioNavKey.CloneStudio(CLONE_STUDIO_VOICE_TAB),
-    label = "Voice",
-    selectedIcon = Icons.Filled.Mic,
-    unselectedIcon = Icons.Outlined.Mic,
-  ),
-  AVATAR(
-    key = StudioNavKey.CloneStudio(CLONE_STUDIO_AVATAR_TAB),
-    label = "Avatar",
-    selectedIcon = Icons.Filled.FaceRetouchingNatural,
-    unselectedIcon = Icons.Outlined.FaceRetouchingNatural,
-  ),
-  CLIP(
+  RENDER(
     key = StudioNavKey.RenderQueue,
-    label = "Clip",
+    label = "Render",
     selectedIcon = Icons.Filled.MovieCreation,
     unselectedIcon = Icons.Outlined.MovieCreation,
   ),
@@ -117,9 +110,6 @@ enum class TopLevelDestination(
     unselectedIcon = Icons.Outlined.Settings,
   ),
 }
-
-private const val CLONE_STUDIO_VOICE_TAB = 0
-private const val CLONE_STUDIO_AVATAR_TAB = 1
 
 internal fun computeStudioPaneDirective(
   base: PaneScaffoldDirective,
@@ -139,6 +129,22 @@ internal fun computeStudioPaneDirective(
   )
 }
 
+internal fun isSubScreenKey(key: NavKey?): Boolean = when (key) {
+  is StudioNavKey.Editor,
+  is StudioNavKey.VoiceRecord,
+  is StudioNavKey.AvatarPreview,
+  is StudioNavKey.BrollLibrary,
+  is StudioNavKey.ModelManager,
+  is StudioNavKey.SparkPreview,
+  -> true
+  else -> false
+}
+
+internal fun shouldHideNavigationSuite(
+  currentKey: NavKey?,
+  isExpandedDesktopOrTablet: Boolean,
+): Boolean = !isExpandedDesktopOrTablet && isSubScreenKey(currentKey)
+
 /**
  * Pure developer-owned Navigation 3 back stack state machine.
  * Operates on any [MutableList] of [NavKey] (such as Compose's `NavBackStack` or a `SnapshotStateList`)
@@ -151,11 +157,10 @@ class ClipStudioBackStackController(
   val size: Int get() = backStack.size
 
   val activeTopLevel: TopLevelDestination
-    get() = when (val key = backStack.lastOrNull()) {
-      is StudioNavKey.CloneStudio ->
-        if (key.initialTab == CLONE_STUDIO_AVATAR_TAB) TopLevelDestination.AVATAR else TopLevelDestination.VOICE
+    get() = when (backStack.lastOrNull()) {
+      is StudioNavKey.CloneStudio -> TopLevelDestination.CLONES
       is StudioNavKey.Spark, is StudioNavKey.SparkPreview -> TopLevelDestination.SPARK
-      is StudioNavKey.RenderQueue -> TopLevelDestination.CLIP
+      is StudioNavKey.RenderQueue -> TopLevelDestination.RENDER
       is StudioNavKey.Settings, is StudioNavKey.ModelManager -> TopLevelDestination.SETTINGS
       else -> TopLevelDestination.LIBRARY
     }
@@ -214,13 +219,49 @@ class ClipStudioBackStackController(
   }
 
   fun switchTopLevel(target: StudioNavKey, expandedWindow: Boolean = false) {
-    backStack.clear()
-    backStack.add(StudioNavKey.Library)
-    if (target != StudioNavKey.Library) {
-      backStack.add(target)
-      if (expandedWindow && target is StudioNavKey.Spark) {
-        backStack.add(StudioNavKey.SparkPreview)
+    val expectedStack = buildList<NavKey> {
+      add(StudioNavKey.Library)
+      if (target != StudioNavKey.Library) {
+        add(target)
+        if (expandedWindow && target is StudioNavKey.Spark) {
+          add(StudioNavKey.SparkPreview)
+        }
       }
+    }
+    val alreadyAtRoot = if (target is StudioNavKey.Spark) {
+      if (expandedWindow) {
+        backStack.size == 3 &&
+          backStack[0] == StudioNavKey.Library &&
+          backStack[1] is StudioNavKey.Spark &&
+          backStack[2] == StudioNavKey.SparkPreview
+      } else {
+        backStack.size == 2 &&
+          backStack[0] == StudioNavKey.Library &&
+          backStack[1] is StudioNavKey.Spark
+      }
+    } else {
+      backStack == expectedStack
+    }
+    if (alreadyAtRoot) return
+
+    backStack.clear()
+    backStack.addAll(expectedStack)
+  }
+
+  fun openModelManagerFromSettings(expandedWindow: Boolean) {
+    if (!expandedWindow) {
+      push(StudioNavKey.ModelManager)
+    }
+  }
+
+  fun collapseDuplicateTabletModelManager(expandedWindow: Boolean) {
+    if (
+      expandedWindow &&
+      backStack.size >= 2 &&
+      backStack.lastOrNull() is StudioNavKey.ModelManager &&
+      backStack[backStack.lastIndex - 1] is StudioNavKey.Settings
+    ) {
+      backStack.removeAt(backStack.lastIndex)
     }
   }
 
@@ -234,16 +275,17 @@ class ClipStudioBackStackController(
 }
 
 /**
- * Distinct scene keys for the two adaptive strategies. Both default to `Unit`, which made NavDisplay
- * treat the list-detail scene (Library) and the supporting-pane scene (Spark + preview) as the same
- * scene on wide windows: the remembered scaffold state was reused across the two scaffold types and
- * the app crashed with "SeekableTransitionState has been used in different Transitions" when opening
- * Spark in landscape.
+ * Distinct scene keys for the two adaptive strategies so NavDisplay never reuses a remembered
+ * scaffold state across list-detail (Library/Settings) and supporting-pane (Spark/Editor) scenes.
  */
 private const val LIST_DETAIL_SCENE_KEY = "clipstudio-list-detail"
 private const val SUPPORTING_PANE_SCENE_KEY = "clipstudio-supporting-pane"
 
-@OptIn(ExperimentalMaterial3AdaptiveApi::class, ExperimentalSharedTransitionApi::class)
+@OptIn(
+  ExperimentalMaterial3AdaptiveApi::class,
+  ExperimentalSharedTransitionApi::class,
+  ExperimentalComposeUiApi::class,
+)
 @Composable
 fun ClipStudioAppShell() {
   // Developer-owned Navigation 3 saveable back stack of @Serializable NavKey entries
@@ -268,9 +310,11 @@ fun ClipStudioAppShell() {
     }
   }
 
-  // When resizing/unfolding to >=840dp on Spark, pair the live preview supporting pane automatically
+  // When resizing/unfolding to >=840dp on Spark, pair the live preview supporting pane automatically;
+  // when unfolding on Settings -> ModelManager, collapse the duplicate detail push.
   LaunchedEffect(windowConfig.isExpandedDesktopOrTablet, backStack.lastOrNull()) {
     navController.ensureSparkSupportingPane(windowConfig.isExpandedDesktopOrTablet)
+    navController.collapseDuplicateTabletModelManager(windowConfig.isExpandedDesktopOrTablet)
   }
 
   val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>(
@@ -282,225 +326,342 @@ fun ClipStudioAppShell() {
     directive = paneDirective,
   )
 
-  val activeTopLevel = navController.activeTopLevel
+  val currentKey = navController.current
+  val showCompactGlassDock = !windowConfig.isExpandedDesktopOrTablet && (
+    currentKey == null ||
+      currentKey is StudioNavKey.Library ||
+      currentKey is StudioNavKey.CloneStudio ||
+      currentKey is StudioNavKey.RenderQueue
+    )
+  val showExpandedGlassRail = windowConfig.isExpandedDesktopOrTablet
+
+  val compactDestinations = remember {
+    listOf(
+      StudioNavDestinationItem(
+        id = "SPARK",
+        label = "Spark",
+        selectedIcon = Icons.Filled.AutoAwesome,
+        unselectedIcon = Icons.Outlined.AutoAwesome,
+        testTag = "nav_tab_spark",
+      ),
+      StudioNavDestinationItem(
+        id = "CLONES",
+        label = "Clones",
+        selectedIcon = Icons.Filled.FaceRetouchingNatural,
+        unselectedIcon = Icons.Outlined.FaceRetouchingNatural,
+        testTag = "nav_tab_clones",
+      ),
+      StudioNavDestinationItem(
+        id = "RENDER",
+        label = "Render",
+        selectedIcon = Icons.Filled.MovieCreation,
+        unselectedIcon = Icons.Outlined.MovieCreation,
+        testTag = "nav_tab_render",
+      ),
+    )
+  }
+
+  val selectedCompactId = when (currentKey) {
+    is StudioNavKey.CloneStudio -> "CLONES"
+    is StudioNavKey.RenderQueue -> "RENDER"
+    else -> "SPARK"
+  }
+
+  val expandedDestinations = remember {
+    TopLevelDestination.entries.map { dest ->
+      StudioNavDestinationItem(
+        id = dest.name,
+        label = dest.label,
+        selectedIcon = dest.selectedIcon,
+        unselectedIcon = dest.unselectedIcon,
+        testTag = "nav_rail_${dest.name.lowercase()}",
+      )
+    }
+  }
+
+  val contentBackdrop = rememberLayerBackdrop()
 
   SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedTransitionScope provides this) {
-      val hazeState = rememberHazeState()
-      val tabBarVisibility = remember { TabBarScrollVisibility() }
-      // A newly opened screen always starts with the tab bar showing.
-      LaunchedEffect(backStack.lastOrNull()) { tabBarVisibility.show() }
-      Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.nestedScroll(tabBarVisibility)) {
-        NavDisplay(
-          backStack = backStack,
-          modifier = Modifier.fillMaxSize().hazeSource(hazeState),
-          onBack = { navController.popBack() },
-          sharedTransitionScope = this@SharedTransitionLayout,
-          entryDecorators = listOf(
-            rememberSaveableStateHolderNavEntryDecorator(),
-            rememberViewModelStoreNavEntryDecorator(),
-          ),
-          sceneStrategies = listOf(
-            supportingPaneStrategy,
-            listDetailStrategy,
-          ),
-          transitionSpec = {
-            (fadeIn(animationSpec = motion.effectsSpec()) +
-              scaleIn(initialScale = 0.98f, animationSpec = motion.pageEnterSpec())) togetherWith
-              (fadeOut(animationSpec = motion.effectsSpec()) +
-                scaleOut(targetScale = 0.98f, animationSpec = motion.pageExitSpec()))
-          },
-          popTransitionSpec = {
-            (fadeIn(animationSpec = motion.effectsSpec()) +
-              scaleIn(initialScale = 0.98f, animationSpec = motion.pageEnterSpec())) togetherWith
-              (fadeOut(animationSpec = motion.effectsSpec()) +
-                scaleOut(targetScale = 0.96f, animationSpec = motion.pageExitSpec()))
-          },
-          predictivePopTransitionSpec = {
-            // Seekable predictive back scrubbing compatible with SharedTransitionLayout bounds morphing
-            (scaleIn(initialScale = 0.95f, animationSpec = motion.pageEnterSpec()) +
-              fadeIn(animationSpec = motion.effectsSpec())) togetherWith
-              (scaleOut(targetScale = 0.92f, animationSpec = motion.pageExitSpec()) +
-                slideOutHorizontally(animationSpec = motion.pageExitSpec()) { it / 6 } +
-                fadeOut(animationSpec = motion.effectsSpec()))
-          },
-          entryProvider = entryProvider {
-            entry<StudioNavKey.Library>(
-              metadata = ListDetailSceneStrategy.listPane(
-                sceneKey = LIST_DETAIL_SCENE_KEY,
-                detailPlaceholder = {
-                  LibraryDetailPlaceholder(
-                    onStartSpark = {
-                      navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet)
-                    },
-                  )
-                },
-              ),
-            ) {
-              CompositionLocalProvider(
-                LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
-              ) {
-                LibraryScreen(
-                  onOpenClip = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
-                  onNewSpark = { idea ->
-                    navController.openSpark(
-                      initialIdea = idea,
-                      expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+      val navHostContent: @Composable (Modifier) -> Unit = { hostModifier ->
+        Box(modifier = hostModifier.layerBackdrop(contentBackdrop)) {
+          NavDisplay(
+            backStack = backStack,
+            onBack = { navController.popBack() },
+            sharedTransitionScope = this@SharedTransitionLayout,
+            entryDecorators = listOf(
+              rememberSaveableStateHolderNavEntryDecorator(),
+              rememberViewModelStoreNavEntryDecorator(),
+            ),
+            sceneStrategies = listOf(
+              supportingPaneStrategy,
+              listDetailStrategy,
+            ),
+            transitionSpec = {
+              (fadeIn(animationSpec = motion.effectsSpec()) +
+                scaleIn(initialScale = 0.98f, animationSpec = motion.pageEnterSpec())) togetherWith
+                (fadeOut(animationSpec = motion.effectsSpec()) +
+                  scaleOut(targetScale = 0.98f, animationSpec = motion.pageExitSpec()))
+            },
+            popTransitionSpec = {
+              (fadeIn(animationSpec = motion.effectsSpec()) +
+                scaleIn(initialScale = 0.98f, animationSpec = motion.pageEnterSpec())) togetherWith
+                (fadeOut(animationSpec = motion.effectsSpec()) +
+                  scaleOut(targetScale = 0.96f, animationSpec = motion.pageExitSpec()))
+            },
+            predictivePopTransitionSpec = {
+              (scaleIn(initialScale = 0.95f, animationSpec = motion.pageEnterSpec()) +
+                fadeIn(animationSpec = motion.effectsSpec())) togetherWith
+                (scaleOut(targetScale = 0.92f, animationSpec = motion.pageExitSpec()) +
+                  slideOutHorizontally(animationSpec = motion.pageExitSpec()) { it / 6 } +
+                  fadeOut(animationSpec = motion.effectsSpec()))
+            },
+            entryProvider = entryProvider {
+              entry<StudioNavKey.Library>(
+                metadata = ListDetailSceneStrategy.listPane(
+                  sceneKey = LIST_DETAIL_SCENE_KEY,
+                  detailPlaceholder = {
+                    LibraryDetailPlaceholder(
+                      onStartSpark = {
+                        navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet)
+                      },
                     )
                   },
+                ),
+              ) {
+                CompositionLocalProvider(
+                  LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
+                ) {
+                  LibraryScreen(
+                    onOpenClip = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
+                    onNewSpark = { idea ->
+                      navController.openSpark(
+                        initialIdea = idea,
+                        expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+                      )
+                    },
+                    onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                    onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
+                    onOpenSettings = { navController.push(StudioNavKey.Settings) },
+                  )
+                }
+              }
+
+              entry<StudioNavKey.CloneStudio> { key ->
+                CloneStudioScreen(
+                  initialTab = key.initialTab,
                   onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                  onOpenSpark = {
+                    val hasStudioCycle = backStack.any {
+                      it is StudioNavKey.Editor ||
+                        it is StudioNavKey.VoiceRecord ||
+                        it is StudioNavKey.AvatarPreview ||
+                        it is StudioNavKey.Spark
+                    }
+                    if (hasStudioCycle) {
+                      navController.switchTopLevel(
+                        target = StudioNavKey.Spark(),
+                        expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+                      )
+                    } else {
+                      navController.openSpark(expandedWindow = windowConfig.isExpandedDesktopOrTablet)
+                    }
+                  },
+                  onOpenSettings = { navController.push(StudioNavKey.Settings) },
+                )
+              }
+
+              entry<StudioNavKey.Spark>(
+                metadata = SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
+              ) { key ->
+                CompositionLocalProvider(
+                  LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
+                ) {
+                  SparkScreen(
+                    initialIdea = key.initialIdea,
+                    onOpenEditor = { clipId ->
+                      if (backStack.lastOrNull() is StudioNavKey.SparkPreview) {
+                        navController.popBack()
+                      }
+                      navController.replaceTop(StudioNavKey.Editor(clipId))
+                    },
+                    onOpenVoice = { clipId ->
+                      navController.continueSparkToVoice(clipId)
+                    },
+                    onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
+                    onOpenPreview = if (windowConfig.isExpandedDesktopOrTablet) {
+                      null
+                    } else {
+                      { navController.push(StudioNavKey.SparkPreview) }
+                    },
+                    onBack = if (windowConfig.isExpandedDesktopOrTablet) {
+                      null
+                    } else {
+                      { navController.popBack() }
+                    },
+                  )
+                }
+              }
+
+              entry<StudioNavKey.SparkPreview>(
+                metadata = subStudioPaneMetadata,
+              ) {
+                SparkLivePreviewPane(
+                  onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
+                    { navController.popBack() }
+                  },
+                  onContinueToVoice = { clipId ->
+                    navController.continueSparkToVoice(clipId)
+                  },
+                )
+              }
+
+              entry<StudioNavKey.Editor>(
+                metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY) +
+                  SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
+              ) { key ->
+                CompositionLocalProvider(
+                  LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
+                ) {
+                  EditorScreen(
+                    clipId = key.clipId,
+                    onNavigateBack = { navController.popBack() },
+                    onOpenVoice = { id -> navController.push(StudioNavKey.VoiceRecord(id)) },
+                    onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
+                    onOpenBroll = { id -> navController.push(StudioNavKey.BrollLibrary(id)) },
+                    onOpenRenderQueue = {
+                      navController.switchTopLevel(
+                        target = StudioNavKey.RenderQueue,
+                        expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+                      )
+                    },
+                    onOpenCloneStudio = { tab -> navController.push(StudioNavKey.CloneStudio(tab)) },
+                  )
+                }
+              }
+
+              entry<StudioNavKey.VoiceRecord>(
+                metadata = subStudioPaneMetadata,
+              ) { key ->
+                VoiceRecordScreen(
+                  clipId = key.clipId,
+                  onBack = { navController.popBack() },
                   onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
                 )
               }
-            }
 
-            entry<StudioNavKey.CloneStudio> { key ->
-              CloneStudioScreen(
-                initialTab = key.initialTab,
-                onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
-                onShowAvatarStep = {
-                  // Swap the voice step for the avatar step so Done still returns to where the user was.
-                  navController.popBack()
-                  navController.push(StudioNavKey.CloneStudio(CLONE_STUDIO_AVATAR_TAB))
-                },
-                onDone = { navController.popBack() },
-              )
-            }
-
-            entry<StudioNavKey.Spark>(
-              metadata = SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
-            ) { key ->
-              CompositionLocalProvider(
-                LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
-              ) {
-                SparkScreen(
-                  initialIdea = key.initialIdea,
-                  onOpenEditor = { clipId ->
-                    if (backStack.lastOrNull() is StudioNavKey.SparkPreview) {
-                      navController.popBack()
-                    }
-                    navController.replaceTop(StudioNavKey.Editor(clipId))
-                  },
-                  onOpenVoice = { clipId ->
-                    navController.continueSparkToVoice(clipId)
-                  },
-                  onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
-                  onOpenPreview = if (windowConfig.isExpandedDesktopOrTablet) {
-                    null
-                  } else {
-                    { navController.push(StudioNavKey.SparkPreview) }
-                  },
-                )
-              }
-            }
-
-            entry<StudioNavKey.SparkPreview>(
-              metadata = subStudioPaneMetadata,
-            ) {
-              SparkLivePreviewPane(
-                onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
-                  { navController.popBack() }
-                },
-              )
-            }
-
-            entry<StudioNavKey.Editor>(
-              metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY) +
-                SupportingPaneSceneStrategy.mainPane(sceneKey = SUPPORTING_PANE_SCENE_KEY),
-            ) { key ->
-              CompositionLocalProvider(
-                LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
-              ) {
-                EditorScreen(
+              entry<StudioNavKey.AvatarPreview>(
+                metadata = subStudioPaneMetadata,
+              ) { key ->
+                AvatarPreviewScreen(
                   clipId = key.clipId,
-                  onNavigateBack = { navController.popBack() },
-                  onOpenVoice = { id -> navController.push(StudioNavKey.VoiceRecord(id)) },
-                  onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
-                  onOpenBroll = { id -> navController.push(StudioNavKey.BrollLibrary(id)) },
-                  onOpenRenderQueue = {
-                    navController.switchTopLevel(
-                      target = StudioNavKey.RenderQueue,
-                      expandedWindow = windowConfig.isExpandedDesktopOrTablet,
-                    )
-                  },
-                  onOpenCloneStudio = { tab -> navController.push(StudioNavKey.CloneStudio(tab)) },
+                  onBack = { navController.popBack() },
+                  onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(1)) },
                 )
               }
-            }
 
-            entry<StudioNavKey.VoiceRecord>(
-              metadata = subStudioPaneMetadata,
-            ) { key ->
-              VoiceRecordScreen(
-                clipId = key.clipId,
-                onBack = { navController.popBack() },
-                onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
-                onNext = { clipId ->
-                  navController.popBack()
-                  navController.push(StudioNavKey.Editor(clipId))
-                },
+              entry<StudioNavKey.BrollLibrary>(
+                metadata = subStudioPaneMetadata,
+              ) { key ->
+                BrollLibraryScreen(
+                  clipId = key.clipId,
+                  onBack = { navController.popBack() },
+                )
+              }
+
+              entry<StudioNavKey.RenderQueue> {
+                RenderQueueScreen(
+                  onOpenClip = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
+                  onOpenSettings = { navController.push(StudioNavKey.Settings) },
+                )
+              }
+
+              entry<StudioNavKey.Settings>(
+                metadata = ListDetailSceneStrategy.listPane(
+                  sceneKey = LIST_DETAIL_SCENE_KEY,
+                  detailPlaceholder = {
+                    ModelManagerScreen(onBack = null)
+                  },
+                ),
+              ) {
+                SettingsScreen(
+                  onOpenModelManager = {
+                    navController.openModelManagerFromSettings(windowConfig.isExpandedDesktopOrTablet)
+                  },
+                  onBack = if (windowConfig.isExpandedDesktopOrTablet) null else {
+                    { navController.popBack() }
+                  },
+                )
+              }
+
+              entry<StudioNavKey.ModelManager>(
+                metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY),
+              ) {
+                ModelManagerScreen(onBack = { navController.popBack() })
+              }
+            },
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+      }
+
+      if (showExpandedGlassRail) {
+        Row(
+          modifier = Modifier
+            .fillMaxSize()
+            .semantics { testTagsAsResourceId = true },
+        ) {
+          StudioLiquidGlassRail(
+            destinations = expandedDestinations,
+            selectedId = navController.activeTopLevel.name,
+            onSelect = { selectedId ->
+              val target = TopLevelDestination.entries.firstOrNull { it.name == selectedId }
+                ?: TopLevelDestination.LIBRARY
+              navController.switchTopLevel(
+                target = target.key,
+                expandedWindow = true,
               )
-            }
-
-            entry<StudioNavKey.AvatarPreview>(
-              metadata = subStudioPaneMetadata,
-            ) { key ->
-              AvatarPreviewScreen(
-                clipId = key.clipId,
-                onBack = { navController.popBack() },
-                onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(1)) },
-              )
-            }
-
-            entry<StudioNavKey.BrollLibrary>(
-              metadata = subStudioPaneMetadata,
-            ) { key ->
-              BrollLibraryScreen(
-                clipId = key.clipId,
-                onBack = { navController.popBack() },
-              )
-            }
-
-            entry<StudioNavKey.RenderQueue> {
-              RenderQueueScreen(
-                onOpenClip = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
-              )
-            }
-
-            entry<StudioNavKey.Settings>(
-              metadata = ListDetailSceneStrategy.listPane(
-                sceneKey = LIST_DETAIL_SCENE_KEY,
-                detailPlaceholder = {
-                  ModelManagerScreen(onBack = null)
-                },
-              ),
-            ) {
-              SettingsScreen(
-                onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
-              )
-            }
-
-            entry<StudioNavKey.ModelManager>(
-              metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY),
-            ) {
-              ModelManagerScreen(onBack = { navController.popBack() })
-            }
-          },
-        )
-        FloatingGlassTabBar(
-          destinations = TopLevelDestination.entries,
-          active = activeTopLevel,
-          hazeState = hazeState,
-          hiddenFraction = tabBarVisibility.hiddenFraction,
-          onSelect = { dest ->
-            tabBarVisibility.show()
-            navController.switchTopLevel(
-              target = dest.key,
-              expandedWindow = windowConfig.isExpandedDesktopOrTablet,
+            },
+            backdrop = contentBackdrop,
+          )
+          navHostContent(
+            Modifier
+              .weight(1f)
+              .fillMaxHeight(),
+          )
+        }
+      } else {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .semantics { testTagsAsResourceId = true },
+        ) {
+          navHostContent(Modifier.fillMaxSize())
+          if (showCompactGlassDock) {
+            StudioLiquidGlassDock(
+              destinations = compactDestinations,
+              selectedId = selectedCompactId,
+              onSelect = { selectedId ->
+                when (selectedId) {
+                  "SPARK" -> navController.switchTopLevel(
+                    target = StudioNavKey.Library,
+                    expandedWindow = false,
+                  )
+                  "CLONES" -> navController.switchTopLevel(
+                    target = StudioNavKey.CloneStudio(),
+                    expandedWindow = false,
+                  )
+                  "RENDER" -> navController.switchTopLevel(
+                    target = StudioNavKey.RenderQueue,
+                    expandedWindow = false,
+                  )
+                }
+              },
+              backdrop = contentBackdrop,
+              modifier = Modifier.align(Alignment.BottomCenter),
             )
-          },
-          modifier = Modifier.align(Alignment.BottomCenter),
-        )
+          }
+        }
       }
     }
   }

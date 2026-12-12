@@ -3,6 +3,7 @@ package com.clipstudio.core.ml.llm
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
+import android.provider.OpenableColumns
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -11,6 +12,8 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.clipstudio.core.data.repository.ModelRepository
+import com.clipstudio.core.ml.harness.DeviceModelRequirementPlan
+import com.clipstudio.core.ml.harness.DeviceSocFamily
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.LlmModelSpec
@@ -23,13 +26,43 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+
+sealed interface LaunchAutoDownloadResult {
+  data object AlreadyReady : LaunchAutoDownloadResult
+  data class Enqueued(
+    val plan: DeviceModelRequirementPlan,
+    val enqueuedSingleModels: List<String>,
+    val enqueuedBundles: List<String>,
+    val downloadStates: Map<String, Flow<ModelDownloadState>>,
+  ) : LaunchAutoDownloadResult
+
+  data class InsufficientStorage(
+    val plan: DeviceModelRequirementPlan,
+    val storageCheck: AggregateStorageCheck,
+  ) : LaunchAutoDownloadResult
+}
+
+data class AggregateStorageCheck(
+  val hasSpace: Boolean,
+  val requiredRemainingBytes: Long,
+  val availableBytes: Long,
+  val minHeadroomBytes: Long,
+) {
+  val requiredWithHeadroomMb: Long
+    get() = (requiredRemainingBytes + minHeadroomBytes) / (1024L * 1024L)
+
+  val availableMb: Long
+    get() = availableBytes / (1024L * 1024L)
+}
 
 @Singleton
 class ModelDownloadManager @Inject constructor(
@@ -68,14 +101,145 @@ class ModelDownloadManager @Inject constructor(
     )
   }
 
+  fun remainingBytesForModel(spec: LlmModelSpec): Long {
+    if (spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED) {
+      return 0L
+    }
+    val resolved = harnessRegistry.resolveSingleFileModel(spec.fileName)
+    if (resolved != null && (spec.sizeBytes <= 0L || resolved.length() == spec.sizeBytes)) {
+      return 0L
+    }
+    val existingPartBytes = File(modelsDir, "${spec.fileName}.part").takeIf { it.isFile }?.length() ?: 0L
+    return (spec.sizeBytes - existingPartBytes).coerceAtLeast(0L)
+  }
+
+  fun remainingBytesForBundle(bundle: ModelBundleSpec): Long {
+    if (harnessRegistry.inspectBundleOnDisk(bundle.id).ready) {
+      return 0L
+    }
+    val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
+    if (files.isEmpty()) return 0L
+    val bundleDir = File(modelsDir, bundle.id)
+    return files.sumOf { artifact ->
+      val target = File(bundleDir, artifact.localRelPath)
+      if (target.isFile && target.length() == artifact.sizeBytes) {
+        0L
+      } else {
+        val part = File(bundleDir, "${artifact.localRelPath}.part")
+        val partBytes = if (part.isFile) part.length() else 0L
+        (artifact.sizeBytes - partBytes).coerceAtLeast(0L)
+      }
+    }
+  }
+
+  fun checkAggregateStorage(
+    models: List<LlmModelSpec>,
+    bundles: List<ModelBundleSpec>,
+  ): AggregateStorageCheck {
+    val quota = getStorageQuota()
+    val remaining = models.sumOf { remainingBytesForModel(it) } +
+      bundles.sumOf { remainingBytesForBundle(it) }
+    return AggregateStorageCheck(
+      hasSpace = quota.hasSpaceFor(remaining),
+      requiredRemainingBytes = remaining,
+      availableBytes = quota.availableBytes,
+      minHeadroomBytes = quota.minHeadroomBytes,
+    )
+  }
+
+  /**
+   * Silently validates aggregate `StatFs` quota and enqueues all missing required on-device
+   * models (`Qwen3-0.6B`, `Ming-3.0 TTS`, `Ditto 6-subgraph LiteRT`) for the device's SoC family
+   * using `ExistingWorkPolicy.KEEP` so repeated launches never duplicate WorkManager jobs.
+   */
+  suspend fun enqueueRequiredDeviceModelsOnLaunch(
+    models: List<LlmModelSpec>? = null,
+    socFamily: DeviceSocFamily = harnessRegistry.detectDeviceSocFamily(),
+  ): LaunchAutoDownloadResult {
+    val currentModels = if (models != null) {
+      models
+    } else {
+      modelRepository.ensureSeeded()
+      modelRepository.observeModels().first()
+    }
+    val plan = harnessRegistry.resolveDeviceModelRequirementPlan(socFamily)
+    val singleSet = plan.requiredSingleModelIds.toSet()
+
+    val missingModels = currentModels.filter { spec ->
+      spec.id in singleSet &&
+        spec.status != LlmModelStatus.INSTALLED &&
+        spec.status != LlmModelStatus.LOADED &&
+        remainingBytesForModel(spec) > 0L
+    }
+
+    val missingBundles = plan.requiredBundleIds
+      .asSequence()
+      .filter { it !in singleSet }
+      .mapNotNull { harnessRegistry.findBundle(it) }
+      .filter { bundle ->
+        !harnessRegistry.inspectBundleOnDisk(bundle.id).ready &&
+          bundle.defaultFiles.any { it.url.startsWith("https://") }
+      }
+      .toList()
+
+    if (missingModels.isEmpty() && missingBundles.isEmpty()) {
+      return LaunchAutoDownloadResult.AlreadyReady
+    }
+
+    val storageCheck = checkAggregateStorage(missingModels, missingBundles)
+    if (!storageCheck.hasSpace) {
+      return LaunchAutoDownloadResult.InsufficientStorage(plan, storageCheck)
+    }
+
+    val downloadFlows = LinkedHashMap<String, Flow<ModelDownloadState>>()
+    missingModels.forEach { spec ->
+      downloadFlows[spec.id] = enqueueResumableDownload(spec)
+    }
+    missingBundles.forEach { bundle ->
+      enqueueBundleDownload(bundle)
+      downloadFlows[bundle.id] = observeBundleDownloadStates(bundle).map { artifactMap ->
+        val err = artifactMap.values.filterIsInstance<ModelDownloadState.Error>().firstOrNull()
+        val completed = artifactMap.values.count { it is ModelDownloadState.Completed }
+        val active = artifactMap.values.filterIsInstance<ModelDownloadState.Progress>()
+        when {
+          err != null -> err
+          artifactMap.isNotEmpty() && completed == artifactMap.size -> {
+            ModelDownloadState.Completed(
+              bundle.id,
+              harnessRegistry.resolveBundleDirectory(bundle.id).absolutePath,
+              "",
+            )
+          }
+          active.isNotEmpty() -> {
+            val got = active.sumOf { it.downloadedBytes }
+            ModelDownloadState.Progress(
+              modelId = bundle.id,
+              downloadedBytes = got,
+              totalBytes = bundle.defaultTotalBytes.coerceAtLeast(1L),
+              stage = "$completed/${artifactMap.size} verified",
+            )
+          }
+          artifactMap.values.any { it is ModelDownloadState.Cancelled } -> ModelDownloadState.Cancelled(bundle.id)
+          else -> ModelDownloadState.Idle
+        }
+      }
+    }
+
+    return LaunchAutoDownloadResult.Enqueued(
+      plan = plan,
+      enqueuedSingleModels = missingModels.map { it.id },
+      enqueuedBundles = missingBundles.map { it.id },
+      downloadStates = downloadFlows,
+    )
+  }
+
   /**
    * Enqueues a resumable WorkManager download (with OkHttp Range + SHA-256 verification + quota check)
    * and returns a Flow of live ModelDownloadState updates from WorkManager.
    */
   fun enqueueResumableDownload(spec: LlmModelSpec): Flow<ModelDownloadState> {
     val quota = getStorageQuota()
-    val existingPartBytes = File(modelsDir, "${spec.fileName}.part").takeIf { it.exists() }?.length() ?: 0L
-    val remainingBytes = (spec.sizeBytes - existingPartBytes).coerceAtLeast(0L)
+    val remainingBytes = remainingBytesForModel(spec)
 
     if (!quota.hasSpaceFor(remainingBytes)) {
       val needMb = (remainingBytes + quota.minHeadroomBytes) / (1024L * 1024L)
@@ -118,7 +282,7 @@ class ModelDownloadManager @Inject constructor(
 
   /**
    * Enqueues all default artifacts of a multi-file [ModelBundleSpec] (e.g. Ming-3.0-tts-0.5B,
-   * Qwen3-TTS-12Hz-1.7B-Base, Ditto PyTorch source) using the same WorkManager Range + SHA-256 worker.
+   * Ditto TalkingHead 6-subgraph LiteRT) using the same WorkManager Range + SHA-256 worker.
    */
   fun enqueueBundleDownload(bundle: ModelBundleSpec): Flow<Map<String, ModelDownloadState>> {
     val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
@@ -127,24 +291,14 @@ class ModelDownloadManager @Inject constructor(
         mapOf(
           bundle.id to ModelDownloadState.Error(
             modelId = bundle.id,
-            message = "Local export required via ${bundle.repoId} (or adb push to ${harnessRegistry.sideloadModelsRoot().absolutePath}/${bundle.id})",
+            message = "Local weight export required for ${bundle.displayName} (${bundle.repoId}).",
           ),
         ),
       )
     }
 
     val quota = getStorageQuota()
-    val bundleDir = File(modelsDir, bundle.id).apply { mkdirs() }
-    val remainingBytes = files.sumOf { artifact ->
-      val target = File(bundleDir, artifact.localRelPath)
-      if (target.isFile && target.length() == artifact.sizeBytes) {
-        0L
-      } else {
-        val part = File(bundleDir, "${artifact.localRelPath}.part")
-        val partBytes = if (part.isFile) part.length() else 0L
-        (artifact.sizeBytes - partBytes).coerceAtLeast(0L)
-      }
-    }
+    val remainingBytes = remainingBytesForBundle(bundle)
 
     if (!quota.hasSpaceFor(remainingBytes)) {
       val needMb = (remainingBytes + quota.minHeadroomBytes) / (1024L * 1024L)
@@ -205,6 +359,48 @@ class ModelDownloadManager @Inject constructor(
       harnessRegistry.inspectBundleOnDisk(bundleId)
     }
 
+  fun observeBundleDownloadStates(bundle: ModelBundleSpec): Flow<Map<String, ModelDownloadState>> {
+    val files = bundle.defaultFiles.filter { it.url.startsWith("https://") }
+    if (files.isEmpty()) return flowOf(emptyMap())
+    val flows = files.map { artifact ->
+      observeDownload("${bundle.id}__${artifact.id}")
+    }
+    return combine(flows) { states ->
+      files.mapIndexed { idx, f -> f.id to states[idx] }.toMap()
+    }
+  }
+
+  fun observeBundleDownloadActive(bundleId: String): Flow<Boolean> =
+    workManager.getWorkInfosByTagFlow("bundle_$bundleId").map { infos ->
+      infos.any {
+        it.state == WorkInfo.State.ENQUEUED ||
+          it.state == WorkInfo.State.BLOCKED ||
+          it.state == WorkInfo.State.RUNNING
+      }
+    }
+
+  suspend fun isDownloadActive(modelId: String): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+      val infos = workManager.getWorkInfosForUniqueWork(ModelDownloadWorker.uniqueWorkName(modelId)).get()
+      infos.any {
+        it.state == WorkInfo.State.ENQUEUED ||
+          it.state == WorkInfo.State.BLOCKED ||
+          it.state == WorkInfo.State.RUNNING
+      }
+    }.getOrDefault(false)
+  }
+
+  suspend fun isBundleDownloadActive(bundleId: String): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+      val infos = workManager.getWorkInfosByTag("bundle_$bundleId").get()
+      infos.any {
+        it.state == WorkInfo.State.ENQUEUED ||
+          it.state == WorkInfo.State.BLOCKED ||
+          it.state == WorkInfo.State.RUNNING
+      }
+    }.getOrDefault(false)
+  }
+
   fun cancelBundleDownload(bundleId: String) {
     workManager.cancelAllWorkByTag("bundle_$bundleId")
   }
@@ -262,19 +458,100 @@ class ModelDownloadManager @Inject constructor(
     }
   }
 
-  suspend fun importLocalModel(uri: Uri, fileName: String): Result<Pair<File, String>> =
+  fun resolveImportFileName(uri: Uri): String? {
+    val queriedName = runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0) cursor.getString(idx) else null
+        } else {
+          null
+        }
+      }
+    }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+    if (queriedName != null) {
+      return queriedName.substringAfterLast('/').substringAfterLast('\\')
+    }
+    return uri.lastPathSegment
+      ?.substringAfterLast('/')
+      ?.substringAfterLast('\\')
+      ?.trim()
+      ?.takeIf { it.isNotBlank() }
+  }
+
+  suspend fun importLocalModel(uri: Uri, fileName: String = ""): Result<Pair<File, String>> =
     withContext(Dispatchers.IO) {
       runCatching {
-        // Strip any directory components so a crafted display name cannot escape models/.
-        val safeName = File(fileName).name.ifBlank { "imported_${System.currentTimeMillis()}.litertlm" }
-        val destination = File(modelsDir, safeName)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-          FileOutputStream(destination).use { output ->
-            input.copyTo(output, bufferSize = 64 * 1024)
+        val uriDisplayName = resolveImportFileName(uri)
+        if (uriDisplayName != null) {
+          val hasExplicitExtension = uriDisplayName.contains('.')
+          val requiresExtensionCheck = uri.scheme == "file" || hasExplicitExtension
+          if (requiresExtensionCheck && !uriDisplayName.endsWith(".litertlm", ignoreCase = true)) {
+            throw IllegalArgumentException(
+              "Unsupported model file '$uriDisplayName'. Please select a valid .litertlm weights file.",
+            )
           }
-        } ?: error("Cannot read selected file URI")
-        val sha256 = ModelDownloadWorker.computeSha256(destination)
-        destination to sha256
+        }
+
+        val sanitizedExplicit = fileName.trim()
+          .substringAfterLast('/')
+          .substringAfterLast('\\')
+        if (sanitizedExplicit.isNotBlank() && !sanitizedExplicit.endsWith(".litertlm", ignoreCase = true)) {
+          throw IllegalArgumentException(
+            "Unsupported model filename '$sanitizedExplicit'. File must have a .litertlm extension.",
+          )
+        }
+
+        val safeName = when {
+          sanitizedExplicit.isNotBlank() -> sanitizedExplicit
+          uriDisplayName != null && uriDisplayName.endsWith(".litertlm", ignoreCase = true) -> uriDisplayName
+          else -> "imported_${System.currentTimeMillis()}.litertlm"
+        }
+
+        val destination = File(modelsDir, safeName)
+        try {
+          context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(destination).use { output ->
+              input.copyTo(output, bufferSize = 64 * 1024)
+            }
+          } ?: error("Cannot read selected file URI")
+
+          if (!hasValidLitertLmContainerHeader(destination)) {
+            destination.delete()
+            throw IllegalArgumentException(
+              "Invalid .litertlm container '$safeName': file is empty or missing a recognized LiteRT-LM/ZIP/TFL3 header.",
+            )
+          }
+
+          val sha256 = ModelDownloadWorker.computeSha256(destination)
+          destination to sha256
+        } catch (t: Throwable) {
+          if (destination.exists()) {
+            destination.delete()
+          }
+          throw t
+        }
       }
     }
+
+  companion object {
+    fun hasValidLitertLmContainerHeader(file: File): Boolean {
+      if (!file.isFile || file.length() <= 8L) return false
+      return runCatching {
+        FileInputStream(file).use { input ->
+          val header = ByteArray(8)
+          val read = input.read(header)
+          if (read < 8) return@use false
+          val prefix8 = String(header, 0, 8, Charsets.US_ASCII)
+          val isLitertLm = prefix8 == "LITERTLM"
+          val isZip = header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            header[2] == 0x03.toByte() &&
+            header[3] == 0x04.toByte()
+          val isTfl3 = String(header, 4, 4, Charsets.US_ASCII) == "TFL3"
+          isLitertLm || isZip || isTfl3
+        }
+      }.getOrDefault(false)
+    }
+  }
 }

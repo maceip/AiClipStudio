@@ -1,12 +1,14 @@
 package com.clipstudio.feature.render
 
-import androidx.compose.runtime.rememberCoroutineScope
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,13 +26,18 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +49,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
@@ -52,13 +62,13 @@ import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.designsystem.theme.StudioWarning
+import com.clipstudio.core.media.export.ExportMediaActions
 import com.clipstudio.core.media.worker.RenderScheduler
 import com.clipstudio.core.media.worker.WorkRenderProgress
 import com.clipstudio.core.model.ClipProject
@@ -66,6 +76,7 @@ import com.clipstudio.core.model.RenderJob
 import com.clipstudio.core.model.RenderStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -76,6 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import javax.inject.Inject
+import kotlin.math.abs
 
 data class RenderQueueUiState(
   val jobs: List<RenderJob> = emptyList(),
@@ -84,6 +96,9 @@ data class RenderQueueUiState(
   val clipsById: Map<String, ClipProject> = emptyMap(),
   val avatarEnrolledClipIds: Set<String> = emptySet(),
   val burnInLowerThird: Boolean = true,
+  val isAnimatedDittoReady: Boolean = false,
+  val autoCaptionsEnabled: Boolean = true,
+  val actionFeedback: String? = null,
 )
 
 @HiltViewModel
@@ -94,28 +109,53 @@ class RenderQueueViewModel @Inject constructor(
   private val renderScheduler: RenderScheduler,
 ) : ViewModel() {
 
+  private val actionFeedbackFlow = MutableStateFlow<String?>(null)
+  private val readinessRefreshTick = MutableStateFlow(0)
+
+  private data class QueueSnapshot(
+    val jobs: List<RenderJob>,
+    val workProgress: Map<String, WorkRenderProgress>,
+    val clips: List<ClipProject>,
+    val settings: com.clipstudio.core.model.StudioSettings,
+  )
+
   val uiState: StateFlow<RenderQueueUiState> = combine(
-    renderQueueRepository.observeJobs(),
-    renderScheduler.observeWorkProgressByJobId(),
-    clipRepository.observeClips(),
-    settingsRepository.settings,
-  ) { jobs, workProgress, clips, settings ->
-    val enrolledIds = withContext(Dispatchers.IO) {
-      clips.filter { renderScheduler.isAvatarEnrolled(it.id) }.map { it.id }.toSet()
+    combine(
+      renderQueueRepository.observeJobs(),
+      renderScheduler.observeWorkProgressByJobId(),
+      clipRepository.observeClips(),
+      settingsRepository.settings,
+    ) { jobs, workProgress, clips, settings ->
+      QueueSnapshot(jobs, workProgress, clips, settings)
+    },
+    actionFeedbackFlow,
+    readinessRefreshTick,
+  ) { snapshot, feedback, _ ->
+    val (enrolledIds, animatedDittoReady) = withContext(Dispatchers.IO) {
+      val enrolled = snapshot.clips.filter { renderScheduler.isAvatarEnrolled(it.id) }.map { it.id }.toSet()
+      val dittoReady = renderScheduler.isAnimatedDittoReady()
+      enrolled to dittoReady
     }
     RenderQueueUiState(
-      jobs = jobs,
-      workProgressByJobId = workProgress,
-      latestClip = clips.firstOrNull(),
-      clipsById = clips.associateBy { it.id },
+      jobs = snapshot.jobs,
+      workProgressByJobId = snapshot.workProgress,
+      latestClip = snapshot.clips.firstOrNull(),
+      clipsById = snapshot.clips.associateBy { it.id },
       avatarEnrolledClipIds = enrolledIds,
-      burnInLowerThird = settings.burnInLowerThird,
+      burnInLowerThird = snapshot.settings.burnInLowerThird,
+      isAnimatedDittoReady = animatedDittoReady,
+      autoCaptionsEnabled = snapshot.settings.autoCaptionsEnabled,
+      actionFeedback = feedback,
     )
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5_000),
     initialValue = RenderQueueUiState(),
   )
+
+  fun refreshReadiness() {
+    readinessRefreshTick.value += 1
+  }
 
   fun enqueueLatestClip() {
     val clip = uiState.value.latestClip ?: return
@@ -127,6 +167,8 @@ class RenderQueueViewModel @Inject constructor(
         resolution = settings.defaultResolution,
         frameRate = settings.defaultFrameRate,
         burnInLowerThird = settings.burnInLowerThird,
+        playbackSpeed = clip.playbackSpeed,
+        autoCaptionsEnabled = settings.autoCaptionsEnabled,
       )
     }
   }
@@ -140,12 +182,15 @@ class RenderQueueViewModel @Inject constructor(
   fun retryJob(job: RenderJob) {
     viewModelScope.launch {
       val settings = settingsRepository.settings.first()
+      val clip = clipRepository.getClip(job.clipId)
       renderScheduler.enqueueRender(
         clipId = job.clipId,
         clipTitle = job.clipTitle,
         resolution = job.resolution,
         frameRate = job.frameRate,
         burnInLowerThird = settings.burnInLowerThird,
+        playbackSpeed = clip?.playbackSpeed ?: job.playbackSpeed,
+        autoCaptionsEnabled = settings.autoCaptionsEnabled,
       )
     }
   }
@@ -155,15 +200,91 @@ class RenderQueueViewModel @Inject constructor(
       renderQueueRepository.deleteJob(jobId)
     }
   }
+
+  fun watchExport(context: Context, job: RenderJob) {
+    val path = job.outputPath
+    if (path.isNullOrBlank()) {
+      actionFeedbackFlow.value = "Export output file not available"
+      return
+    }
+    val file = File(path)
+    if (!file.isFile || file.length() <= 0L) {
+      actionFeedbackFlow.value = "Rendered MP4 file missing on disk"
+      return
+    }
+    ExportMediaActions.launchPlayExport(context, file)
+      .onSuccess {
+        actionFeedbackFlow.value = "Opening ${file.name} in video player"
+      }
+      .onFailure { err ->
+        actionFeedbackFlow.value = err.message ?: "Unable to open MP4 player"
+      }
+  }
+
+  fun saveExportToGallery(context: Context, job: RenderJob) {
+    val path = job.outputPath
+    if (path.isNullOrBlank()) {
+      actionFeedbackFlow.value = "Export output file not available"
+      return
+    }
+    val file = File(path)
+    viewModelScope.launch {
+      ExportMediaActions.saveExportToGallery(context, file)
+        .onSuccess {
+          actionFeedbackFlow.value = "Saved ${file.name} to Movies/AiClipStudio"
+        }
+        .onFailure { err ->
+          actionFeedbackFlow.value = err.message ?: "Unable to save MP4 to Gallery"
+        }
+    }
+  }
+
+  fun shareExport(context: Context, job: RenderJob) {
+    val path = job.outputPath
+    if (path.isNullOrBlank()) {
+      actionFeedbackFlow.value = "Export output file not available"
+      return
+    }
+    val file = File(path)
+    if (!file.isFile || file.length() <= 0L) {
+      actionFeedbackFlow.value = "Rendered MP4 file missing on disk"
+      return
+    }
+    ExportMediaActions.launchShareExport(context, file)
+      .onSuccess {
+        actionFeedbackFlow.value = "Sharing ${file.name}"
+      }
+      .onFailure { err ->
+        actionFeedbackFlow.value = err.message ?: "Unable to share MP4"
+      }
+  }
+
+  fun clearActionFeedback() {
+    actionFeedbackFlow.value = null
+  }
 }
 
 @Composable
 fun RenderQueueScreen(
   onOpenClip: (String) -> Unit,
+  onOpenSettings: () -> Unit = {},
   viewModel: RenderQueueViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshReadiness()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   var notificationsGranted by remember {
     mutableStateOf(
@@ -194,7 +315,7 @@ fun RenderQueueScreen(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
         top = StudioSpacing.sm,
-        bottom = 96.dp,
+        bottom = 112.dp,
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
       modifier = Modifier
@@ -208,28 +329,75 @@ fun RenderQueueScreen(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Your videos", style = MaterialTheme.typography.headlineMedium)
-            Text(
-              text = "Exports made on this phone",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+          Text(
+            text = "Render Queue",
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.weight(1f),
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            if (uiState.latestClip != null) {
+              ExpressivePrimaryButton(
+                text = "Render Latest",
+                icon = Icons.Outlined.MovieCreation,
+                onClick = {
+                  if (notificationsGranted) {
+                    viewModel.enqueueLatestClip()
+                  } else {
+                    pendingEnqueueAfterPermission = true
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  }
+                },
+                modifier = Modifier.testTag("render_latest_button"),
+              )
+            }
+            IconButton(
+              onClick = onOpenSettings,
+              modifier = Modifier.size(48.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Settings,
+                contentDescription = "Settings",
+                tint = MaterialTheme.colorScheme.onSurface,
+              )
+            }
           }
-          if (uiState.latestClip != null) {
-            ExpressivePrimaryButton(
-              text = "Export latest",
-              icon = Icons.Outlined.MovieCreation,
-              onClick = {
-                if (notificationsGranted) {
-                  viewModel.enqueueLatestClip()
-                } else {
-                  pendingEnqueueAfterPermission = true
-                  notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-              },
-              modifier = Modifier.testTag("render_latest_button"),
-            )
+        }
+      }
+
+      uiState.actionFeedback?.let { feedback ->
+        item {
+          StudioHairlineCard(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("render_action_feedback_banner"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.xs),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = feedback,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                onClick = viewModel::clearActionFeedback,
+                modifier = Modifier.size(48.dp),
+              ) {
+                Icon(
+                  Icons.Outlined.Close,
+                  contentDescription = "Dismiss feedback",
+                )
+              }
+            }
           }
         }
       }
@@ -239,6 +407,7 @@ fun RenderQueueScreen(
           val beatTotal = latest.beats.size.coerceAtLeast(1)
           val voiced = latest.voicedBeatCount
           val hasAvatar = latest.id in uiState.avatarEnrolledClipIds
+          val hasVideo = !latest.sourceVideoUri.isNullOrBlank()
           StudioHairlineCard(
             onClick = { onOpenClip(latest.id) },
             modifier = Modifier
@@ -261,11 +430,27 @@ fun RenderQueueScreen(
                   style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.weight(1f),
                 )
+                Text(
+                  text = if (hasVideo) "Video MP4" else "Studio Canvas MP4",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (hasVideo) StudioSuccess else StudioInfo,
+                )
               }
               Text(
                 text = buildString {
                   append("$voiced of $beatTotal beats spoken")
-                  if (hasAvatar) append(" · your face is set up")
+                  append(" · ")
+                  append(formatPlaybackSpeed(latest.playbackSpeed))
+                  append(" · ")
+                  append(if (uiState.autoCaptionsEnabled) "Captions On" else "Captions Off")
+                  append(" · ")
+                  append(if (uiState.burnInLowerThird) "Lower-Third On" else "Lower-Third Off")
+                  if (hasAvatar) {
+                    append(
+                      if (uiState.isAnimatedDittoReady) " · Animated Avatar"
+                      else " · Still Portrait",
+                    )
+                  }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -347,8 +532,12 @@ fun RenderQueueScreen(
             job = job,
             clip = uiState.clipsById[job.clipId],
             hasAvatarEnrollment = job.clipId in uiState.avatarEnrolledClipIds,
+            isAnimatedDittoReady = uiState.isAnimatedDittoReady,
             liveProgress = uiState.workProgressByJobId[job.id],
             onOpenClip = { onOpenClip(job.clipId) },
+            onWatch = { viewModel.watchExport(context, job) },
+            onSaveToGallery = { viewModel.saveExportToGallery(context, job) },
+            onShare = { viewModel.shareExport(context, job) },
             onCancel = { viewModel.cancelJob(job) },
             onRetry = { viewModel.retryJob(job) },
             onDelete = { viewModel.deleteJob(job.id) },
@@ -359,13 +548,18 @@ fun RenderQueueScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RenderJobCard(
   job: RenderJob,
   clip: ClipProject?,
   hasAvatarEnrollment: Boolean,
+  isAnimatedDittoReady: Boolean,
   liveProgress: WorkRenderProgress?,
   onOpenClip: () -> Unit,
+  onWatch: () -> Unit,
+  onSaveToGallery: () -> Unit,
+  onShare: () -> Unit,
   onCancel: () -> Unit,
   onRetry: () -> Unit,
   onDelete: () -> Unit,
@@ -408,7 +602,7 @@ private fun RenderJobCard(
           Column {
             Text(text = job.clipTitle, style = MaterialTheme.typography.titleMedium)
             Text(
-              text = "${job.resolution.label} · ${job.frameRate.label}" +
+              text = "${job.resolution.label} · ${job.frameRate.label} · ${formatPlaybackSpeed(job.playbackSpeed)}" +
                 if (job.status == RenderStatus.RUNNING) " · $effectivePercent%" else "",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -422,7 +616,11 @@ private fun RenderJobCard(
             }
           }
         }
-        StatusPill(text = job.status.label, accentColor = statusColor)
+        Text(
+          text = job.status.label,
+          style = MaterialTheme.typography.labelLarge,
+          color = statusColor,
+        )
       }
 
       if (job.status == RenderStatus.RUNNING || job.status == RenderStatus.QUEUED) {
@@ -444,11 +642,7 @@ private fun RenderJobCard(
       }
 
       if (job.status == RenderStatus.COMPLETED) {
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
         val file = remember(job.outputPath) { job.outputPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L } }
-        var actionResult by remember(job.id) { mutableStateOf<String?>(null) }
-        var actionFailed by remember(job.id) { mutableStateOf(false) }
         if (file == null) {
           Text(
             text = "The video file is no longer on this phone. Export it again.",
@@ -462,46 +656,6 @@ private fun RenderJobCard(
             style = MaterialTheme.typography.labelMedium,
             color = StudioSuccess,
           )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-          ) {
-            fun attempt(block: () -> Unit) {
-              runCatching(block).onFailure {
-                actionFailed = true
-                actionResult = "No app on this phone could open the video."
-              }
-            }
-            ExpressiveOutlinedPillButton(
-              text = "Play",
-              onClick = { attempt { ExportActions.play(context, file) } },
-              modifier = Modifier.testTag("render_play_${job.id}"),
-            )
-            ExpressiveOutlinedPillButton(
-              text = "Share",
-              onClick = { attempt { ExportActions.share(context, file) } },
-              modifier = Modifier.testTag("render_share_${job.id}"),
-            )
-            ExpressiveOutlinedPillButton(
-              text = "Save",
-              onClick = {
-                scope.launch {
-                  val res = ExportActions.saveToGallery(context, file)
-                  actionFailed = res.isFailure
-                  actionResult = res.fold({ "Saved to your gallery: $it" }, { "Could not save: ${it.message}" })
-                }
-              },
-              modifier = Modifier.testTag("render_save_${job.id}"),
-            )
-          }
-          actionResult?.let {
-            Text(
-              text = it,
-              style = MaterialTheme.typography.bodySmall,
-              color = if (actionFailed) MaterialTheme.colorScheme.error else StudioSuccess,
-              modifier = Modifier.testTag("render_action_result_${job.id}"),
-            )
-          }
         }
       }
       job.errorMessage?.let { err ->
@@ -513,23 +667,47 @@ private fun RenderJobCard(
         )
       }
 
-      Row(
+      FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+        itemVerticalAlignment = Alignment.CenterVertically,
       ) {
-        if (job.status == RenderStatus.RUNNING || job.status == RenderStatus.QUEUED) {
-          ExpressiveOutlinedPillButton(
-            text = "Cancel",
-            icon = Icons.Outlined.Close,
-            onClick = onCancel,
-          )
-        } else if (job.status == RenderStatus.FAILED || job.status == RenderStatus.CANCELLED) {
-          ExpressiveOutlinedPillButton(
-            text = "Retry",
-            icon = Icons.Outlined.Refresh,
-            onClick = onRetry,
-          )
+        when (job.status) {
+          RenderStatus.RUNNING, RenderStatus.QUEUED -> {
+            ExpressiveOutlinedPillButton(
+              text = "Cancel",
+              icon = Icons.Outlined.Close,
+              onClick = onCancel,
+            )
+          }
+          RenderStatus.FAILED, RenderStatus.CANCELLED -> {
+            ExpressiveOutlinedPillButton(
+              text = "Retry",
+              icon = Icons.Outlined.Refresh,
+              onClick = onRetry,
+            )
+          }
+          RenderStatus.COMPLETED -> {
+            ExpressivePrimaryButton(
+              text = "Watch MP4",
+              icon = Icons.Rounded.PlayArrow,
+              onClick = onWatch,
+              modifier = Modifier.testTag("render_play_mp4_${job.id}"),
+            )
+            ExpressiveOutlinedPillButton(
+              text = "Save to Gallery",
+              icon = Icons.Outlined.SaveAlt,
+              onClick = onSaveToGallery,
+              modifier = Modifier.testTag("render_save_gallery_${job.id}"),
+            )
+            ExpressiveOutlinedPillButton(
+              text = "Share",
+              icon = Icons.Outlined.Share,
+              onClick = onShare,
+              modifier = Modifier.testTag("render_share_mp4_${job.id}"),
+            )
+          }
         }
         IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
           Icon(
@@ -543,3 +721,9 @@ private fun RenderJobCard(
   }
 }
 
+private fun formatPlaybackSpeed(speed: Float): String = when {
+  abs(speed - 1.0f) < 0.01f -> "1x"
+  abs(speed - 1.25f) < 0.01f -> "1.25x"
+  abs(speed - 1.5f) < 0.01f -> "1.5x"
+  else -> "${String.format(Locale.US, "%.2f", speed).trimEnd('0').trimEnd('.')}x"
+}

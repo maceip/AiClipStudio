@@ -22,6 +22,7 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -80,11 +81,10 @@ class LiteRtLlmEngine @Inject constructor(
   }
 
   override suspend fun releaseForMemoryBudget(targetPhase: ActivePipelinePhase) {
-    if (targetPhase == ActivePipelinePhase.AVATAR_ENROLLMENT ||
-      targetPhase == ActivePipelinePhase.VIDEO_AVATAR_RENDER ||
-      targetPhase == ActivePipelinePhase.VOICE_ENROLLMENT
+    if (targetPhase != ActivePipelinePhase.TEXT_GEN &&
+      targetPhase != ActivePipelinePhase.IDLE
     ) {
-      unload()
+      unloadForMemoryBudget()
     }
   }
 
@@ -158,77 +158,90 @@ class LiteRtLlmEngine @Inject constructor(
     backend: LlmBackend,
   ): Result<Unit> {
     memoryOrchestrator.enterPhase(ActivePipelinePhase.TEXT_GEN)
-    return withContext(engineDispatcher) {
-      mutex.withLock {
-        val file = File(modelPath)
-        if (!file.exists() || file.length() <= 0L) {
-          val message = "Model file missing on device: ${file.name}. Download it in Model Manager."
-          _state.update { it.copy(isLoading = false, lastError = message) }
-          return@withContext Result.failure(IllegalArgumentException(message))
-        }
-
-        val effectiveBackend = sanitizeBackendForFile(backend, file)
-        if (engine?.engineConfig?.modelPath == file.absolutePath && _state.value.backend == effectiveBackend && _state.value.isReady) {
-          return@withContext Result.success(Unit)
-        }
-
-        releaseLocked()
-        _state.update {
-          it.copy(
-            isLoading = true,
-            lastError = null,
-            backend = effectiveBackend,
-          )
-        }
-
-        // Attempt preferred backend, falling back safely to GPU -> CPU if hardware delegate unavailable
-        val candidateBackends = when (effectiveBackend) {
-          LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
-          LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
-          LlmBackend.CPU -> listOf(LlmBackend.CPU)
-        }
-
-        var lastThrowable: Throwable? = null
-        for (candidate in candidateBackends) {
-          try {
-            val litertBackend = mapBackend(candidate)
-            val config = EngineConfig(
-              modelPath = file.absolutePath,
-              backend = litertBackend,
-              cacheDir = context.cacheDir.absolutePath,
-            )
-            val initializedEngine = Engine(config).also { it.initialize() }
-            engine = initializedEngine
-            _state.update {
-              it.copy(
-                isReady = true,
-                isLoading = false,
-                activeModelId = modelId,
-                activeModelName = displayName,
-                backend = candidate,
-                mode = LlmEngineMode.LITERT_ON_DEVICE,
-                lastError = null,
-              )
-            }
-            return@withContext Result.success(Unit)
-          } catch (t: Throwable) {
-            lastThrowable = t
-            releaseLocked()
+    val result = try {
+      withContext(engineDispatcher) {
+        mutex.withLock {
+          val file = File(modelPath)
+          if (!file.exists() || file.length() <= 0L) {
+            val message = "Model file missing on device: ${file.name}. Download it in Model Manager."
+            _state.update { it.copy(isLoading = false, lastError = message) }
+            return@withLock Result.failure(IllegalArgumentException(message))
           }
-        }
 
-        val err = lastThrowable?.message ?: "Failed to initialize LiteRT-LM engine"
-        _state.update {
-          it.copy(
-            isReady = false,
-            isLoading = false,
-            mode = LlmEngineMode.STRUCTURED_FALLBACK,
-            lastError = err,
-          )
+          val effectiveBackend = sanitizeBackendForFile(backend, file)
+          if (engine?.engineConfig?.modelPath == file.absolutePath && _state.value.backend == effectiveBackend && _state.value.isReady) {
+            return@withLock Result.success(Unit)
+          }
+
+          releaseLocked()
+          _state.update {
+            it.copy(
+              isLoading = true,
+              lastError = null,
+              backend = effectiveBackend,
+            )
+          }
+
+          // Attempt preferred backend, falling back safely to GPU -> CPU if hardware delegate unavailable
+          val candidateBackends = when (effectiveBackend) {
+            LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
+            LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
+            LlmBackend.CPU -> listOf(LlmBackend.CPU)
+          }
+
+          var lastThrowable: Throwable? = null
+          for (candidate in candidateBackends) {
+            try {
+              val litertBackend = mapBackend(candidate)
+              val config = EngineConfig(
+                modelPath = file.absolutePath,
+                backend = litertBackend,
+                cacheDir = context.cacheDir.absolutePath,
+              )
+              val initializedEngine = Engine(config).also { it.initialize() }
+              engine = initializedEngine
+              _state.update {
+                it.copy(
+                  isReady = true,
+                  isLoading = false,
+                  activeModelId = modelId,
+                  activeModelName = displayName,
+                  backend = candidate,
+                  mode = LlmEngineMode.LITERT_ON_DEVICE,
+                  lastError = null,
+                )
+              }
+              return@withLock Result.success(Unit)
+            } catch (t: Throwable) {
+              lastThrowable = t
+              releaseLocked()
+            }
+          }
+
+          val err = lastThrowable?.message ?: "Failed to initialize LiteRT-LM engine"
+          _state.update {
+            it.copy(
+              isReady = false,
+              isLoading = false,
+              mode = LlmEngineMode.STRUCTURED_FALLBACK,
+              lastError = err,
+            )
+          }
+          Result.failure(lastThrowable ?: IllegalStateException(err))
         }
-        Result.failure(lastThrowable ?: IllegalStateException(err))
       }
+    } catch (c: CancellationException) {
+      withContext(NonCancellable) {
+        if (!_state.value.isReady) {
+          memoryOrchestrator.finishPhase(ActivePipelinePhase.TEXT_GEN)
+        }
+      }
+      throw c
     }
+    if (result.isFailure && !_state.value.isReady) {
+      memoryOrchestrator.finishPhase(ActivePipelinePhase.TEXT_GEN)
+    }
+    return result
   }
 
   private fun mapBackend(backend: LlmBackend): Backend = when (backend) {
@@ -457,13 +470,18 @@ class LiteRtLlmEngine @Inject constructor(
     }
   }
 
-  override suspend fun unload() {
+  private suspend fun unloadForMemoryBudget() {
     cancelGeneration()
     withContext(engineDispatcher) {
       mutex.withLock {
         releaseLocked()
       }
     }
+  }
+
+  override suspend fun unload() {
+    unloadForMemoryBudget()
+    memoryOrchestrator.finishPhase(ActivePipelinePhase.TEXT_GEN)
   }
 
   private fun releaseLocked() {

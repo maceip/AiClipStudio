@@ -2,8 +2,10 @@ package com.clipstudio.core.ml.di
 
 import com.clipstudio.core.ml.audio.AudioGenEngine
 import com.clipstudio.core.ml.audio.LiteRtAudioGenHarness
+import com.clipstudio.core.ml.avatar.AnimatedAvatarFrameRenderer
 import com.clipstudio.core.ml.avatar.AvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.DittoAvatarHarness
+import com.clipstudio.core.ml.avatar.LiteRtAnimatedAvatarFrameRenderer
 import com.clipstudio.core.ml.avatar.LiteRtAvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.LiteRtDittoAvatarHarness
 import com.clipstudio.core.ml.llm.LiteRtLlmEngine
@@ -35,6 +37,12 @@ abstract class MlBindingsModule {
   @Binds
   @Singleton
   abstract fun bindDittoAvatarHarness(impl: LiteRtDittoAvatarHarness): DittoAvatarHarness
+
+  @Binds
+  @Singleton
+  abstract fun bindAnimatedAvatarFrameRenderer(
+    impl: LiteRtAnimatedAvatarFrameRenderer,
+  ): AnimatedAvatarFrameRenderer
 }
 
 @Module

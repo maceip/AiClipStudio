@@ -20,6 +20,16 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val gitShortSha = providers.gradleProperty("clipstudio.buildCommit")
+      .orElse(
+        providers.exec {
+          commandLine("git", "rev-parse", "--short", "HEAD")
+          isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim().ifEmpty { "dev" } },
+      )
+      .getOrElse("dev")
+    manifestPlaceholders["buildCommitSha"] = "sha-$gitShortSha"
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -54,6 +64,9 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+      ndk {
+        abiFilters += listOf("arm64-v8a")
+      }
     }
   }
 
@@ -127,8 +140,8 @@ dependencies {
   implementation(libs.androidx.material3.adaptive.navigation)
   implementation(libs.androidx.material3.adaptive.navigation3)
   implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
-  implementation(libs.haze)
-  implementation(libs.haze.glass)
+  implementation(libs.kyant.backdrop)
+  implementation(libs.kyant.shapes)
 
   implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
   implementation(libs.androidx.hilt.work)

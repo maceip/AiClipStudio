@@ -23,6 +23,7 @@ import com.clipstudio.core.model.LlmModelStatus
 import com.clipstudio.core.model.MotionPreference
 import com.clipstudio.core.model.RenderJob
 import com.clipstudio.core.model.RenderStatus
+import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StoryBeat
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.core.model.ThemeMode
@@ -45,6 +46,7 @@ class ClipRepository @Inject constructor(
 ) {
   private val BEAT_TAIL_MS = 350L
   private val seedMutex = Mutex()
+  private val sparkSyncMutex = Mutex()
   private var seeded = false
   private val LEGACY_SAMPLE_CLIP_IDS = listOf("clip-metro-solar", "clip-ondevice-ai", "clip-night-markets")
 
@@ -74,6 +76,91 @@ class ClipRepository @Inject constructor(
   suspend fun saveClip(clip: ClipProject) {
     val updated = clip.copy(updatedAtEpochMs = System.currentTimeMillis())
     clipDao.upsertClipWithBeats(updated.toEntity(), updated.beats.map { it.toEntity() })
+  }
+
+  /**
+   * Synchronizes Spark script edits/reorders back into Room without overwriting existing
+   * beat voiceover WAV paths, attached B-roll source media, trim range, overlays, avatar settings,
+   * playback speed, or earned [ClipStatus] (`VOICED` / `READY` / `RENDERED`).
+   */
+  suspend fun updateClipScriptPreservingMedia(
+    clipId: String,
+    title: String,
+    ideaPrompt: String,
+    deskTag: String,
+    beats: List<StoryBeat>,
+  ): ClipProject = sparkSyncMutex.withLock {
+    val now = System.currentTimeMillis()
+    val indexedIncoming = beats.mapIndexed { idx, beat ->
+      beat.copy(clipId = clipId, orderIndex = idx)
+    }
+    val newTotalDuration = indexedIncoming.sumOf { it.durationMs }.coerceAtLeast(12_000L)
+    val existing = clipDao.getClipById(clipId)?.toDomain()
+    if (existing == null) {
+      val hasIncomingVoice = indexedIncoming.any { !it.voiceoverPath.isNullOrBlank() }
+      val created = ClipProject(
+        id = clipId,
+        title = title.ifBlank { ideaPrompt.take(48) },
+        ideaPrompt = ideaPrompt.trim(),
+        deskTag = deskTag,
+        status = if (hasIncomingVoice) ClipStatus.VOICED else ClipStatus.SCRIPTED,
+        beats = indexedIncoming,
+        trimRange = TrimRange(startMs = 0L, endMs = newTotalDuration),
+        voiceoverPath = indexedIncoming.firstNotNullOfOrNull { it.voiceoverPath },
+        attachedOverlayIds = listOf("overlay-lower-third-breaking"),
+        accentSeed = clipId.hashCode(),
+        updatedAtEpochMs = now,
+      )
+      clipDao.upsertClipWithBeats(created.toEntity(), created.beats.map { it.toEntity() })
+      return@withLock created
+    }
+
+    val existingBeatsById = existing.beats.associateBy { it.id }
+    val mergedBeats = indexedIncoming.map { incoming ->
+      val preservedVoice = incoming.voiceoverPath?.takeIf { it.isNotBlank() }
+        ?: existingBeatsById[incoming.id]?.voiceoverPath
+      incoming.copy(voiceoverPath = preservedVoice)
+    }
+
+    val existingSum = existing.beats.sumOf { it.durationMs }
+    val existingSumCoerced12 = existingSum.coerceAtLeast(12_000L)
+    val existingSumCoerced10 = existing.totalDurationMs
+    val isDefaultFullTrim = existing.trimRange.startMs == 0L &&
+      (existing.trimRange.endMs == existingSum ||
+        existing.trimRange.endMs == existingSumCoerced12 ||
+        existing.trimRange.endMs == existingSumCoerced10)
+    val resolvedTrim = if (isDefaultFullTrim) {
+      TrimRange(startMs = 0L, endMs = newTotalDuration)
+    } else {
+      val maxEnd = mergedBeats.sumOf { it.durationMs }.coerceAtLeast(10_000L)
+      val clampedStart = existing.trimRange.startMs.coerceIn(0L, (maxEnd - 500L).coerceAtLeast(0L))
+      val clampedEnd = existing.trimRange.endMs.coerceIn((clampedStart + 500L).coerceAtMost(maxEnd), maxEnd)
+      TrimRange(startMs = clampedStart, endMs = clampedEnd)
+    }
+
+    val resolvedClipVoice = existing.voiceoverPath?.takeIf { it.isNotBlank() }
+      ?: mergedBeats.firstNotNullOfOrNull { it.voiceoverPath }
+    val hasAnyVoice = !resolvedClipVoice.isNullOrBlank() ||
+      mergedBeats.any { !it.voiceoverPath.isNullOrBlank() }
+    val resolvedStatus = when {
+      existing.status == ClipStatus.RENDERED -> ClipStatus.RENDERED
+      existing.status == ClipStatus.READY -> ClipStatus.READY
+      existing.status == ClipStatus.VOICED || hasAnyVoice -> ClipStatus.VOICED
+      else -> ClipStatus.SCRIPTED
+    }
+
+    val merged = existing.copy(
+      title = title.ifBlank { existing.title.ifBlank { ideaPrompt.take(48) } },
+      ideaPrompt = ideaPrompt.trim(),
+      deskTag = deskTag,
+      status = resolvedStatus,
+      beats = mergedBeats,
+      trimRange = resolvedTrim,
+      voiceoverPath = resolvedClipVoice,
+      updatedAtEpochMs = now,
+    )
+    clipDao.upsertClipWithBeats(merged.toEntity(), merged.beats.map { it.toEntity() })
+    merged
   }
 
   suspend fun updateBeat(beat: StoryBeat) {
@@ -149,12 +236,31 @@ class ClipRepository @Inject constructor(
     clipDao.upsertClipWithBeats(updatedClip, indexed.map { it.toEntity() })
   }
 
-  suspend fun attachSourceVideo(clipId: String, mediaUri: String) {
+  suspend fun attachSourceVideo(clipId: String, mediaUri: String?) {
+    val existing = clipDao.getClipById(clipId) ?: return
+    val sanitizedUri = mediaUri?.takeIf { it.isNotBlank() }
+    val hasVoice = !existing.clip.voiceoverPath.isNullOrBlank() ||
+      existing.beats.any { !it.voiceoverPath.isNullOrBlank() }
+    val nextStatus = when {
+      sanitizedUri != null -> ClipStatus.READY.name
+      existing.clip.status == ClipStatus.READY.name ->
+        if (hasVoice) ClipStatus.VOICED.name else ClipStatus.SCRIPTED.name
+      else -> existing.clip.status
+    }
+    clipDao.upsertClip(
+      existing.clip.copy(
+        sourceVideoUri = sanitizedUri,
+        status = nextStatus,
+        updatedAtEpochMs = System.currentTimeMillis(),
+      ),
+    )
+  }
+
+  suspend fun updatePlaybackSpeed(clipId: String, playbackSpeed: Float) {
     val existing = clipDao.getClipById(clipId) ?: return
     clipDao.upsertClip(
       existing.clip.copy(
-        sourceVideoUri = mediaUri,
-        status = ClipStatus.READY.name,
+        playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
         updatedAtEpochMs = System.currentTimeMillis(),
       ),
     )
@@ -308,6 +414,8 @@ class SettingsRepository @Inject constructor(
   suspend fun setDefaultFrameRate(frameRate: ExportFrameRate) = dataStore.updateDefaultFrameRate(frameRate)
   suspend fun setAutoCaptions(enabled: Boolean) = dataStore.updateAutoCaptions(enabled)
   suspend fun setBurnInLowerThird(enabled: Boolean) = dataStore.updateBurnInLowerThird(enabled)
+  suspend fun setSpeechEngine(engine: SpeechEnginePreference) = dataStore.updateSpeechEngine(engine)
+  suspend fun setSelectedVoiceBundleId(bundleId: String) = dataStore.updateSelectedVoiceBundleId(bundleId)
 }
 
 interface CreatorCloneStore {
@@ -322,6 +430,8 @@ interface CreatorCloneStore {
     durationMs: Long,
     usesNeuralEncoder: Boolean,
   )
+
+  suspend fun updateVoiceDisplayName(displayName: String) = Unit
 
   suspend fun clearVoiceClone()
 
@@ -407,6 +517,10 @@ class CreatorCloneRepository @Inject constructor(
       usesNeuralEncoder = usesNeuralEncoder,
       enrolledAtMs = System.currentTimeMillis(),
     )
+  }
+
+  override suspend fun updateVoiceDisplayName(displayName: String) {
+    dataStore.updateVoiceDisplayName(displayName.trim().ifBlank { "My Voice Clone" })
   }
 
   override suspend fun clearVoiceClone() {

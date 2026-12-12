@@ -17,15 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,26 +30,30 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.clipstudio.core.designsystem.components.BeatRoleChip
+import androidx.lifecycle.viewModelScope
+import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.clipArtworkBrush
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -60,13 +61,68 @@ import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
-class SparkPreviewViewModel @Inject constructor(
-  draftStore: SparkDraftStore,
-) : ViewModel() {
-  val uiState = draftStore.state
+class SparkPreviewViewModel : ViewModel {
+  private val draftStore: SparkDraftStore
+  private val clipRepository: ClipRepository?
+  val uiState: StateFlow<SparkUiState>
+
+  @Inject
+  constructor(
+    draftStore: SparkDraftStore,
+    clipRepository: ClipRepository,
+  ) : super() {
+    this.draftStore = draftStore
+    this.clipRepository = clipRepository
+    this.uiState = draftStore.state
+  }
+
+  constructor(draftStore: SparkDraftStore) : super() {
+    this.draftStore = draftStore
+    this.clipRepository = null
+    this.uiState = draftStore.state
+  }
+
+  private val _effects = MutableSharedFlow<SparkEffect>()
+  val effects: SharedFlow<SparkEffect> = _effects.asSharedFlow()
+
+  private var isPersisting = false
+
+  fun persistDraftAndContinueToVoice() {
+    val state = uiState.value
+    if (state.beats.isEmpty() || isPersisting) return
+    isPersisting = true
+    viewModelScope.launch {
+      try {
+        val repo = clipRepository
+        val targetClipId = if (repo != null) {
+          withContext(NonCancellable) {
+            repo.updateClipScriptPreservingMedia(
+              clipId = state.draftClipId,
+              title = state.clipTitle.ifBlank { state.ideaInput.take(48) },
+              ideaPrompt = state.ideaInput.trim(),
+              deskTag = state.deskTag,
+              beats = state.beats,
+            ).id
+          }
+        } else {
+          state.draftClipId
+        }
+        _effects.emit(SparkEffect.NavigateToVoice(targetClipId))
+      } finally {
+        isPersisting = false
+      }
+    }
+  }
 }
 
 /**
@@ -77,14 +133,28 @@ class SparkPreviewViewModel @Inject constructor(
 @Composable
 fun SparkLivePreviewPane(
   onBack: (() -> Unit)?,
-  onContinueToVoice: (() -> Unit)? = null,
+  onContinueToVoice: ((String) -> Unit)? = null,
   viewModel: SparkPreviewViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val currentOnContinueToVoice by rememberUpdatedState(onContinueToVoice)
+
+  LaunchedEffect(viewModel) {
+    viewModel.effects.collect { effect ->
+      if (effect is SparkEffect.NavigateToVoice) {
+        currentOnContinueToVoice?.invoke(effect.clipId)
+      }
+    }
+  }
+
   SparkLivePreviewContent(
     uiState = uiState,
     onBack = onBack,
-    onContinueToVoice = onContinueToVoice,
+    onContinueToVoice = if (onContinueToVoice != null) {
+      { viewModel.persistDraftAndContinueToVoice() }
+    } else {
+      null
+    },
   )
 }
 
@@ -165,9 +235,11 @@ fun SparkLivePreviewContent(
               )
             }
           }
-          StatusPill(
+          Text(
             text = if (uiState.isGeneratingBeats) "LIVE STREAM" else uiState.deskTag,
-            accentColor = if (uiState.isGeneratingBeats) StudioInfo else StudioSuccess,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (uiState.isGeneratingBeats) StudioInfo else StudioSuccess,
           )
         }
       }
@@ -302,7 +374,12 @@ fun SparkLivePreviewContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
                   ) {
-                    BeatRoleChip(role = activeBeat.role)
+                    Text(
+                      text = activeBeat.role.displayTitle,
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      color = ChartreuseElectric,
+                    )
                     Text(
                       text = activeBeat.headline,
                       style = MaterialTheme.typography.titleSmall,
@@ -338,19 +415,16 @@ fun SparkLivePreviewContent(
         }
       }
 
-      // Beat scrubber chips synced to dragged beat order
+      // Beat scrubber tabs synced to dragged beat order
       if (uiState.beats.isNotEmpty()) {
         item {
-          LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
-            itemsIndexed(uiState.beats, key = { _, b -> b.id }) { idx, beat ->
-              FilterChip(
-                selected = idx == safeIndex,
-                onClick = { selectedBeatIndex = idx },
-                label = { Text("${idx + 1}. ${beat.role.name}") },
-                modifier = Modifier.testTag("spark_preview_beat_chip_$idx"),
-              )
-            }
-          }
+          StudioUnderlineTabBar(
+            options = uiState.beats.indices.toList(),
+            selectedOption = safeIndex,
+            labelProvider = { idx -> "${idx + 1}. ${uiState.beats[idx].role.name}" },
+            onSelect = { selectedBeatIndex = it },
+            testTagPrefix = "spark_preview_beat_chip",
+          )
         }
 
         // Storyboard rundown summary strip
@@ -394,14 +468,18 @@ fun SparkLivePreviewContent(
                 text = "Continue to Voice",
                 icon = Icons.Outlined.Mic,
                 onClick = onContinueToVoice,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("spark_preview_continue_to_voice_button"),
               )
             } else {
               ExpressiveOutlinedPillButton(
                 text = "Continue to Voice",
                 icon = Icons.Outlined.Mic,
                 onClick = onContinueToVoice,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("spark_preview_continue_to_voice_button"),
               )
             }
           }

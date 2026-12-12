@@ -37,6 +37,7 @@ data class RenderJob(
   val outputPath: String? = null,
   val errorMessage: String? = null,
   val createdAtEpochMs: Long = System.currentTimeMillis(),
+  val playbackSpeed: Float = 1.0f,
 )
 
 @Serializable
@@ -54,6 +55,13 @@ enum class MotionPreference(val label: String) {
 }
 
 @Serializable
+enum class SpeechEnginePreference(val label: String) {
+  SYSTEM_TTS("System TTS"),
+  MING_3_0("Ming 3.0"),
+  QWEN3_TTS("Qwen3 TTS"),
+}
+
+@Serializable
 data class StudioSettings(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val dynamicColorEnabled: Boolean = false,
@@ -63,4 +71,6 @@ data class StudioSettings(
   val defaultFrameRate: ExportFrameRate = ExportFrameRate.FPS_30,
   val autoCaptionsEnabled: Boolean = true,
   val burnInLowerThird: Boolean = true,
+  val speechEngine: SpeechEnginePreference = SpeechEnginePreference.MING_3_0,
+  val selectedVoiceBundleId: String = "audio-tts-ming",
 )

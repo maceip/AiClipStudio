@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,19 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.PlayCircleOutline
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,27 +38,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ModelRepository
 import com.clipstudio.core.data.repository.SettingsRepository
-import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
-import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioRadioOptionRow
 import com.clipstudio.core.designsystem.theme.StudioDanger
-import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
-import com.clipstudio.core.designsystem.theme.StudioSuccess
-import com.clipstudio.core.designsystem.theme.StudioWarning
+import com.clipstudio.core.ml.audio.AudioGenEngine
 import com.clipstudio.core.ml.harness.EffectivePackReadiness
-import com.clipstudio.core.ml.harness.EffectivePackSource
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.ModelDownloadManager
 import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.LlmBackend
-import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmModelSpec
 import com.clipstudio.core.model.LlmModelStatus
@@ -76,6 +59,7 @@ import com.clipstudio.core.model.ModelDownloadState
 import com.clipstudio.core.model.ModelModality
 import com.clipstudio.core.model.PlayAiPackState
 import com.clipstudio.core.model.PlayAiPackStatus
+import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StorageQuotaInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +74,7 @@ import javax.inject.Inject
 data class ModelManagerUiState(
   val models: List<LlmModelSpec> = emptyList(),
   val selectedBackend: LlmBackend = LlmBackend.GPU,
+  val selectedVoiceBundleId: String = ModelHarnessRegistry.BUNDLE_MING_TTS,
   val engineState: LlmEngineState = LlmEngineState(),
   val storageQuota: StorageQuotaInfo = StorageQuotaInfo(0L, 0L),
   val downloadStages: Map<String, String> = emptyMap(),
@@ -105,6 +90,7 @@ class ModelManagerViewModel @Inject constructor(
   private val settingsRepository: SettingsRepository,
   private val downloadManager: ModelDownloadManager,
   private val llmEngine: LlmEngine,
+  private val audioGenEngine: AudioGenEngine,
   private val harnessRegistry: ModelHarnessRegistry,
   private val playAiPackDeliveryManager: PlayAiPackDeliveryManager,
 ) : ViewModel() {
@@ -139,6 +125,7 @@ class ModelManagerViewModel @Inject constructor(
     ModelManagerUiState(
       models = models,
       selectedBackend = settings.preferredBackend,
+      selectedVoiceBundleId = settings.selectedVoiceBundleId,
       engineState = engineState,
       storageQuota = quota,
       downloadStages = stages,
@@ -208,15 +195,25 @@ class ModelManagerViewModel @Inject constructor(
     }
   }
 
+  fun verifyDiskNow() {
+    refreshBundleStatuses()
+    refreshStorageQuota()
+    val bundles = bundlesFlow.value
+    val readyBundles = bundles.count { it.second.ready }
+    val readyPacks = uiState.value.effectivePacks.count { it.effectiveReady }
+    messageFlow.value = "Verified disk storage: $readyBundles/${bundles.size} harnesses · $readyPacks/4 packs ready"
+  }
+
   fun launchPlayConfirmation(launcher: ActivityResultLauncher<IntentSenderRequest>) {
     if (!playAiPackDeliveryManager.launchConfirmationDialog(launcher)) {
       messageFlow.value = "No Play confirmation dialog pending."
     }
   }
 
-  fun downloadHuggingFaceDemoPack() {
+  fun downloadAllCoreModels() {
     viewModelScope.launch {
-      messageFlow.value = "Queueing direct HTTPS downloads for Qwen3 0.6B + Ming-3.0 TTS…"
+      messageFlow.value =
+        "Queueing direct HTTPS downloads for Qwen3-0.6B, Ming-3.0 TTS, and Ditto TalkingHead…"
       val qwen = uiState.value.models.firstOrNull { it.id == ModelHarnessRegistry.BUNDLE_QWEN3_0_6B }
       if (qwen != null && qwen.status != LlmModelStatus.INSTALLED && qwen.status != LlmModelStatus.LOADED) {
         startDownload(qwen)
@@ -224,6 +221,11 @@ class ModelManagerViewModel @Inject constructor(
       harnessRegistry.findBundle(ModelHarnessRegistry.BUNDLE_MING_TTS)?.let { ming ->
         if (!harnessRegistry.inspectBundleOnDisk(ming.id).ready) {
           downloadBundle(ming)
+        }
+      }
+      harnessRegistry.findBundle(ModelHarnessRegistry.BUNDLE_DITTO_LITERT)?.let { ditto ->
+        if (!harnessRegistry.inspectBundleOnDisk(ditto.id).ready) {
+          downloadBundle(ditto)
         }
       }
     }
@@ -247,6 +249,30 @@ class ModelManagerViewModel @Inject constructor(
         refreshBundleStatuses()
         refreshStorageQuota()
       }
+    }
+  }
+
+  fun selectVoiceBundle(spec: ModelBundleSpec) {
+    viewModelScope.launch {
+      settingsRepository.setSelectedVoiceBundleId(spec.id)
+      val mappedEngine = when (spec.id) {
+        ModelHarnessRegistry.BUNDLE_MING_TTS -> SpeechEnginePreference.MING_3_0
+        ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B,
+        ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT,
+        -> SpeechEnginePreference.QWEN3_TTS
+        else -> null
+      }
+      if (mappedEngine != null) {
+        settingsRepository.setSpeechEngine(mappedEngine)
+      }
+      messageFlow.value = "Loading ${spec.displayName}…"
+      audioGenEngine.loadBundle(spec.id, uiState.value.selectedBackend)
+        .onSuccess {
+          messageFlow.value = "${spec.displayName} is now active"
+        }
+        .onFailure { err ->
+          messageFlow.value = err.message ?: "Saved ${spec.displayName} as preferred voice model"
+        }
     }
   }
 
@@ -385,12 +411,6 @@ fun ModelManagerScreen(
     if (uri != null) viewModel.importLocalWeights(uri)
   }
 
-  val playConfirmationLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.StartIntentSenderForResult(),
-  ) {
-    viewModel.syncPlayPacks()
-  }
-
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -399,10 +419,10 @@ fun ModelManagerScreen(
       contentPadding = PaddingValues(
         start = StudioSpacing.md,
         end = StudioSpacing.md,
-        top = StudioSpacing.xs,
+        top = StudioSpacing.sm,
         bottom = 96.dp,
       ),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
@@ -412,42 +432,36 @@ fun ModelManagerScreen(
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            if (onBack != null) {
-              IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to settings")
-              }
-            }
-            Column {
-              Text("On-Device Model Manager", style = MaterialTheme.typography.titleLarge)
-              Text(
-                text = "Play Fast-Follow AI Packs + Direct Hugging Face HTTPS",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+          if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+              Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to settings")
             }
           }
-          IconButton(
-            onClick = { openDocLauncher.launch(arrayOf("*/*")) },
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("import_litertlm_button"),
-          ) {
-            Icon(Icons.Outlined.FolderOpen, contentDescription = "Import local .litertlm file")
+          Column(modifier = Modifier.weight(1f)) {
+            Text("AI Models", style = MaterialTheme.typography.headlineMedium)
+            Text(
+              text = "Switch active on-device Script, Voice & Avatar models",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
       }
 
-      // Unified On-Device & Google Play Fast-Follow Model Packs Card
-      item {
-        val packs = uiState.effectivePacks
-        val readyPacks = packs.count { it.effectiveReady }
-        val needsConfirm = packs.any {
-          it.playState.status == PlayAiPackStatus.WAITING_FOR_WIFI ||
-            it.playState.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION
+      uiState.message?.let { msg ->
+        item {
+          Text(
+            text = msg,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
         }
+      }
+
+      // 1. Script Model switcher
+      item {
         StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
           Column(
             modifier = Modifier
@@ -455,235 +469,67 @@ fun ModelManagerScreen(
               .padding(StudioSpacing.md),
             verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-              ) {
-                Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("On-Device AI Model Packs", style = MaterialTheme.typography.titleSmall)
+            Text("Script Model", style = MaterialTheme.typography.titleMedium)
+            uiState.models.forEach { spec ->
+              val isLoaded = uiState.engineState.activeModelId == spec.id && uiState.engineState.isReady
+              val isSelected = isLoaded || uiState.engineState.activeModelId == spec.id
+              val stageLabel = uiState.downloadStages[spec.id]
+              val subtitle = when {
+                isLoaded -> "Active · ${spec.sizeMb} MB"
+                spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED ->
+                  "Downloaded · ${spec.sizeMb} MB"
+                spec.status == LlmModelStatus.DOWNLOADING || spec.status == LlmModelStatus.VERIFYING ->
+                  stageLabel ?: "Downloading ${(spec.downloadProgress * 100).toInt()}%"
+                spec.status == LlmModelStatus.ERROR -> "Auto-download failed"
+                else -> "Optional · ${spec.sizeMb} MB"
               }
-              StatusPill(
-                text = "$readyPacks/${packs.size} Ready",
-                accentColor = if (readyPacks == packs.size && readyPacks > 0) StudioSuccess else StudioInfo,
+              val trailingText = when (spec.status) {
+                LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> "Cancel"
+                LlmModelStatus.ERROR -> "Retry"
+                LlmModelStatus.NOT_DOWNLOADED -> "Get"
+                else -> null
+              }
+              val rowTag = if (spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED) {
+                "load_model_${spec.id}"
+              } else {
+                "download_model_${spec.id}"
+              }
+              StudioRadioOptionRow(
+                title = spec.displayName,
+                subtitle = subtitle,
+                selected = isSelected,
+                onClick = {
+                  when (spec.status) {
+                    LlmModelStatus.INSTALLED, LlmModelStatus.LOADED -> viewModel.loadModel(spec)
+                    LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> Unit
+                    else -> viewModel.startDownload(spec)
+                  }
+                },
+                trailingActionText = trailingText,
+                trailingActionColor = if (spec.status == LlmModelStatus.ERROR) StudioDanger else MaterialTheme.colorScheme.primary,
+                onTrailingActionClick = {
+                  when (spec.status) {
+                    LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> viewModel.cancelDownload(spec.id)
+                    else -> viewModel.startDownload(spec)
+                  }
+                },
+                modifier = Modifier.testTag(rowTag),
               )
-            }
-            Text(
-              text = "Tracks weights across Play Fast-Follow packs, local app storage, and sideloaded weights.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            packs.forEach { readiness ->
-              val pack = readiness.playState
-              val packStatusLabel = when {
-                readiness.source == EffectivePackSource.PLAY_PACK -> "Ready · Play"
-                readiness.source == EffectivePackSource.APP_STORAGE -> "Ready · Local"
-                readiness.source == EffectivePackSource.SIDELOAD -> "Ready · Sideload"
-                pack.status == PlayAiPackStatus.DOWNLOADING -> "${pack.transferProgressPercent}%"
-                pack.status == PlayAiPackStatus.TRANSFERRING -> "Unpacking"
-                pack.status == PlayAiPackStatus.PENDING -> "Queued"
-                pack.status == PlayAiPackStatus.WAITING_FOR_WIFI -> "Wi-Fi Wait"
-                pack.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> "Confirm"
-                else -> "Not Installed"
-              }
-              val accent = when {
-                readiness.effectiveReady -> StudioSuccess
-                pack.status == PlayAiPackStatus.DOWNLOADING || pack.status == PlayAiPackStatus.TRANSFERRING -> StudioInfo
-                pack.status == PlayAiPackStatus.WAITING_FOR_WIFI || pack.status == PlayAiPackStatus.REQUIRES_USER_CONFIRMATION -> StudioWarning
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-              }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = readiness.displayName,
-                    style = MaterialTheme.typography.labelMedium,
-                  )
-                  Text(
-                    text = readiness.detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                StatusPill(text = packStatusLabel, accentColor = accent)
-              }
-              if (pack.status == PlayAiPackStatus.DOWNLOADING || pack.status == PlayAiPackStatus.TRANSFERRING) {
+              if (spec.status == LlmModelStatus.DOWNLOADING || spec.status == LlmModelStatus.VERIFYING) {
                 ExpressiveWavyProgressBar(
-                  progress = (pack.transferProgressPercent.coerceIn(0, 100) / 100f),
+                  progress = if (spec.status == LlmModelStatus.VERIFYING) null else spec.downloadProgress,
                   modifier = Modifier.fillMaxWidth(),
                 )
               }
             }
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-            ) {
-              ExpressiveOutlinedPillButton(
-                text = "Sync Play Packs",
-                icon = Icons.Outlined.Sync,
-                onClick = { viewModel.syncPlayPacks() },
-              )
-              ExpressivePrimaryButton(
-                text = if (needsConfirm) "Allow Download Now" else "Direct HTTPS Demo",
-                icon = Icons.Outlined.Download,
-                onClick = {
-                  if (needsConfirm) {
-                    viewModel.launchPlayConfirmation(playConfirmationLauncher)
-                  } else {
-                    viewModel.downloadHuggingFaceDemoPack()
-                  }
-                },
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("download_hf_demo_button"),
-              )
-            }
           }
         }
       }
 
-      // Storage Quota & Safety Headroom Card
-      item {
-        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(StudioSpacing.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            Icon(
-              Icons.Outlined.Storage,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Device Model Storage", style = MaterialTheme.typography.titleSmall)
-              Text(
-                text = "${uiState.storageQuota.availableMb} MB free · ${uiState.storageQuota.modelsUsedMb} MB used by weights · 256 MB safety headroom",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
-      }
-
-      // Runtime Status & Material 3 Expressive ButtonGroup Backend Selector
-      item {
-        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-          Column(
-            modifier = Modifier.padding(StudioSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-              ) {
-                if (uiState.engineState.isLoading) {
-                  ExpressiveLoadingBadge(contained = false)
-                } else {
-                  Icon(Icons.Outlined.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                }
-                Text("LiteRT-LM Engine", style = MaterialTheme.typography.titleMedium)
-              }
-              StatusPill(
-                text = when {
-                  uiState.engineState.isLoading -> "Initializing…"
-                  uiState.engineState.mode == LlmEngineMode.LITERT_ON_DEVICE -> "Loaded · ${uiState.engineState.backend.name}"
-                  else -> "Not loaded"
-                },
-                accentColor = if (uiState.engineState.mode == LlmEngineMode.LITERT_ON_DEVICE) StudioSuccess else StudioInfo,
-              )
-            }
-
-            Text(
-              text = uiState.engineState.activeModelName,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Text("Hardware Accelerator Backend", style = MaterialTheme.typography.labelLarge)
-            ExpressiveButtonGroupSelector(
-              options = LlmBackend.entries,
-              selectedOption = uiState.selectedBackend,
-              labelProvider = { it.name },
-              onSelect = viewModel::selectBackend,
-              testTagPrefix = "backend_selector",
-            )
-            Text(
-              text = uiState.selectedBackend.detail,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            uiState.message?.let { msg ->
-              Text(
-                text = msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-
-            if (uiState.engineState.isReady) {
-              ExpressiveOutlinedPillButton(
-                text = "Unload Model",
-                icon = Icons.Outlined.Close,
-                onClick = { viewModel.unloadEngine() },
-              )
-            }
-          }
-        }
-      }
-
-      item {
-        Text("Curated litert-community Gemma & Qwen Catalog", style = MaterialTheme.typography.titleMedium)
-      }
-
-      items(uiState.models, key = { it.id }) { model ->
-        val isLoaded = uiState.engineState.activeModelId == model.id && uiState.engineState.isReady
-        val canFit = uiState.storageQuota.hasSpaceFor((model.sizeBytes - model.downloadedBytes).coerceAtLeast(0L))
-        ModelCatalogCard(
-          spec = model,
-          isLoaded = isLoaded,
-          isBusy = uiState.engineState.isLoading,
-          canFitInStorage = canFit,
-          stageLabel = uiState.downloadStages[model.id],
-          onDownload = { viewModel.startDownload(model) },
-          onCancelDownload = { viewModel.cancelDownload(model.id) },
-          onLoad = { viewModel.loadModel(model) },
-          onDelete = { viewModel.deleteModel(model) },
-        )
-      }
-
-      if (uiState.modalityBundles.isNotEmpty()) {
+      // 2. Voice Model switcher
+      val voiceBundles = uiState.modalityBundles.filter { (spec, _) -> spec.modality == ModelModality.AUDIO_TTS }
+      if (voiceBundles.isNotEmpty()) {
         item {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text("Audio & Video LiteRT Harness", style = MaterialTheme.typography.titleMedium)
-            ExpressiveOutlinedPillButton(
-              text = "Verify Disk",
-              onClick = { viewModel.refreshBundleStatuses() },
-            )
-          }
-        }
-        items(uiState.modalityBundles, key = { (spec, _) -> spec.id }) { (spec, status) ->
-          val stageLabel = uiState.downloadStages[spec.id]
           StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
             Column(
               modifier = Modifier
@@ -691,188 +537,102 @@ fun ModelManagerScreen(
                 .padding(StudioSpacing.md),
               verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
             ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(text = spec.displayName, style = MaterialTheme.typography.titleSmall)
-                  Text(
-                    text = "${spec.modality.label} · ${spec.license} · ${spec.repoId}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                StatusPill(
-                  text = if (status.ready) {
-                    "Ready (${status.presentFiles}/${status.totalFiles})"
-                  } else {
-                    "${status.presentFiles}/${status.totalFiles} files"
+              Text("Voice Model", style = MaterialTheme.typography.titleMedium)
+              voiceBundles.forEach { (spec, status) ->
+                val stageLabel = uiState.downloadStages[spec.id]
+                val canDownload = !status.ready && spec.files.any { it.url.startsWith("https://") }
+                StudioRadioOptionRow(
+                  title = spec.displayName,
+                  subtitle = when {
+                    stageLabel != null -> stageLabel
+                    status.ready -> "Downloaded · ${status.presentFiles}/${status.totalFiles} files"
+                    else -> "Not yet downloaded"
                   },
-                  accentColor = if (status.ready) StudioSuccess else StudioWarning,
-                )
-              }
-              if (!stageLabel.isNullOrBlank()) {
-                Text(
-                  text = stageLabel,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.primary,
-                )
-              }
-              if (!status.ready && spec.files.isNotEmpty() && spec.files.all { it.url.startsWith("https://huggingface.co/") }) {
-                ExpressiveOutlinedPillButton(
-                  text = "Download Bundle (${spec.defaultTotalBytes / (1024L * 1024L)} MB)",
-                  icon = Icons.Outlined.Download,
-                  onClick = { viewModel.downloadBundle(spec) },
-                )
-              } else if (!status.ready && spec.id == ModelHarnessRegistry.BUNDLE_DITTO_LITERT) {
-                Text(
-                  text = "Delivered automatically via Google Play Fast-Follow (ai_pack_video_ditto), or via adb push.",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  selected = uiState.selectedVoiceBundleId == spec.id,
+                  onClick = {
+                    if (status.ready) {
+                      viewModel.selectVoiceBundle(spec)
+                    } else if (canDownload) {
+                      viewModel.downloadBundle(spec)
+                    }
+                  },
+                  trailingActionText = if (canDownload) "Retry" else null,
+                  onTrailingActionClick = if (canDownload) ({ viewModel.downloadBundle(spec) }) else null,
+                  modifier = Modifier.testTag("voice_model_option_${spec.id}"),
                 )
               }
             }
           }
         }
       }
-    }
-  }
-}
 
-@Composable
-private fun ModelCatalogCard(
-  spec: LlmModelSpec,
-  isLoaded: Boolean,
-  isBusy: Boolean,
-  canFitInStorage: Boolean,
-  stageLabel: String?,
-  onDownload: () -> Unit,
-  onCancelDownload: () -> Unit,
-  onLoad: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(StudioSpacing.md),
-      verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(text = spec.displayName, style = MaterialTheme.typography.titleMedium)
+      // 3. Avatar Model switcher
+      val avatarBundles = uiState.modalityBundles.filter { (spec, _) -> spec.modality == ModelModality.VIDEO_AVATAR }
+      if (avatarBundles.isNotEmpty()) {
+        item {
+          StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(StudioSpacing.md),
+              verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              Text("Avatar Model", style = MaterialTheme.typography.titleMedium)
+              avatarBundles.forEach { (spec, status) ->
+                val stageLabel = uiState.downloadStages[spec.id]
+                val canDownload = !status.ready && spec.files.any { it.url.startsWith("https://") }
+                StudioRadioOptionRow(
+                  title = spec.displayName,
+                  subtitle = when {
+                    stageLabel != null -> stageLabel
+                    status.ready -> "Downloaded · ${status.presentFiles}/${status.totalFiles} subgraphs"
+                    else -> "Waiting for launch sync (${status.presentFiles}/${status.totalFiles})"
+                  },
+                  selected = status.ready,
+                  onClick = {
+                    if (canDownload) viewModel.downloadBundle(spec)
+                  },
+                  trailingActionText = if (canDownload) "Retry" else null,
+                  onTrailingActionClick = if (canDownload) ({ viewModel.downloadBundle(spec) }) else null,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // Quiet footer: device storage + optional local file import
+      item {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
           Text(
-            text = "${spec.quantization} · ${spec.contextLength} ctx · ${spec.repoId}",
+            text = "${uiState.storageQuota.availableMb} MB free · ${uiState.storageQuota.modelsUsedMb} MB used",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-        }
-        val pillText = when {
-          isLoaded -> "Loaded"
-          spec.status == LlmModelStatus.VERIFYING -> "Verifying"
-          spec.status == LlmModelStatus.INSTALLED -> "Installed"
-          spec.status == LlmModelStatus.DOWNLOADING -> "${(spec.downloadProgress * 100).toInt()}%"
-          spec.status == LlmModelStatus.ERROR -> "Retry"
-          else -> "${spec.sizeMb} MB"
-        }
-        val pillColor = when {
-          isLoaded -> StudioSuccess
-          spec.status == LlmModelStatus.VERIFYING -> StudioWarning
-          spec.status == LlmModelStatus.INSTALLED -> StudioInfo
-          spec.status == LlmModelStatus.ERROR -> StudioDanger
-          else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        StatusPill(text = pillText, accentColor = pillColor)
-      }
-
-      if (spec.verifiedSha256 != null) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xxs),
-        ) {
-          Icon(
-            Icons.Outlined.VerifiedUser,
-            contentDescription = null,
-            tint = StudioSuccess,
-            modifier = Modifier.size(14.dp),
-          )
-          Text(
-            text = "SHA-256 verified · ${spec.verifiedSha256!!.take(16)}…",
-            style = MaterialTheme.typography.labelSmall,
-            color = StudioSuccess,
-          )
-        }
-      }
-
-      if (spec.status == LlmModelStatus.DOWNLOADING || spec.status == LlmModelStatus.VERIFYING) {
-        ExpressiveWavyProgressBar(
-          progress = if (spec.status == LlmModelStatus.VERIFYING) null else spec.downloadProgress,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        if (!stageLabel.isNullOrBlank()) {
-          Text(
-            text = stageLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-          )
-        }
-      }
-
-      if (!canFitInStorage && spec.status == LlmModelStatus.NOT_DOWNLOADED) {
-        Text(
-          text = "Insufficient free storage for ${spec.sizeMb} MB + 256 MB safety headroom",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.error,
-        )
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        when (spec.status) {
-          LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> {
-            ExpressiveOutlinedPillButton(
-              text = "Pause / Cancel",
-              icon = Icons.Outlined.Close,
-              onClick = onCancelDownload,
+          Row(
+            modifier = Modifier
+              .clickable { openDocLauncher.launch(arrayOf("*/*")) }
+              .padding(vertical = 6.dp, horizontal = 4.dp)
+              .testTag("import_litertlm_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.FolderOpen,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp),
             )
-          }
-          LlmModelStatus.INSTALLED, LlmModelStatus.LOADED -> {
-            ExpressivePrimaryButton(
-              text = if (isLoaded) "Active in RAM" else "Switch & Load",
-              icon = Icons.Outlined.PlayCircleOutline,
-              enabled = !isLoaded && !isBusy,
-              onClick = onLoad,
-              modifier = Modifier
-                .weight(1f)
-                .testTag("load_model_${spec.id}"),
-            )
-            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-              Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete model weights")
-            }
-          }
-          else -> {
-            val hasPartial = spec.downloadedBytes > 0L
-            ExpressivePrimaryButton(
-              text = if (hasPartial) {
-                "Resume (${spec.downloadedBytes / (1024L * 1024L)}/${spec.sizeMb} MB)"
-              } else {
-                "Download (${spec.sizeMb} MB)"
-              },
-              icon = Icons.Outlined.Download,
-              enabled = canFitInStorage,
-              onClick = onDownload,
-              modifier = Modifier
-                .weight(1f)
-                .testTag("download_model_${spec.id}"),
+            Text(
+              text = "Import file",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
             )
           }
         }

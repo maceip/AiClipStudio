@@ -4,12 +4,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Bold broadcast frame with play aperture and AI spark star -->
-    <path
-        android:fillColor="#131614"
-        android:pathData="M30,31 H78 A7,7 0 0 1 85,38 V70 A7,7 0 0 1 78,77 H30 A7,7 0 0 1 23,70 V38 A7,7 0 0 1 30,31 Z M46,43 V65 L65,54 Z"
-        android:fillType="evenOdd" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M73,37 L74.8,41.2 L79,43 L74.8,44.8 L73,49 L71.2,44.8 L67,43 L71.2,41.2 Z" />
+    <!-- Bold broadcast frame scaled to 0.91 so all corners remain safely inside Android's 66dp safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.91"
+        android:scaleY="0.91">
+        <path
+            android:fillColor="#131614"
+            android:pathData="M30,31 H78 A7,7 0 0 1 85,38 V70 A7,7 0 0 1 78,77 H30 A7,7 0 0 1 23,70 V38 A7,7 0 0 1 30,31 Z M46,43 V65 L65,54 Z"
+            android:fillType="evenOdd" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M73,37 L74.8,41.2 L79,43 L74.8,44.8 L73,49 L71.2,44.8 L67,43 L71.2,41.2 Z" />
+    </group>
 </vector>

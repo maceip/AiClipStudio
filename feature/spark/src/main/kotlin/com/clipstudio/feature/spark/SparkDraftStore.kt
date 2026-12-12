@@ -16,7 +16,18 @@ class SparkDraftStore @Inject constructor() {
   private val _state = MutableStateFlow(SparkUiState())
   val state: StateFlow<SparkUiState> = _state.asStateFlow()
 
+  fun hasActiveDraft(): Boolean {
+    val current = _state.value
+    return current.ideaInput.isNotBlank() ||
+      current.clipTitle.isNotBlank() ||
+      current.beats.isNotEmpty()
+  }
+
   fun publish(uiState: SparkUiState) {
     _state.value = uiState
+  }
+
+  fun clear() {
+    _state.value = SparkUiState()
   }
 }

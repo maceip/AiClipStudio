@@ -1,0 +1,912 @@
+package com.clipstudio.e2e
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.media3.common.util.UnstableApi
+import com.clipstudio.core.data.db.StudioSeedCatalog
+import com.clipstudio.core.data.repository.CreatorCloneRepository
+import com.clipstudio.core.media.avatar.LowerThirdBitmapOverlay
+import com.clipstudio.core.media.transformer.StudioAudioSegmentKind
+import com.clipstudio.core.media.transformer.StudioCompositionPlanner
+import com.clipstudio.core.media.transformer.StudioFrameCanvasGenerator
+import com.clipstudio.core.ml.audio.PcmAudioResampler
+import com.clipstudio.core.ml.avatar.PortraitCropper
+import com.clipstudio.core.ml.harness.ModelHarnessRegistry
+import com.clipstudio.core.model.AvatarEnrollmentProfile
+import com.clipstudio.core.model.AvatarStyle
+import com.clipstudio.core.model.BundleDiskStatus
+import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.CreatorCloneProfile
+import com.clipstudio.core.model.DittoSubgraphSlot
+import com.clipstudio.core.model.DittoSubgraphStatus
+import com.clipstudio.core.model.ExportFrameRate
+import com.clipstudio.core.model.ExportResolution
+import com.clipstudio.core.model.RenderJob
+import com.clipstudio.core.model.RenderStatus
+import com.clipstudio.core.model.TrimRange
+import com.clipstudio.feature.editor.AvatarPreviewScreenContent
+import com.clipstudio.feature.editor.AvatarPreviewUiState
+import com.clipstudio.feature.editor.AvatarPreviewViewModel
+import com.clipstudio.feature.editor.BrollLibraryViewModel
+import com.clipstudio.feature.editor.CloneStudioScreenContent
+import com.clipstudio.feature.editor.CloneStudioTab
+import com.clipstudio.feature.editor.CloneStudioUiState
+import com.clipstudio.feature.editor.CloneStudioViewModel
+import com.clipstudio.feature.editor.EditorIntent
+import com.clipstudio.feature.editor.EditorScreenContent
+import com.clipstudio.feature.editor.EditorUiState
+import com.clipstudio.feature.editor.EditorViewModel
+import com.clipstudio.feature.editor.NeuralVoiceOption
+import com.clipstudio.feature.editor.VoiceRecordScreenContent
+import com.clipstudio.feature.editor.VoiceRecordUiState
+import com.clipstudio.feature.editor.VoiceRecordViewModel
+import com.clipstudio.feature.render.RenderQueueScreen
+import com.clipstudio.feature.render.RenderQueueViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], application = Application::class, qualifiers = "w412dp-h915dp-420dpi")
+class Tier1FeatureF09ToF13Test {
+
+  @get:Rule
+  val composeRule = createComposeRule()
+
+  private lateinit var container: E2eStudioContainer
+
+  @Before
+  fun setUp() {
+    val ctx = E2eTestEnv.acquireStableAppContext()
+    E2eTestEnv.resetAll(ctx)
+    container = E2eStudioContainer(ctx)
+  }
+
+  private fun createCloneStudioVm(): CloneStudioViewModel = CloneStudioViewModel(
+    appContext = container.context,
+    creatorCloneStore = container.creatorCloneStore,
+    voiceRecorder = container.voiceRecorder,
+    ttsEngine = container.ttsEngine,
+    audioGenEngine = container.audioGenHarness,
+    dittoHarness = container.dittoHarness,
+    harnessRegistry = container.harnessRegistry,
+    memoryOrchestrator = container.memoryOrchestrator,
+  )
+
+  private fun createVoiceRecordVm(): VoiceRecordViewModel = VoiceRecordViewModel(
+    clipRepository = container.clipRepository,
+    creatorCloneStore = container.creatorCloneStore,
+    voiceRecorder = container.voiceRecorder,
+    ttsEngine = container.ttsEngine,
+    audioGenEngine = container.audioGenHarness,
+    harnessRegistry = container.harnessRegistry,
+  )
+
+  private fun createAvatarPreviewVm(): AvatarPreviewViewModel = AvatarPreviewViewModel(
+    appContext = container.context,
+    clipRepository = container.clipRepository,
+    creatorCloneStore = container.creatorCloneStore,
+    avatarPipeline = container.lipSyncPipeline,
+    ttsEngine = container.ttsEngine,
+    dittoHarness = container.dittoHarness,
+    harnessRegistry = container.harnessRegistry,
+    memoryOrchestrator = container.memoryOrchestrator,
+  )
+
+  private fun createEditorVm(): EditorViewModel = EditorViewModel(
+    clipRepository = container.clipRepository,
+    creatorCloneStore = container.creatorCloneStore,
+    settingsRepository = container.settingsRepository,
+    playerController = container.playerController,
+    filmstripExtractor = container.filmstripExtractor,
+    renderScheduler = container.renderScheduler,
+  )
+
+  // ---- F09: Clone Studio (Voice & Video Clones) ----
+
+  @Test
+  fun t1_f09_01_cloneStudioViewModelSavesVoiceCloneAndUpdatesCreatorStore() {
+    val vm = createCloneStudioVm()
+    val srcWav = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "clone_import.wav"),
+      durationMs = 1_400L,
+      sampleRateHz = 44_100,
+    )
+
+    vm.importVoiceWavUri(Uri.fromFile(srcWav))
+    awaitFlowStatePumpingMain(vm.uiState) { !it.stagedVoiceWavPath.isNullOrBlank() }
+
+    vm.saveVoiceClone()
+    awaitFlowStatePumpingMain(vm.uiState) {
+      !it.isEnrollingVoice && it.cloneProfile.hasVoiceClone
+    }
+
+    val profile = runBlocking { container.creatorCloneStore.profile.first() }
+    assertTrue(profile.hasVoiceClone)
+    assertTrue(profile.voiceRefDurationMs >= 1_000L)
+    assertTrue(
+      File(container.context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/ref_24k.wav").isFile,
+    )
+  }
+
+  @Test
+  fun t1_f09_02_cloneStudioCreatorRepositoryAutoDiscoversEnrolledFiles() {
+    E2eFixtures.stageCreatorVoiceEnrollment(container.context)
+    E2eFixtures.stageCreatorAvatarEnrollment(container.context)
+
+    val freshRepo = CreatorCloneRepository(container.preferencesDataStore, container.context)
+    val discovered = runBlocking { freshRepo.profile.first() }
+
+    assertTrue(discovered.hasVoiceClone)
+    assertTrue(discovered.hasVideoClone)
+    assertNotNull(discovered.voiceRefWavPath)
+    assertNotNull(discovered.avatarPortraitPngPath)
+  }
+
+  @Test
+  fun t1_f09_03_cloneStudioScreenContentTab1EnablesPreSavePlayAndSaveControls() {
+    val stagedWav = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "staged_take.wav"),
+      durationMs = 1_200L,
+    )
+    val uiState = CloneStudioUiState(
+      selectedTab = CloneStudioTab.VOICE,
+      stagedVoiceWavPath = stagedWav.absolutePath,
+    )
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        CloneStudioScreenContent(
+          uiState = uiState,
+          onSelectTab = {},
+          onOpenModelManager = {},
+          onOpenSpark = {},
+          onToggleRecordVoice = {},
+          onTogglePauseRecord = {},
+          onImportWav = {},
+          onPlayAudioPath = {},
+          onTranscriptChange = {},
+          onSaveVoiceClone = {},
+          onClearVoiceClone = {},
+          onSelectVoiceEngine = {},
+          onTestPhraseChange = {},
+          onSynthesizeAndPlayTest = {},
+          onToggleCamera = {},
+          onCaptureSelfie = {},
+          onPickPhoto = {},
+          onSelectAccelerator = {},
+          onEnrollVideoClone = {},
+          onClearVideoClone = {},
+          onToggleTalkingPreview = {},
+        )
+      }
+    }
+
+    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_save_button"))
+    composeRule.onNodeWithTag("clone_voice_play_staged_button").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_voice_save_button").assertIsDisplayed().assertIsEnabled()
+
+    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_test_button"))
+    composeRule.onNodeWithTag("clone_voice_test_button").assertIsDisplayed()
+    composeRule.onNodeWithText("Next", substring = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun t1_f09_04_cloneStudioScreenContentTab2DisplaysDittoBannerAndControls() {
+    val crop256 = E2eFixtures.createValidPortraitBitmap(256, 256)
+    val dittoReadyStatus = BundleDiskStatus(
+      bundleId = ModelHarnessRegistry.BUNDLE_DITTO_LITERT,
+      rootPath = File(container.context.filesDir, "models/ditto-talkinghead-litert").absolutePath,
+      ready = true,
+      presentFiles = 6,
+      totalFiles = 6,
+      missingFiles = emptyList(),
+      presentBytes = 1024L,
+      totalBytes = 1024L,
+    )
+    val uiState = CloneStudioUiState(
+      selectedTab = CloneStudioTab.VIDEO,
+      dittoBundleStatus = dittoReadyStatus,
+      portraitCropBitmap = crop256,
+    )
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        CloneStudioScreenContent(
+          uiState = uiState,
+          onSelectTab = {},
+          onOpenModelManager = {},
+          onOpenSpark = {},
+          onToggleRecordVoice = {},
+          onTogglePauseRecord = {},
+          onImportWav = {},
+          onPlayAudioPath = {},
+          onTranscriptChange = {},
+          onSaveVoiceClone = {},
+          onClearVoiceClone = {},
+          onSelectVoiceEngine = {},
+          onTestPhraseChange = {},
+          onSynthesizeAndPlayTest = {},
+          onToggleCamera = {},
+          onCaptureSelfie = {},
+          onPickPhoto = {},
+          onSelectAccelerator = {},
+          onEnrollVideoClone = {},
+          onClearVideoClone = {},
+          onToggleTalkingPreview = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithText("Ditto 6/6 Weights Ready").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_video_selfie_button").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_video_pick_photo_button").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_video_enroll_button").assertIsDisplayed().assertIsEnabled()
+  }
+
+  @Test
+  fun t1_f09_05_cloneStudioTabSwitchPersistsAndClearsProfilesCleanly() {
+    val wav = E2eFixtures.stageCreatorVoiceEnrollment(container.context)
+    val png = E2eFixtures.stageCreatorAvatarEnrollment(container.context)
+    runBlocking {
+      container.creatorCloneStore.saveVoiceClone(
+        refWavPath = wav.absolutePath,
+        speakerBinPath = File(wav.parentFile, "speaker_xvec.bin").absolutePath,
+        transcript = "Test voice",
+        durationMs = 1_600L,
+        usesNeuralEncoder = false,
+      )
+      container.creatorCloneStore.saveAvatarClone(
+        portraitPngPath = png.absolutePath,
+        fRefPath = File(png.parentFile, "f_ref.bin").absolutePath,
+        mRefPath = File(png.parentFile, "m_ref.bin").absolutePath,
+        cRefPath = File(png.parentFile, "c_ref.bin").absolutePath,
+        faceDetected = true,
+      )
+    }
+
+    val vm = createCloneStudioVm()
+    awaitFlowStatePumpingMain(vm.uiState) {
+      it.cloneProfile.hasVoiceClone && it.cloneProfile.hasVideoClone
+    }
+
+    vm.selectTab(CloneStudioTab.VIDEO)
+    assertEquals(CloneStudioTab.VIDEO, vm.uiState.value.selectedTab)
+    vm.selectTab(CloneStudioTab.VOICE)
+    assertEquals(CloneStudioTab.VOICE, vm.uiState.value.selectedTab)
+
+    vm.clearVoiceClone()
+    vm.clearVideoClone()
+    val cleared = awaitFlowStatePumpingMain(vm.uiState) {
+      !it.cloneProfile.hasVoiceClone && !it.cloneProfile.hasVideoClone
+    }
+
+    assertFalse(cleared.cloneProfile.hasVoiceClone)
+    assertFalse(cleared.cloneProfile.hasVideoClone)
+    assertFalse(
+      File(container.context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/ref_24k.wav").exists(),
+    )
+    assertFalse(
+      File(container.context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/f_ref.bin").exists(),
+    )
+  }
+
+  // ---- F10: Per-Beat Voice Booth & Recorder Sync ----
+
+  @Test
+  fun t1_f10_01_voiceRecordViewModelBindsClipAndSelectsBeatsCleanly() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    runBlocking { container.clipRepository.saveClip(clip) }
+    val vm = createVoiceRecordVm()
+
+    vm.bind(clip.id)
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id }
+
+    vm.selectBeat(clip.beats[2].id)
+    val state = vm.uiState.value
+    assertEquals(clip.id, state.clip?.id)
+    assertEquals(clip.beats[2].id, state.selectedBeatId)
+    assertEquals(2, state.selectedBeat?.orderIndex)
+  }
+
+  @Test
+  fun t1_f10_02_voiceRecordViewModelRefreshBundleReadinessReflectsDiskWeights() {
+    E2eFixtures.stageSparseBundle(container.context, ModelHarnessRegistry.BUNDLE_MING_TTS)
+    val vm = createVoiceRecordVm()
+
+    vm.refreshBundleReadiness()
+    val state = awaitFlowStatePumpingMain(vm.uiState) {
+      it.bundleReadiness[NeuralVoiceOption.MING_3_0]?.ready == true
+    }
+
+    assertTrue(state.bundleReadiness[NeuralVoiceOption.MING_3_0]?.ready == true)
+    assertEquals(NeuralVoiceOption.MING_3_0, state.selectedVoice)
+  }
+
+  @Test
+  fun t1_f10_03_voiceRecordViewModelAttachesAndEnrollsBeatVoiceoverTake() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    val wav = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "beat0_take.wav"),
+      durationMs = 1_300L,
+    )
+    runBlocking {
+      container.clipRepository.saveClip(clip)
+      container.clipRepository.attachBeatVoiceover(clip.id, clip.beats[0].id, wav.absolutePath)
+    }
+
+    val vm = createVoiceRecordVm()
+    vm.bind(clip.id)
+    awaitFlowStatePumpingMain(vm.uiState) {
+      it.clip?.beats?.getOrNull(0)?.voiceoverPath == wav.absolutePath
+    }
+
+    vm.selectBeat(clip.beats[0].id)
+    vm.enrollVoiceReference()
+
+    awaitFlowStatePumpingMain(vm.uiState) {
+      !it.isEnrollingVoice && it.creatorCloneProfile.hasVoiceClone
+    }
+
+    val profile = runBlocking { container.creatorCloneStore.profile.first() }
+    val persistedClip = runBlocking { container.clipRepository.getClip(clip.id) }!!
+    assertTrue(profile.hasVoiceClone)
+    assertEquals(4, persistedClip.beats.size)
+    assertEquals(wav.absolutePath, persistedClip.beats[0].voiceoverPath)
+  }
+
+  @Test
+  fun t1_f10_04_voiceRecordScreenContentRendersConsoleNeuralSelectorAndBeats() {
+    val base = StudioSeedCatalog.starterClips().first()
+    val wav0 = E2eFixtures.writeValidPcm16MonoWav(File(container.context.cacheDir, "b0.wav")).absolutePath
+    val wav1 = E2eFixtures.writeValidPcm16MonoWav(File(container.context.cacheDir, "b1.wav")).absolutePath
+    val voicedClip = base.copy(
+      beats = base.beats.mapIndexed { idx, beat ->
+        when (idx) {
+          0 -> beat.copy(voiceoverPath = wav0)
+          1 -> beat.copy(voiceoverPath = wav1)
+          else -> beat
+        }
+      },
+    )
+    val uiState = VoiceRecordUiState(
+      clip = voicedClip,
+      selectedBeatId = voicedClip.beats[0].id,
+      selectedVoice = NeuralVoiceOption.SYSTEM_TTS,
+    )
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        VoiceRecordScreenContent(uiState = uiState, onBack = {})
+      }
+    }
+
+    composeRule.onNodeWithTag("voice_level_meter").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_waveform_visualizer").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_record_toggle_button").assertIsDisplayed()
+
+    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_all_button"))
+    composeRule.onNodeWithTag("voice_neural_option_0").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_neural_option_1").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_neural_option_2").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_bake_tts_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_bake_all_button").assertIsDisplayed()
+
+    (0..3).forEach { idx ->
+      scrollUntilNodeExists(composeRule, hasTestTag("voice_beat_card_$idx"))
+      composeRule.onNodeWithTag("voice_beat_card_$idx").assertIsDisplayed()
+    }
+  }
+
+  @Test
+  fun t1_f10_05_voiceRecorderEngineInitialStateAndPreviewPlaybackToggle() {
+    val engine = container.voiceRecorder
+    assertFalse(engine.state.value.isRecording)
+    assertFalse(engine.state.value.isPlayingPreview)
+
+    val wav = E2eFixtures.writeValidPcm16MonoWav(File(container.context.cacheDir, "preview_play.wav"))
+    E2eFixtures.registerPlayableWavWithShadowMediaPlayer(wav, 1_500)
+
+    engine.togglePreviewPlayback(wav.absolutePath)
+    assertTrue(engine.state.value.isPlayingPreview)
+    assertEquals(wav.absolutePath, engine.state.value.playingPath)
+
+    engine.togglePreviewPlayback(wav.absolutePath)
+    assertFalse(engine.state.value.isPlayingPreview)
+  }
+
+  // ---- F11: Video Avatar Studio & Synced Teleprompter ----
+
+  @Test
+  fun t1_f11_01_avatarPreviewViewModelBindsBeatWordsAndCreatorProfile() {
+    E2eFixtures.stageCreatorAvatarEnrollment(container.context)
+    val clip = StudioSeedCatalog.starterClips().first()
+    runBlocking { container.clipRepository.saveClip(clip) }
+
+    val vm = createAvatarPreviewVm()
+    vm.bind(clip.id)
+
+    val state = awaitFlowStatePumpingMain(vm.uiState) {
+      it.clip?.id == clip.id &&
+        it.enrolledProfile != null &&
+        it.enrolledCropBitmap != null &&
+        it.scriptWords.isNotEmpty()
+    }
+
+    assertNotNull(state.enrolledProfile)
+    assertNotNull(state.enrolledCropBitmap)
+    val beat0FirstWord = clip.beats[0].narration.split(Regex("\\s+")).first()
+    assertTrue(beat0FirstWord in state.scriptWords)
+  }
+
+  @Test
+  fun t1_f11_02_avatarPreviewViewModelSelectsBeatAndStylePersistingToRepo() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    runBlocking { container.clipRepository.saveClip(clip) }
+
+    val vm = createAvatarPreviewVm()
+    vm.bind(clip.id)
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id }
+
+    vm.selectBeatForDitto(clip.beats[2].id)
+    vm.selectStyle(AvatarStyle.FIELD_REPORTER)
+
+    val state = awaitFlowStatePumpingMain(vm.uiState) {
+      it.selectedBeatId == clip.beats[2].id &&
+        it.clip?.avatarStyle == AvatarStyle.FIELD_REPORTER
+    }
+    val persisted = runBlocking { container.clipRepository.getClip(clip.id) }!!
+
+    assertEquals(AvatarStyle.FIELD_REPORTER, persisted.avatarStyle)
+    val expectedBeat2Words = clip.beats[2].narration.split(Regex("\\s+")).filter { it.isNotBlank() }
+    assertEquals(expectedBeat2Words, state.scriptWords)
+  }
+
+  @Test
+  fun t1_f11_03_lipSyncPipelineInfersVisemeFramesAndExtractsMelEnvelope() {
+    val wav = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "lipsync_speech.wav"),
+      durationMs = 1_200L,
+    )
+
+    val (melEnvelope, frame) = runBlocking {
+      val env = container.lipSyncPipeline.extractMelEnvelopeFromWav(wav.absolutePath, targetFrames = 60)
+      val inferred = container.lipSyncPipeline.inferFrame(
+        melBands = FloatArray(16) { 0.35f },
+        audioRms = 0.55f,
+        timeSeconds = 0.45f,
+        phonemeHint = 'a',
+      )
+      env to inferred
+    }
+
+    assertEquals(60, melEnvelope.size)
+    assertTrue(melEnvelope.all { it.isFinite() && it in 0f..1f })
+    assertTrue(frame.visemeLabel.isNotBlank())
+    assertTrue(frame.mouthOpenness in 0f..1f)
+    assertNotNull(container.lipSyncPipeline.latestMouthRegionBitmap())
+  }
+
+  @Test
+  fun t1_f11_04_avatarPreviewScreenContentRendersStageTeleprompterAnd6Subgraphs() {
+    val crop = E2eFixtures.createValidPortraitBitmap(256, 256)
+    val profile = AvatarEnrollmentProfile(
+      profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
+      fRefPath = "/tmp/f_ref.bin",
+      mRefPath = "/tmp/m_ref.bin",
+      cRefPath = "/tmp/c_ref.bin",
+      portraitPngPath = "/tmp/cropped_256.png",
+    )
+    val uiState = AvatarPreviewUiState(
+      clip = StudioSeedCatalog.starterClips().first(),
+      enrolledCropBitmap = crop,
+      enrolledProfile = profile,
+      scriptWords = listOf("Every", "commuter", "train", "runs", "on", "solar"),
+      dittoState = com.clipstudio.core.model.VideoAvatarHarnessState(
+        subgraphs = DittoSubgraphSlot.entries.map { slot ->
+          DittoSubgraphStatus(slot = slot, presentOnDisk = true, loaded = false)
+        },
+      ),
+    )
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        AvatarPreviewScreenContent(uiState = uiState, onBack = {})
+      }
+    }
+
+    composeRule.onNodeWithText("Every commuter train runs on solar").assertIsDisplayed()
+    composeRule.onNodeWithTag("ditto_pick_photo_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("ditto_enroll_portrait_button").assertIsDisplayed()
+
+    scrollUntilNodeExists(composeRule, hasTestTag("ditto_drive_audio_button"))
+    composeRule.onNodeWithTag("ditto_load_runtime_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("ditto_drive_audio_button").assertIsDisplayed()
+
+    DittoSubgraphSlot.entries.forEach { slot ->
+      val shortName = slot.fileName.removeSuffix(".tflite")
+      scrollUntilNodeExists(composeRule, hasTestTag("ditto_subgraph_pill_$shortName"))
+      composeRule.onNodeWithTag("ditto_subgraph_pill_$shortName").assertIsDisplayed()
+    }
+  }
+
+  @Test
+  fun t1_f11_05_portraitCropperProduces256x256CenterCropFromSourceBitmap() {
+    val source = E2eFixtures.createValidPortraitBitmap(640, 480)
+    try {
+      val result = PortraitCropper.cropPortraitWithMetadata(source)
+      assertEquals(256, result.bitmap256.width)
+      assertEquals(256, result.bitmap256.height)
+      assertFalse(result.cropRect.isEmpty)
+      assertEquals(result.cropRect.width(), result.cropRect.height())
+      result.bitmap256.recycle()
+    } finally {
+      source.recycle()
+    }
+  }
+
+  // ---- F12: Timeline Editor, Trimmer & B-Roll Overlays ----
+
+  @Test
+  fun t1_f12_01_editorViewModelTrimUndoRedoAndCommitPersistToRepository() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    runBlocking { container.clipRepository.saveClip(clip) }
+
+    val vm = createEditorVm()
+    vm.onIntent(EditorIntent.BindClip(clip.id))
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id }
+
+    vm.onIntent(EditorIntent.UpdateTrimRange(990L, 16_500L, recordUndo = true))
+    val trimmed = vm.uiState.value
+    assertTrue(trimmed.canUndo)
+    assertTrue(trimmed.hasUnsavedTrim)
+    assertEquals(TrimRange(990L, 16_500L), trimmed.trimRange)
+
+    vm.onIntent(EditorIntent.Undo)
+    val undone = awaitFlowStatePumpingMain(vm.uiState) {
+      it.canRedo && it.trimRange == clip.trimRange
+    }
+    assertTrue(undone.canRedo)
+
+    vm.onIntent(EditorIntent.Redo)
+    awaitFlowStatePumpingMain(vm.uiState) { it.trimRange == TrimRange(990L, 16_500L) }
+
+    vm.onIntent(EditorIntent.CommitTrimRange)
+    awaitFlowStatePumpingMain(vm.uiState) { !it.hasUnsavedTrim }
+
+    val persisted = runBlocking { container.clipRepository.getClip(clip.id) }!!
+    assertEquals(TrimRange(990L, 16_500L), persisted.trimRange)
+  }
+
+  @Test
+  fun t1_f12_02_editorViewModelSplitAndRippleDeleteUpdateBeatsCleanly() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    runBlocking { container.clipRepository.saveClip(clip) }
+
+    val vm = createEditorVm()
+    vm.onIntent(EditorIntent.BindClip(clip.id))
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id }
+
+    // Beat 1 starts at 5_000ms and has duration 8_000ms -> seek inside Beat 1 at 8_000ms
+    vm.onIntent(EditorIntent.SeekTo(8_000L))
+    vm.onIntent(EditorIntent.SplitAtPlayhead)
+
+    val afterSplit = awaitFlowStatePumpingMain(vm.uiState) { it.clip?.beats?.size == 5 }
+    assertEquals(5, afterSplit.clip!!.beats.size)
+    assertEquals((0..4).toList(), afterSplit.clip!!.beats.map { it.orderIndex })
+
+    val targetId = afterSplit.selectedBeatId!!
+    vm.onIntent(EditorIntent.RippleDeleteBeat(targetId))
+
+    val afterDelete = awaitFlowStatePumpingMain(vm.uiState) { it.clip?.beats?.size == 4 }
+    assertEquals(4, afterDelete.clip!!.beats.size)
+    assertEquals((0..3).toList(), afterDelete.clip!!.beats.map { it.orderIndex })
+  }
+
+  @Test
+  fun t1_f12_03_editorPlayerControllerPlaysVirtualTimelineAndChangesSpeed() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    runBlocking { container.clipRepository.saveClip(clip) }
+
+    val vm = createEditorVm()
+    vm.onIntent(EditorIntent.BindClip(clip.id))
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id }
+
+    vm.onIntent(EditorIntent.SetPlaybackSpeed(1.5f))
+    vm.onIntent(EditorIntent.TogglePlayPause)
+
+    val playing = awaitFlowStatePumpingMain(vm.uiState) {
+      it.playerState.isPlaying &&
+        it.playerState.playbackSpeed == 1.5f &&
+        it.playerState.positionMs > 0L
+    }
+    assertTrue(playing.playerState.isPlaying)
+    assertEquals(1.5f, playing.playerState.playbackSpeed)
+    assertTrue(playing.playerState.positionMs > 0L)
+
+    vm.onIntent(EditorIntent.TogglePlayPause)
+  }
+
+  @Test
+  fun t1_f12_04_brollLibraryViewModelTogglesOverlaysAndAttachesCapturedFile() {
+    runBlocking { container.clipRepository.ensureSeeded() }
+    val clip = StudioSeedCatalog.starterClips().first()
+    val vm = BrollLibraryViewModel(container.clipRepository)
+
+    vm.bind(clip.id)
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id && it.assets.isNotEmpty() }
+
+    vm.toggleOverlay("overlay-ticker-metro")
+    val videoFile = File(container.context.cacheDir, "broll_capture.mp4").apply {
+      writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18))
+    }
+    vm.attachCapturedFile(videoFile)
+
+    val expectedUri = Uri.fromFile(videoFile).toString()
+    awaitFlowStatePumpingMain(vm.uiState) {
+      val c = it.clip
+      c != null && "overlay-ticker-metro" in c.attachedOverlayIds && c.sourceVideoUri == expectedUri
+    }
+
+    val persisted = runBlocking { container.clipRepository.getClip(clip.id) }!!
+    assertTrue("overlay-ticker-metro" in persisted.attachedOverlayIds)
+    assertEquals(expectedUri, persisted.sourceVideoUri)
+  }
+
+  @Test
+  fun t1_f12_05_editorScreenContentRendersPreviewTransportTimelineAndExportSheet() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    val initial = EditorUiState(
+      clip = clip,
+      trimRange = clip.trimRange,
+      showExportSheet = false,
+      selectedBeatId = clip.beats.first().id,
+      compositionSummary = StudioFrameCanvasGenerator.buildCompositionPlan(clip),
+    )
+
+    composeRule.setContent {
+      var uiState by remember { mutableStateOf(initial) }
+      E2eThemedSurface {
+        EditorScreenContent(
+          clipId = clip.id,
+          uiState = uiState,
+          onIntent = { intent ->
+            if (intent is EditorIntent.SetExportSheetVisible) {
+              uiState = uiState.copy(showExportSheet = intent.visible)
+            }
+          },
+          onNavigateBack = {},
+          onOpenVoice = {},
+          onOpenAvatar = {},
+          onOpenBroll = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("editor_back_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_export_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_play_pause_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_speed_0").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_speed_1").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_speed_2").assertIsDisplayed()
+
+    scrollUntilNodeExists(composeRule, hasTestTag("timeline_trimmer_canvas"))
+    composeRule.onNodeWithTag("timeline_trimmer_canvas").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("editor_export_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("editor_export_composition_summary", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Multi-Track MP4 Composition").assertIsDisplayed()
+    composeRule.onNodeWithTag("confirm_enqueue_render_button").assertIsDisplayed()
+  }
+
+  // ---- F13: Animated Ditto Export, Render Queue & Post-Export Share ----
+
+  @Test
+  fun t1_f13_01_compositionPlannerAssemblesVoicedWavAndSilenceSegments() {
+    val base = StudioSeedCatalog.starterClips().first()
+    val wav0 = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "seg0.wav"),
+      durationMs = 2_000L,
+    )
+    val wav2 = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "seg2.wav"),
+      durationMs = 2_500L,
+    )
+    val clip = base.copy(
+      beats = base.beats.mapIndexed { idx, beat ->
+        when (idx) {
+          0 -> beat.copy(voiceoverPath = wav0.absolutePath)
+          2 -> beat.copy(voiceoverPath = wav2.absolutePath)
+          else -> beat.copy(voiceoverPath = null)
+        }
+      },
+    )
+
+    val plan = StudioCompositionPlanner.buildPlan(clip)
+
+    assertEquals(4, plan.audioSegments.size)
+    assertEquals(StudioAudioSegmentKind.VOICEOVER_WAV, plan.audioSegments[0].kind)
+    assertEquals(StudioAudioSegmentKind.SILENCE_WAV, plan.audioSegments[1].kind)
+    assertEquals(StudioAudioSegmentKind.VOICEOVER_WAV, plan.audioSegments[2].kind)
+    assertEquals(StudioAudioSegmentKind.SILENCE_WAV, plan.audioSegments[3].kind)
+    assertEquals(2, plan.voicedSegmentCount)
+    assertEquals(2, plan.silentSegmentCount)
+  }
+
+  @OptIn(UnstableApi::class)
+  @Test
+  fun t1_f13_02_studioFrameCanvasGeneratorAndLowerThirdOverlayRenderBitmaps() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    val pngFile = File(container.context.cacheDir, "backdrop_1080x1920.png")
+    StudioFrameCanvasGenerator.generateBackdropPng(
+      outputFile = pngFile,
+      title = clip.title,
+      deskTag = clip.deskTag,
+      avatarStyle = clip.avatarStyle,
+      width = 1080,
+      height = 1920,
+    )
+
+    assertTrue(pngFile.isFile && pngFile.length() > 0L)
+    val decoded = BitmapFactory.decodeFile(pngFile.absolutePath)
+    assertNotNull(decoded)
+    assertEquals(1080, decoded.width)
+    assertEquals(1920, decoded.height)
+    decoded.recycle()
+
+    val overlay = LowerThirdBitmapOverlay(
+      deskTag = clip.deskTag,
+      clipTitle = clip.title,
+      beats = clip.beats,
+      trimStartMs = 0L,
+    )
+    val bmp0 = overlay.getBitmap(1_000_000L) // Beat 0 (0..5000ms)
+    val bmp1 = overlay.getBitmap(7_000_000L) // Beat 1 (5000..13000ms)
+    assertTrue(bmp0.width > 0 && bmp0.height > 0)
+    assertTrue(bmp1.width > 0 && bmp1.height > 0)
+    assertFalse("Lower-third bitmaps for Beat 0 and Beat 1 must differ", bmp0.sameAs(bmp1))
+    overlay.release()
+  }
+
+  @Test
+  fun t1_f13_03_renderSchedulerEnqueuesJobAndCancelsCleanly() {
+    val job = runSuspendingPumpingMain {
+      container.renderScheduler.enqueueRender(
+        clipId = "clip-metro-solar",
+        clipTitle = "City Rail Shifts to 100% Solar Storage",
+        resolution = ExportResolution.HD_1080_VERTICAL,
+        frameRate = ExportFrameRate.FPS_30,
+        burnInLowerThird = true,
+      )
+    }
+
+    assertEquals(RenderStatus.QUEUED, job.status)
+    assertNotNull(job.workRequestId)
+    val persisted = runBlocking { container.renderQueueRepository.getJob(job.id) }
+    assertEquals(RenderStatus.QUEUED, persisted?.status)
+
+    runSuspendingPumpingMain {
+      container.renderScheduler.cancelRender(job)
+    }
+    val cancelled = runBlocking { container.renderQueueRepository.getJob(job.id) }
+    assertEquals(RenderStatus.CANCELLED, cancelled?.status)
+  }
+
+  @Test
+  fun t1_f13_04_renderQueueViewModelObservesJobsAndSupportsRetryAndDelete() {
+    val failedJob = RenderJob(
+      id = "job_failed",
+      clipId = "clip-metro-solar",
+      clipTitle = "Solar Trains",
+      status = RenderStatus.FAILED,
+      errorMessage = "Codec reset",
+      createdAtEpochMs = 1_000L,
+    )
+    val completedJob = RenderJob(
+      id = "job_completed",
+      clipId = "clip-ondevice-ai",
+      clipTitle = "Offline AI",
+      status = RenderStatus.COMPLETED,
+      progressPercent = 100,
+      createdAtEpochMs = 2_000L,
+    )
+    runBlocking {
+      container.renderQueueRepository.upsertJob(failedJob)
+      container.renderQueueRepository.upsertJob(completedJob)
+    }
+
+    val vm = RenderQueueViewModel(
+      renderQueueRepository = container.renderQueueRepository,
+      clipRepository = container.clipRepository,
+      settingsRepository = container.settingsRepository,
+      renderScheduler = container.renderScheduler,
+    )
+
+    val initial = awaitFlowStatePumpingMain(vm.uiState) { it.jobs.size == 2 }
+    assertEquals(2, initial.jobs.size)
+
+    vm.retryJob(failedJob)
+    val afterRetry = awaitFlowStatePumpingMain(vm.uiState) { it.jobs.size == 3 }
+    assertTrue(afterRetry.jobs.any { it.status == RenderStatus.QUEUED && it.clipId == failedJob.clipId })
+
+    vm.deleteJob(completedJob.id)
+    val afterDelete = awaitFlowStatePumpingMain(vm.uiState) {
+      it.jobs.none { job -> job.id == completedJob.id }
+    }
+    assertFalse(afterDelete.jobs.any { it.id == completedJob.id })
+  }
+
+  @Test
+  fun t1_f13_05_renderQueueScreenRendersLatestCardAndCompletedPostExportCtas() {
+    val clip = StudioSeedCatalog.starterClips().first().copy(status = ClipStatus.RENDERED)
+    val exportsDir = File(container.context.filesDir, "exports").apply { mkdirs() }
+    val outMp4 = File(exportsDir, "final_export.mp4").apply {
+      writeBytes(ByteArray(2048) { 0x22 })
+    }
+    val completedJob = RenderJob(
+      id = "job_done_1",
+      clipId = clip.id,
+      clipTitle = clip.title,
+      status = RenderStatus.COMPLETED,
+      progressPercent = 100,
+      outputPath = outMp4.absolutePath,
+      createdAtEpochMs = 5_000L,
+    )
+    runBlocking {
+      container.clipRepository.saveClip(clip)
+      container.renderQueueRepository.upsertJob(completedJob)
+    }
+
+    val vm = RenderQueueViewModel(
+      renderQueueRepository = container.renderQueueRepository,
+      clipRepository = container.clipRepository,
+      settingsRepository = container.settingsRepository,
+      renderScheduler = container.renderScheduler,
+    )
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        RenderQueueScreen(onOpenClip = {}, viewModel = vm)
+      }
+    }
+
+    composeRule.waitUntil(5_000L) { vm.uiState.value.jobs.isNotEmpty() && vm.uiState.value.latestClip != null }
+    composeRule.onNodeWithTag("render_latest_composition_card").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("render_job_${completedJob.id}"))
+    composeRule.onNodeWithTag("render_job_${completedJob.id}").assertIsDisplayed()
+
+    // Story 2 (FP-33): Completed job exposes immediate Watch MP4 / Save to Gallery / Share CTAs
+    scrollUntilNodeExists(composeRule, hasText("Watch MP4", substring = true), maxSwipes = 3)
+    composeRule.onNodeWithText("Watch MP4", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Save to Gallery", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Share", substring = true).assertIsDisplayed()
+  }
+}

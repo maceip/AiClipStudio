@@ -79,6 +79,13 @@ data class AudioSynthesisRequest(
 )
 
 @Serializable
+data class NeuralVoiceCapability(
+  val supportsZeroShotCloning: Boolean = false,
+  val builtInSpeakerLabel: String? = null,
+  val speakerEncoderPresent: Boolean = false,
+)
+
+@Serializable
 data class AudioSynthesisResult(
   val wavPath: String,
   val sampleRateHz: Int,
@@ -86,6 +93,8 @@ data class AudioSynthesisResult(
   val modelBundleId: String,
   val backendUsed: LlmBackend,
   val inferenceTimeMs: Long,
+  val usedClonedSpeaker: Boolean = false,
+  val speakerLabel: String? = null,
 )
 
 @Serializable
@@ -100,6 +109,7 @@ data class AudioGenEngineState(
   val lastError: String? = null,
   /** Fraction (0..1) of the voice-clone encoding done; null when not cloning. */
   val voiceEnrollProgress: Float? = null,
+  val activeCapability: NeuralVoiceCapability = NeuralVoiceCapability(),
 )
 
 @Serializable

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,19 +20,20 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PersonPin
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,8 +50,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -58,12 +63,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.BeatRoleChip
+import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
 import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.components.WaveformVisualizer
 import com.clipstudio.core.designsystem.components.formatTimecode
@@ -84,6 +88,7 @@ import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StoryBeat
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -151,6 +156,7 @@ data class VoiceRecordUiState(
 class VoiceRecordViewModel @Inject constructor(
   private val clipRepository: ClipRepository,
   private val creatorCloneStore: CreatorCloneStore,
+  private val settingsRepository: SettingsRepository,
   private val voiceRecorder: VoiceRecorderEngine,
   private val ttsEngine: OnDeviceTtsEngine,
   private val audioGenEngine: AudioGenEngine,
@@ -162,6 +168,21 @@ class VoiceRecordViewModel @Inject constructor(
 
   private var boundClipId: String? = null
   private var lastPersistedTakePath: String? = null
+  private var preferredVoiceBundleId: String = ModelHarnessRegistry.BUNDLE_MING_TTS
+
+  init {
+    viewModelScope.launch {
+      settingsRepository.settings.collect { settings ->
+        preferredVoiceBundleId = settings.selectedVoiceBundleId
+        val mapped = when (settings.speechEngine) {
+          SpeechEnginePreference.SYSTEM_TTS -> NeuralVoiceOption.SYSTEM_TTS
+          SpeechEnginePreference.MING_3_0 -> NeuralVoiceOption.MING_3_0
+          SpeechEnginePreference.QWEN3_TTS -> NeuralVoiceOption.QWEN3_TTS
+        }
+        _uiState.update { it.copy(selectedVoice = mapped) }
+      }
+    }
+  }
 
   fun bind(clipId: String) {
     if (boundClipId == clipId) return
@@ -239,6 +260,14 @@ class VoiceRecordViewModel @Inject constructor(
 
   fun selectNeuralVoice(option: NeuralVoiceOption) {
     refreshBundleReadiness()
+    val pref = when (option) {
+      NeuralVoiceOption.SYSTEM_TTS -> SpeechEnginePreference.SYSTEM_TTS
+      NeuralVoiceOption.MING_3_0 -> SpeechEnginePreference.MING_3_0
+      NeuralVoiceOption.QWEN3_TTS -> SpeechEnginePreference.QWEN3_TTS
+    }
+    viewModelScope.launch {
+      settingsRepository.setSpeechEngine(pref)
+    }
     val statusNote = when (option) {
       NeuralVoiceOption.SYSTEM_TTS -> "System TTS selected (built-in Android voice)"
       NeuralVoiceOption.MING_3_0, NeuralVoiceOption.QWEN3_TTS -> {
@@ -246,7 +275,7 @@ class VoiceRecordViewModel @Inject constructor(
         if (status?.ready == true) {
           "${option.label} selected (${status.presentFiles}/${status.totalFiles} files ready)"
         } else {
-          "${option.label} selected — weights not installed yet; tap Bake Beat or check Model Manager"
+          "${option.label} selected — weights not installed yet; tap Bake Beat or check AI Models"
         }
       }
     }
@@ -342,15 +371,11 @@ class VoiceRecordViewModel @Inject constructor(
     _uiState.update { it.copy(isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null, statusMessage = null) }
   }
 
-  /** Speaks the beats in the creator's cloned voice. There is no other voice: no clone, no speech. */
   private fun synthesizeTargetBeats(clip: ClipProject, beats: List<StoryBeat>) {
     val targets = beats.filter { it.narration.isNotBlank() }
     if (targets.isEmpty() || _uiState.value.isSynthesizingTts) return
+    val voiceChoice = _uiState.value.selectedVoice
     val clonePath = _uiState.value.clonedVoicePath
-    if (clonePath == null) {
-      _uiState.update { it.copy(speakError = "Clone your voice first.") }
-      return
-    }
 
     speakJob = viewModelScope.launch {
       _uiState.update {
@@ -360,18 +385,67 @@ class VoiceRecordViewModel @Inject constructor(
           speakTotal = targets.size,
           speakingBeatId = null,
           speakError = null,
-          statusMessage = "Loading the speech model…",
+          statusMessage = if (voiceChoice == NeuralVoiceOption.SYSTEM_TTS) {
+            "Synthesizing with System TTS…"
+          } else {
+            "Loading the speech model…"
+          },
         )
       }
-      val bundleId = ModelHarnessRegistry.BUNDLE_MING_TTS
+
+      if (voiceChoice == NeuralVoiceOption.SYSTEM_TTS) {
+        for ((idx, beat) in targets.withIndex()) {
+          _uiState.update {
+            it.copy(speakingBeatId = beat.id, statusMessage = "Speaking beat ${idx + 1} of ${targets.size}…")
+          }
+          val res = ttsEngine.synthesizeScriptToWav(clip.id, beat.narration, beat.id)
+          if (res.isFailure) {
+            _uiState.update {
+              it.copy(
+                isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null,
+                statusMessage = res.exceptionOrNull()?.message ?: "System TTS failed on beat ${idx + 1}",
+                speakError = res.exceptionOrNull()?.message,
+              )
+            }
+            return@launch
+          }
+          clipRepository.attachBeatVoiceover(clip.id, beat.id, res.getOrThrow().absolutePath)
+          _uiState.update { it.copy(speakDone = idx + 1) }
+        }
+        _uiState.update {
+          it.copy(
+            isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null,
+            statusMessage = "Voiced ${targets.size} beat(s) with System TTS.",
+          )
+        }
+        return@launch
+      }
+
+      val bundleId = when (voiceChoice) {
+        NeuralVoiceOption.MING_3_0 -> ModelHarnessRegistry.BUNDLE_MING_TTS
+        NeuralVoiceOption.QWEN3_TTS -> {
+          val pref = preferredVoiceBundleId
+          if ((pref == ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B || pref == ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT) &&
+            harnessRegistry.inspectBundleOnDisk(pref).ready
+          ) {
+            pref
+          } else {
+            resolveBundleId(NeuralVoiceOption.QWEN3_TTS) ?: ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B
+          }
+        }
+        NeuralVoiceOption.SYSTEM_TTS -> ModelHarnessRegistry.BUNDLE_MING_TTS
+      }
+
       val engineState = audioGenEngine.state.value
       if (!engineState.isReady || engineState.activeBundleId != bundleId) {
         val loadResult = audioGenEngine.loadBundle(bundleId, LlmBackend.GPU)
         if (loadResult.isFailure) {
+          val msg = loadResult.exceptionOrNull()?.message ?: "The speech model could not be loaded."
           _uiState.update {
             it.copy(
-              isSynthesizingTts = false, speakDone = 0, speakTotal = 0, statusMessage = null,
-              speakError = "The speech model could not be loaded. " + (loadResult.exceptionOrNull()?.message.orEmpty()),
+              isSynthesizingTts = false, speakDone = 0, speakTotal = 0,
+              statusMessage = msg,
+              speakError = msg,
             )
           }
           return@launch
@@ -393,10 +467,12 @@ class VoiceRecordViewModel @Inject constructor(
           ),
         )
         if (synthRes.isFailure) {
+          val msg = "Beat ${idx + 1} could not be spoken. " + (synthRes.exceptionOrNull()?.message.orEmpty())
           _uiState.update {
             it.copy(
-              isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null, statusMessage = null,
-              speakError = "Beat ${idx + 1} could not be spoken. " + (synthRes.exceptionOrNull()?.message.orEmpty()),
+              isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null,
+              statusMessage = msg,
+              speakError = msg,
             )
           }
           return@launch
@@ -405,7 +481,14 @@ class VoiceRecordViewModel @Inject constructor(
         _uiState.update { it.copy(speakDone = idx + 1) }
       }
       _uiState.update {
-        it.copy(isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null, statusMessage = null)
+        it.copy(
+          isSynthesizingTts = false, speakDone = 0, speakTotal = 0, speakingBeatId = null,
+          statusMessage = if (clonePath != null) {
+            "Voiced ${targets.size} beat(s) in your cloned voice."
+          } else {
+            "Voiced ${targets.size} beat(s) with ${voiceChoice.label}."
+          },
+        )
       }
     }
   }
@@ -481,25 +564,567 @@ fun VoiceRecordScreen(
   clipId: String,
   onBack: () -> Unit,
   onOpenCloneStudio: () -> Unit = {},
-  onNext: (String) -> Unit = {},
   viewModel: VoiceRecordViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
 
   LaunchedEffect(clipId) {
     viewModel.bind(clipId)
+  }
+
+  var hasMicPermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED,
+    )
+  }
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasMicPermission = granted
+    if (granted) viewModel.startOrStopRecording(clipId)
   }
 
   VoiceRecordScreenContent(
     uiState = uiState,
     onBack = onBack,
     onOpenCloneStudio = onOpenCloneStudio,
-    onSpeakAll = viewModel::synthesizeAllBeats,
-    onCancelSpeaking = viewModel::cancelSpeaking,
-    onSpeakBeat = viewModel::speakBeat,
+    onSelectNeuralVoice = viewModel::selectNeuralVoice,
+    onSelectBeat = viewModel::selectBeat,
+    onToggleRecord = {
+      if (hasMicPermission || uiState.recorderState.isRecording) {
+        viewModel.startOrStopRecording(clipId)
+      } else {
+        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    },
+    onTogglePauseResume = viewModel::togglePauseResume,
     onToggleBeatPlayback = viewModel::toggleBeatPlayback,
-    onNext = { onNext(clipId) },
+    onRetakeBeat = { beat ->
+      if (hasMicPermission) {
+        viewModel.retakeBeat(clipId, beat)
+      } else {
+        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    },
+    onSpeakTts = viewModel::speakSelectedBeatTts,
+    onBakeBeat = viewModel::synthesizeTtsForSelectedBeat,
+    onBakeAllBeats = viewModel::synthesizeAllBeats,
+    onEnrollOrOpenCloneStudio = {
+      if (!uiState.enrollableWavPath.isNullOrBlank()) {
+        viewModel.enrollVoiceReference()
+      } else {
+        onOpenCloneStudio()
+      }
+    },
   )
+}
+
+@Composable
+fun VoiceRecordScreenContent(
+  uiState: VoiceRecordUiState,
+  onBack: () -> Unit,
+  onOpenCloneStudio: () -> Unit = {},
+  onSelectNeuralVoice: (NeuralVoiceOption) -> Unit = {},
+  onSelectBeat: (String) -> Unit = {},
+  onToggleRecord: () -> Unit = {},
+  onTogglePauseResume: () -> Unit = {},
+  onToggleBeatPlayback: (String?) -> Unit = {},
+  onRetakeBeat: (StoryBeat) -> Unit = {},
+  onSpeakTts: () -> Unit = {},
+  onBakeBeat: () -> Unit = {},
+  onBakeAllBeats: () -> Unit = {},
+  onEnrollOrOpenCloneStudio: () -> Unit = {},
+) {
+  val rec = uiState.recorderState
+  val selectedBeat = uiState.selectedBeat
+  val engineState = uiState.audioEngineState
+  val selectedBundleStatus = uiState.bundleReadiness[uiState.selectedVoice]
+  val clone = uiState.creatorCloneProfile
+
+  Scaffold(
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    containerColor = MaterialTheme.colorScheme.background,
+  ) { innerPadding ->
+    LazyColumn(
+      contentPadding = PaddingValues(
+        start = StudioSpacing.md,
+        end = StudioSpacing.md,
+        top = StudioSpacing.xs,
+        bottom = 96.dp,
+      ),
+      verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding)
+        .windowInsetsPadding(WindowInsets.statusBars),
+    ) {
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close voice recorder")
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Per-Beat Voice Booth", style = MaterialTheme.typography.titleLarge)
+            Text(
+              text = uiState.clip?.let { "${it.voicedBeatCount}/${it.beats.size} beats voiced · ${it.title}" }
+                ?: "Audio booth",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          when {
+            rec.isRecording && rec.isPaused -> Text(
+              text = "PAUSED",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioWarning,
+            )
+            rec.isRecording -> Text(
+              text = "LIVE REC",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioDanger,
+            )
+            (uiState.clip?.voicedBeatCount ?: 0) > 0 -> Text(
+              text = "${uiState.clip?.voicedBeatCount} takes",
+              style = MaterialTheme.typography.labelMedium,
+              color = StudioSuccess,
+            )
+          }
+        }
+      }
+
+      // Creator Voice Clone Status Strip (links directly to Clone Studio)
+      item {
+        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = StudioSpacing.md, vertical = StudioSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = if (clone.hasVoiceClone) {
+                  "Creator Voice Clone · ${String.format(Locale.US, "%.1f", clone.voiceRefDurationMs / 1000f)}s"
+                } else {
+                  "No Creator Voice Clone Yet"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+              )
+              Text(
+                text = if (uiState.hasNeuralSpeakerEncoder) {
+                  "ECAPA speaker encoder ready"
+                } else {
+                  "Manage sample in Clone Studio or bake beats below"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Text(
+              text = "Clone Studio",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier
+                .clickable(onClick = onOpenCloneStudio)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            )
+          }
+        }
+      }
+
+      // Live AudioRecord Console: Waveform + dB Level Meter + Pause/Resume/Stop
+      item {
+        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column {
+                Text(
+                  text = formatTimecode(rec.elapsedMs),
+                  style = MaterialTheme.typography.headlineMedium,
+                )
+                Text(
+                  text = selectedBeat?.let { "Active beat: ${it.orderIndex + 1}. ${it.role.displayTitle}" }
+                    ?: "PCM 16-bit · 44.1 kHz",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Column(horizontalAlignment = Alignment.End) {
+                Text(
+                  text = "${String.format(Locale.US, "%.1f", rec.currentDb)} dBFS",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = if (rec.currentDb > -6f) StudioDanger else MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = "44.1 kHz · Mono PCM",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+
+            AudioLevelMeterBar(
+              level = rec.currentAmplitude,
+              peakHold = rec.peakHoldAmplitude,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(12.dp)
+                .testTag("voice_level_meter"),
+            )
+
+            WaveformVisualizer(
+              amplitudes = rec.waveformHistory,
+              activeColor = when {
+                rec.isRecording && rec.isPaused -> StudioWarning
+                rec.isRecording -> StudioDanger
+                else -> MaterialTheme.colorScheme.primary
+              },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .testTag("voice_waveform_visualizer"),
+            )
+
+            rec.error?.let { err ->
+              Text(text = err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            uiState.statusMessage?.let { msg ->
+              Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Button(
+                onClick = onToggleRecord,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = if (rec.isRecording) StudioDanger else MaterialTheme.colorScheme.primary,
+                  contentColor = if (rec.isRecording) Color.White else MaterialTheme.colorScheme.onPrimary,
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                  .size(72.dp)
+                  .semantics {
+                    contentDescription = if (rec.isRecording) "Stop & Save" else "Record Beat"
+                  }
+                  .testTag("voice_record_toggle_button"),
+              ) {
+                Icon(
+                  imageVector = if (rec.isRecording) Icons.Rounded.Stop else Icons.Outlined.Mic,
+                  contentDescription = null,
+                  modifier = Modifier.size(30.dp),
+                )
+              }
+              if (rec.isRecording) {
+                ExpressiveOutlinedPillButton(
+                  text = if (rec.isPaused) "Resume" else "Pause",
+                  icon = if (rec.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                  onClick = onTogglePauseResume,
+                  modifier = Modifier.testTag("voice_pause_resume_button"),
+                )
+              } else {
+                val activeTakePath = selectedBeat?.voiceoverPath ?: uiState.clip?.voiceoverPath
+                val isPlayingThis = rec.isPlayingPreview && rec.playingPath == activeTakePath
+                ExpressiveOutlinedPillButton(
+                  text = if (isPlayingThis) "Stop" else "Play Take",
+                  icon = if (isPlayingThis) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                  enabled = !activeTakePath.isNullOrBlank(),
+                  onClick = { onToggleBeatPlayback(activeTakePath) },
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // Neural Voice Selector + Bake Beat + Voice All Beats + Clone Enrollment
+      item {
+        StudioHairlineCard(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Neural Voice", style = MaterialTheme.typography.titleMedium)
+                val subtitle = when (uiState.selectedVoice) {
+                  NeuralVoiceOption.SYSTEM_TTS -> "Built-in Android TTS synthesizer"
+                  NeuralVoiceOption.MING_3_0 -> if (selectedBundleStatus?.ready == true) {
+                    "Built-in studio voices · 44.1 kHz (${selectedBundleStatus.presentFiles}/${selectedBundleStatus.totalFiles} files)"
+                  } else {
+                    "Ming-3.0 missing ${selectedBundleStatus?.missingFiles?.size ?: 15} file(s)"
+                  }
+                  NeuralVoiceOption.QWEN3_TTS -> if (selectedBundleStatus?.ready == true) {
+                    "24 kHz neural TTS · ${if (uiState.hasNeuralSpeakerEncoder) "speaker encoder ready" else "bundled voice"}"
+                  } else {
+                    "Qwen3-TTS missing ${selectedBundleStatus?.missingFiles?.size ?: 1} file(s)"
+                  }
+                }
+                Text(
+                  text = subtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (engineState.isLoading || engineState.isSynthesizing || uiState.isSynthesizingTts || uiState.isEnrollingVoice) {
+                ExpressiveLoadingBadge(contained = false)
+              } else {
+                val (statusText, statusColor) = when {
+                  engineState.lastError != null -> "Error" to StudioDanger
+                  engineState.isReady -> "${engineState.backend.name} · ${String.format(Locale.US, "%.1f", engineState.sampleRateHz / 1000f)} kHz" to StudioSuccess
+                  else -> "Idle" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                  text = statusText,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = statusColor,
+                  modifier = Modifier.testTag("voice_audio_engine_status"),
+                )
+              }
+            }
+
+            ExpressiveButtonGroupSelector(
+              options = NeuralVoiceOption.entries,
+              selectedOption = uiState.selectedVoice,
+              labelProvider = { it.label },
+              onSelect = onSelectNeuralVoice,
+              testTagPrefix = "voice_neural_option",
+              modifier = Modifier.testTag("voice_neural_selector"),
+            )
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (engineState.isReady && engineState.activeBundleId != null) {
+                Text(
+                  text = "Loaded: ${engineState.activeBundleId}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioSuccess,
+                )
+              }
+              if (clone.hasVoiceClone) {
+                Text(
+                  text = "Voice Clone Ready",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = StudioInfo,
+                )
+              }
+            }
+
+            engineState.lastError?.let { engineErr ->
+              Text(
+                text = engineErr,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("voice_audio_engine_error"),
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              ExpressivePrimaryButton(
+                text = when {
+                  engineState.isLoading -> "Loading…"
+                  uiState.isSynthesizingTts || engineState.isSynthesizing -> "Rendering…"
+                  else -> "Bake Beat"
+                },
+                icon = Icons.Outlined.GraphicEq,
+                enabled = !uiState.isSynthesizingTts && !engineState.isLoading && !engineState.isSynthesizing && !rec.isRecording,
+                onClick = onBakeBeat,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("voice_bake_tts_button"),
+              )
+              ExpressiveOutlinedPillButton(
+                text = "Voice All ${uiState.clip?.beats?.size ?: 4}",
+                icon = Icons.Outlined.AutoAwesome,
+                enabled = !uiState.isSynthesizingTts && !engineState.isLoading && !engineState.isSynthesizing && !rec.isRecording,
+                onClick = onBakeAllBeats,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("voice_bake_all_button"),
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              ExpressiveOutlinedPillButton(
+                text = if (uiState.isSpeakingTts) "Stop TTS" else "Preview TTS",
+                icon = Icons.Outlined.RecordVoiceOver,
+                onClick = onSpeakTts,
+                modifier = Modifier.weight(1f),
+              )
+              ExpressiveOutlinedPillButton(
+                text = when {
+                  uiState.isEnrollingVoice -> "Saving…"
+                  !uiState.enrollableWavPath.isNullOrBlank() -> "Save as Clone"
+                  else -> "Open Clone Studio"
+                },
+                icon = Icons.Outlined.PersonPin,
+                enabled = !uiState.isEnrollingVoice && !rec.isRecording,
+                onClick = onEnrollOrOpenCloneStudio,
+                modifier = Modifier
+                  .weight(1.1f)
+                  .testTag("voice_enroll_reference_button"),
+              )
+            }
+          }
+        }
+      }
+
+      item {
+        Text("Per-Beat Teleprompter & Takes", style = MaterialTheme.typography.titleMedium)
+      }
+
+      items(uiState.clip?.beats.orEmpty(), key = { it.id }) { beat ->
+        val isSelected = selectedBeat?.id == beat.id
+        val isRecordingThisBeat = rec.isRecording && rec.activeBeatId == beat.id
+        val isPlayingThisBeat = rec.isPlayingPreview && rec.playingPath == beat.voiceoverPath && !beat.voiceoverPath.isNullOrBlank()
+        StudioHairlineCard(
+          onClick = { onSelectBeat(beat.id) },
+          containerColor = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+          } else {
+            MaterialTheme.colorScheme.surface
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("voice_beat_card_${beat.orderIndex}"),
+        ) {
+          Column(
+            modifier = Modifier.padding(StudioSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                modifier = Modifier.weight(1f),
+              ) {
+                Text(
+                  text = beat.role.displayTitle,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                  text = beat.headline,
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+              }
+              when {
+                isRecordingThisBeat -> Text(
+                  text = if (rec.isPaused) "Paused" else "Recording",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = StudioDanger,
+                )
+                !beat.voiceoverPath.isNullOrBlank() -> Text(
+                  text = "Saved WAV",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = StudioSuccess,
+                )
+                else -> Text(
+                  text = "No Take",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+
+            Text(text = beat.narration, style = MaterialTheme.typography.bodyLarge)
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.md),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (!beat.voiceoverPath.isNullOrBlank()) {
+                Row(
+                  modifier = Modifier
+                    .clickable { onToggleBeatPlayback(beat.voiceoverPath) }
+                    .padding(vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    if (isPlayingThisBeat) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = if (isPlayingThisBeat) "Stop" else "Play Beat",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+              Row(
+                modifier = Modifier
+                  .clickable { onRetakeBeat(beat) }
+                  .padding(vertical = 6.dp)
+                  .testTag("voice_retake_beat_${beat.orderIndex}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  Icons.Outlined.Refresh,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = if (beat.voiceoverPath != null) "Retake" else "Record Beat",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 @Composable

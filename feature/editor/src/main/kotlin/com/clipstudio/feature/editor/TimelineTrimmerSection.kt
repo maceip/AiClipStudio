@@ -3,6 +3,7 @@ package com.clipstudio.feature.editor
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -27,8 +28,6 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +53,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.clipstudio.core.designsystem.components.StatusPill
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -149,9 +147,10 @@ internal fun MultiTrackTimelineCard(
             modifier = Modifier.size(18.dp),
           )
           Text("Multi-Track Timeline", style = MaterialTheme.typography.titleMedium)
-          StatusPill(
+          Text(
             text = "${String.format(Locale.US, "%.1f", zoomScale)}x",
-            accentColor = primaryColor,
+            style = MaterialTheme.typography.labelMedium,
+            color = primaryColor,
           )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -182,68 +181,74 @@ internal fun MultiTrackTimelineCard(
         }
       }
 
-      // Precision editing controls: Trim Mode, Split, Ripple Delete, Zoom, Save
+      // Precision editing controls: Trim Mode, Split, Ripple Delete, Zoom, Save (zero chips/pills)
       LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         item {
-          FilterChip(
-            selected = isTrimHandleActive,
+          TimelineInlineAction(
+            icon = Icons.Outlined.ContentCut,
+            label = if (isTrimHandleActive) "Trimming" else "Trim Handles",
+            tint = if (isTrimHandleActive) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
             onClick = {
               haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               onSetTrimMode(!isTrimHandleActive)
             },
-            leadingIcon = { Icon(Icons.Outlined.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (isTrimHandleActive) "Trimming" else "Trim Handles") },
             modifier = Modifier.testTag("timeline_trim_mode_chip"),
           )
         }
         item {
-          AssistChip(
+          TimelineInlineAction(
+            icon = Icons.Outlined.ContentCut,
+            label = "Split",
+            tint = MaterialTheme.colorScheme.onSurface,
             onClick = {
               haptic.performHapticFeedback(HapticFeedbackType.LongPress)
               onSplitAtPlayhead()
             },
-            leadingIcon = { Icon(Icons.Outlined.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("Split") },
             modifier = Modifier.testTag("timeline_split_button"),
           )
         }
         item {
-          AssistChip(
+          val canDelete = selectedBeatId != null && beats.size > 1
+          TimelineInlineAction(
+            icon = Icons.Outlined.DeleteSweep,
+            label = "Ripple Del",
+            enabled = canDelete,
+            tint = if (canDelete) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
             onClick = {
               haptic.performHapticFeedback(HapticFeedbackType.LongPress)
               onRippleDeleteSelected()
             },
-            enabled = selectedBeatId != null && beats.size > 1,
-            leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("Ripple Del") },
             modifier = Modifier.testTag("timeline_ripple_delete_button"),
           )
         }
         item {
-          AssistChip(
-            onClick = { onZoomChange((zoomScale - 0.5f).coerceAtLeast(1f)) },
+          TimelineInlineAction(
+            icon = Icons.Outlined.ZoomOut,
+            label = "−",
             enabled = zoomScale > 1.05f,
-            leadingIcon = { Icon(Icons.Outlined.ZoomOut, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("−") },
+            tint = if (zoomScale > 1.05f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+            onClick = { onZoomChange((zoomScale - 0.5f).coerceAtLeast(1f)) },
           )
         }
         item {
-          AssistChip(
-            onClick = { onZoomChange((zoomScale + 0.5f).coerceAtMost(4f)) },
+          TimelineInlineAction(
+            icon = Icons.Outlined.ZoomIn,
+            label = "+",
             enabled = zoomScale < 3.95f,
-            leadingIcon = { Icon(Icons.Outlined.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("+") },
+            tint = if (zoomScale < 3.95f) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+            onClick = { onZoomChange((zoomScale + 0.5f).coerceAtMost(4f)) },
           )
         }
         if (hasUnsavedTrim) {
           item {
-            AssistChip(
+            TimelineInlineAction(
+              icon = Icons.Outlined.Check,
+              label = "Save Trim",
+              tint = StudioSuccess,
               onClick = onCommitTrim,
-              leadingIcon = { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Save Trim") },
               modifier = Modifier.testTag("editor_save_trim_button"),
             )
           }
@@ -558,34 +563,77 @@ internal fun MultiTrackTimelineCard(
         }
       }
 
-      // Frame-accurate nudge chips
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs)) {
+      // Frame-accurate nudge actions (zero chips)
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(StudioSpacing.md)) {
         item {
-          AssistChip(
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              onTrimChange(trimRange.startMs + frameStepMs * 3L, trimRange.endMs, true)
-            },
-            label = { Text("+3f In", style = MaterialTheme.typography.labelSmall) },
+          Text(
+            text = "+3f In",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+              .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onTrimChange(trimRange.startMs + frameStepMs * 3L, trimRange.endMs, true)
+              }
+              .padding(vertical = 6.dp, horizontal = 4.dp),
           )
         }
         item {
-          AssistChip(
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              onTrimChange(trimRange.startMs, trimRange.endMs - frameStepMs * 3L, true)
-            },
-            label = { Text("−3f Out", style = MaterialTheme.typography.labelSmall) },
+          Text(
+            text = "−3f Out",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+              .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onTrimChange(trimRange.startMs, trimRange.endMs - frameStepMs * 3L, true)
+              }
+              .padding(vertical = 6.dp, horizontal = 4.dp),
           )
         }
         item {
-          AssistChip(
-            onClick = { onTrimChange(0L, safeTotal, true) },
-            label = { Text("Reset Trim", style = MaterialTheme.typography.labelSmall) },
+          Text(
+            text = "Reset Trim",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+              .clickable { onTrimChange(0L, safeTotal, true) }
+              .padding(vertical = 6.dp, horizontal = 4.dp),
           )
         }
       }
     }
+  }
+}
+
+@Composable
+private fun TimelineInlineAction(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  tint: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+) {
+  Row(
+    modifier = modifier
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(enabled = enabled, onClick = onClick)
+      .padding(horizontal = 6.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = label,
+      tint = tint,
+      modifier = Modifier.size(16.dp),
+    )
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      color = tint,
+    )
   }
 }
 
