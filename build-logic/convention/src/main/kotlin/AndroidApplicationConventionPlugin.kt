@@ -14,6 +14,7 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
 
       extensions.configure<ApplicationExtension> {
         compileSdk = ClipStudioSdk.COMPILE_SDK
+        compileSdkMinor = ClipStudioSdk.COMPILE_SDK_MINOR
 
         defaultConfig {
           minSdk = ClipStudioSdk.MIN_SDK
