@@ -22,9 +22,29 @@
       --fg-muted: var(--muted-foreground, color-mix(in srgb, var(--text) 70%, var(--bg)));
       --danger: var(--error, var(--vscode-errorForeground, var(--color-text-danger, #ff6464)));
       --info: var(--link, var(--vscode-textLink-foreground, var(--color-text-info, #38bdf8)));
+      --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 100%), color-mix(in srgb, var(--bg) 18%, transparent);
+      --glass-menu-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.05) 100%), color-mix(in srgb, var(--bg) 68%, transparent);
+      --glass-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.10) 100%);
+      --glass-border: rgba(255, 255, 255, 0.24);
+      --glass-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.36),
+        inset 0 -0.5px 0 rgba(255, 255, 255, 0.10),
+        0 10px 28px rgba(0, 0, 0, 0.28);
+      --glass-filter: blur(18px) saturate(190%) brightness(1.05);
       --title-font: "Goldman", sans-serif;
       --sans: "Inter", sans-serif;
       --mono: "Inter", sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.24) 100%);
+      --glass-menu-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.62) 100%);
+      --glass-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.58) 100%);
+      --glass-border: rgba(15, 23, 42, 0.16);
+      --glass-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.90),
+        0 8px 24px rgba(15, 23, 42, 0.12);
+      --glass-filter: blur(18px) saturate(180%);
     }
 
     * { box-sizing: border-box; }
@@ -45,10 +65,17 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: color-mix(in srgb, var(--bg) 92%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    header.app-header::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background: color-mix(in srgb, var(--bg) 84%, transparent);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
-      border-bottom: 1px solid var(--border);
+      pointer-events: none;
     }
 
     .live-progress-line {
@@ -113,60 +140,119 @@
     .nav-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: flex-start;
       gap: 8px;
       border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
-      padding: 6px 0 7px;
+      padding: 5px 0 6px;
     }
 
-    .step-nav-wrap {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-      flex: 1;
+    .step-jump-dropdown {
+      position: relative;
+      display: inline-flex;
+      max-width: 100%;
     }
-
-    .glass-step-pills {
+    .step-jump-trigger {
       display: inline-flex;
       align-items: center;
-      gap: 2px;
-      height: 32px;
-      padding: 3px;
+      gap: 7px;
+      height: 29px;
+      max-width: 100%;
+      padding: 0 12px;
       border-radius: 999px;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 82%, transparent) 0%, color-mix(in srgb, var(--bg) 88%, transparent) 100%);
-      backdrop-filter: blur(22px) saturate(175%);
-      -webkit-backdrop-filter: blur(22px) saturate(175%);
-      border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 20%, transparent);
-      overflow-x: auto;
-      overflow-y: hidden;
-      scrollbar-width: none;
-      min-width: 0;
-      flex: 1;
+      background: var(--glass-bg);
+      backdrop-filter: var(--glass-filter);
+      -webkit-backdrop-filter: var(--glass-filter);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 150ms ease, transform 120ms ease;
     }
-    .glass-step-pills::-webkit-scrollbar { display: none; }
-    .glass-step-pills button {
-      height: 100%;
+    .step-jump-trigger:hover {
+      border-color: color-mix(in srgb, var(--accent) 48%, var(--glass-border));
+    }
+    .step-jump-trigger span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .step-jump-trigger svg {
+      width: 13px;
+      height: 13px;
+      color: var(--fg-muted);
+      flex-shrink: 0;
+      transition: transform 180ms ease;
+    }
+    .step-jump-dropdown.open .step-jump-trigger svg {
+      transform: rotate(180deg);
+    }
+    .step-jump-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      min-width: 220px;
+      max-width: min(320px, calc(100vw - 20px));
+      max-height: min(380px, 64vh);
+      overflow-y: auto;
+      padding: 5px;
+      border-radius: 16px;
+      background: var(--glass-menu-bg);
+      backdrop-filter: blur(24px) saturate(190%);
+      -webkit-backdrop-filter: blur(24px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+      transform-origin: top left;
+      pointer-events: none;
+      transition: opacity 150ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 100;
+    }
+    .step-jump-dropdown.open .step-jump-menu {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+    .step-jump-menu button {
+      display: flex;
+      align-items: center;
+      width: 100%;
       border: none;
       background: transparent;
       color: var(--fg-muted);
       font: inherit;
-      font-size: 11.5px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      padding: 0 12px;
-      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      padding: 6px 10px;
+      border-radius: 10px;
       cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-      transition: color 150ms ease, background 180ms ease, box-shadow 180ms ease;
+      transition: background 120ms ease, color 120ms ease;
     }
-    .glass-step-pills button:hover { color: var(--text); }
-    .glass-step-pills button.active {
+    .step-jump-menu button:hover {
       color: var(--text);
-      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 21%, transparent) 0%, color-mix(in srgb, var(--text) 10%, transparent) 100%);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 26%, transparent);
+      background: rgba(255, 255, 255, 0.09);
+    }
+    .step-jump-menu button.active {
+      color: var(--text);
+      font-weight: 700;
+      background: var(--glass-thumb-bg);
+    }
+
+    .icon-stop-btn {
+      color: var(--danger) !important;
+      background: color-mix(in srgb, var(--danger) 14%, transparent) !important;
+      border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent) !important;
+      border-radius: 50% !important;
+    }
+    .icon-stop-btn:hover {
+      background: color-mix(in srgb, var(--danger) 24%, transparent) !important;
     }
 
     .underline-tabs {
@@ -235,7 +321,7 @@
       padding: 18px 20px 88px;
     }
 
-    /* Floating Right-Edge Vertical Liquid Glass Tool Rail for VIEWS Tab */
+    /* Floating Right-Edge Vertical See-Through Liquid Glass Tool Rail for VIEWS Tab */
     .views-floating-rail {
       position: fixed;
       right: 8px;
@@ -247,13 +333,11 @@
       gap: 4px;
       padding: 7px 4px 6px;
       border-radius: 999px;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 84%, transparent) 0%, color-mix(in srgb, var(--bg) 90%, transparent) 100%);
-      backdrop-filter: blur(24px) saturate(180%);
-      -webkit-backdrop-filter: blur(24px) saturate(180%);
-      border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
-      box-shadow:
-        inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
-        0 10px 26px rgba(0, 0, 0, 0.38);
+      background: var(--glass-bg);
+      backdrop-filter: var(--glass-filter);
+      -webkit-backdrop-filter: var(--glass-filter);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
       transition: opacity 180ms ease, transform 180ms ease;
     }
     html[data-main-tab="draw"] .views-floating-rail,
@@ -467,6 +551,7 @@
       padding: 8px 0 40px;
       border-bottom: 1px solid var(--border);
       margin-bottom: 28px;
+      scroll-margin-top: calc(var(--header-h, 82px) + 8px);
     }
     section.step-section:last-child {
       border-bottom: none;
@@ -1188,10 +1273,11 @@
       gap: 3px;
       padding: 4px;
       border-radius: 999px;
-      background: color-mix(in srgb, var(--surface) 82%, transparent);
-      border: 1px solid var(--border);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      backdrop-filter: var(--glass-filter);
+      -webkit-backdrop-filter: var(--glass-filter);
     }
     .remote-hw-rail .icon-tool-tabs button {
       width: 28px;
@@ -1204,9 +1290,9 @@
       bottom: 10px;
     }
 
-    /* Unified Morphing Liquid Glass Pill -> Antigravity Composer Card Dock */
+    /* Unified Morphing See-Through Liquid Glass 3-Icon Pill -> Antigravity Composer Card Dock */
     .liquid-glass-dock {
-      --dock-target-w: 248px;
+      --dock-target-w: 152px;
       position: fixed;
       bottom: 12px;
       left: 50%;
@@ -1217,13 +1303,11 @@
       border-radius: 18px;
       display: flex;
       flex-direction: column;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 78%, transparent) 0%, color-mix(in srgb, var(--bg) 86%, transparent) 100%);
-      backdrop-filter: blur(26px) saturate(180%);
-      -webkit-backdrop-filter: blur(26px) saturate(180%);
-      border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
-      box-shadow:
-        inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
-        0 10px 28px rgba(0, 0, 0, 0.38);
+      background: var(--glass-bg);
+      backdrop-filter: var(--glass-filter);
+      -webkit-backdrop-filter: var(--glass-filter);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
       transition:
         width 260ms cubic-bezier(0.22, 1, 0.36, 1),
         padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -1232,15 +1316,16 @@
     }
     .liquid-glass-dock[data-active-tab="draw"],
     .liquid-glass-dock[data-active-tab="remote"] {
-      --dock-target-w: 282px;
+      --dock-target-w: 186px;
     }
     .liquid-glass-dock[data-composer="open"] {
       --dock-target-w: 452px;
       padding: 8px 8px 5px;
-      border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+      background: var(--glass-menu-bg);
+      border-color: color-mix(in srgb, var(--accent) 44%, var(--glass-border));
       box-shadow:
-        inset 0 1px 0 color-mix(in srgb, var(--text) 24%, transparent),
-        0 16px 38px rgba(0, 0, 0, 0.48);
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.38),
+        0 16px 38px rgba(0, 0, 0, 0.42);
     }
     .dock-composer-wrap {
       display: grid;
@@ -1333,8 +1418,8 @@
       left: 0;
       width: calc(100% / 3);
       border-radius: 14px;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 20%, transparent) 0%, color-mix(in srgb, var(--text) 9%, transparent) 100%);
-      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 26%, transparent);
+      background: var(--glass-thumb-bg);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
       transform: translate3d(0%, 0, 0);
       transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
       pointer-events: none;
@@ -1352,14 +1437,21 @@
       border: none;
       background: transparent;
       color: var(--fg-muted);
-      font: inherit;
-      font-size: 11.5px;
-      font-weight: 700;
-      letter-spacing: 0.055em;
-      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
       cursor: pointer;
       border-radius: 14px;
-      transition: color 160ms ease;
+      transition: color 160ms ease, transform 140ms ease;
+    }
+    .dock-tabs-track button svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+    }
+    .dock-tabs-track button:hover {
+      color: var(--text);
     }
     .dock-tabs-track button.active {
       color: var(--text);
@@ -1428,8 +1520,8 @@
       padding-bottom: 5px;
     }
     html[data-browser-host="antigravity"] .brand h1 {
-      font-size: clamp(15px, 4.35vw, 20.5px);
-      letter-spacing: 0.048em;
+      font-size: clamp(13.8px, 4.0vw, 19.5px);
+      letter-spacing: 0.04em;
     }
     html[data-browser-host="antigravity"] .global-actions {
       gap: 4px;
@@ -1446,24 +1538,13 @@
       height: 28px;
     }
     html[data-browser-host="antigravity"] .nav-row {
-      gap: 5px;
+      gap: 6px;
       padding: 4px 0 6px;
     }
-    html[data-browser-host="antigravity"] .glass-step-pills {
-      height: 29px;
-      padding: 2.5px;
-    }
-    html[data-browser-host="antigravity"] .glass-step-pills button {
-      font-size: 11px;
+    html[data-browser-host="antigravity"] .step-jump-trigger {
+      height: 27px;
+      font-size: 11.5px;
       padding: 0 10px;
-    }
-    html[data-browser-host="antigravity"] .step-nav-wrap {
-      gap: 3px;
-    }
-    html[data-browser-host="antigravity"] #prevStepBtn,
-    html[data-browser-host="antigravity"] #nextStepBtn {
-      padding: 3px 4px;
-      font-size: 12px;
     }
     html[data-browser-host="antigravity"] .underline-tabs {
       gap: 10px;
@@ -1550,22 +1631,22 @@
       margin-bottom: 8px;
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock {
-      --dock-target-w: 218px;
+      --dock-target-w: 140px;
       bottom: 8px;
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock[data-active-tab="draw"],
     html[data-browser-host="antigravity"] .liquid-glass-dock[data-active-tab="remote"] {
-      --dock-target-w: 250px;
+      --dock-target-w: 172px;
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock[data-composer="open"] {
       --dock-target-w: 440px;
     }
     html[data-browser-host="antigravity"] .dock-bar-row {
-      height: 27px;
+      height: 28px;
     }
-    html[data-browser-host="antigravity"] .dock-tabs-track button {
-      font-size: 10.5px;
-      padding: 0 9px;
+    html[data-browser-host="antigravity"] .dock-tabs-track button svg {
+      width: 15px;
+      height: 15px;
     }
     html[data-browser-host="antigravity"] #remotePane .pane-inner {
       padding: 3px 6px 45px;
@@ -1606,18 +1687,23 @@
               <path d="M2.5 5C2.5 4.17 3.17 3.5 4 3.5H7.2L8.8 5.2H14C14.83 5.2 15.5 5.87 15.5 6.7V13.5C15.5 14.33 14.83 15 14 15H4C3.17 15 2.5 14.33 2.5 13.5V5Z" />
             </svg>
           </button>
-          <button id="cancelAgentBtn" class="btn btn-danger" type="button" style="display:none;">Stop</button>
+          <button id="cancelAgentBtn" class="icon-action-btn icon-stop-btn" type="button" style="display:none;" aria-label="Stop active turn" title="Stop active turn">
+            <svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+              <rect x="5.2" y="5.2" width="7.6" height="7.6" rx="1.5" />
+            </svg>
+          </button>
         </div>
       </div>
 
       <div class="nav-row" id="viewsNavRow">
-        <div class="step-nav-wrap">
-          <button id="prevStepBtn" class="btn btn-text" type="button" title="Previous screen">←</button>
-          <nav class="glass-step-pills" id="stepJumpTabs" aria-label="Journey screens"></nav>
-          <button id="nextStepBtn" class="btn btn-text" type="button" title="Next screen">→</button>
-        </div>
-        <div class="underline-tabs">
-          <button id="toggleAllStepsBtn" type="button">All 12</button>
+        <div class="step-jump-dropdown" id="stepJumpDropdown">
+          <button type="button" class="step-jump-trigger" id="stepJumpTrigger" aria-haspopup="listbox" aria-expanded="false">
+            <span id="stepJumpCurrentLabel">1. First Load</span>
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 7.2L9 11.2L13 7.2" />
+            </svg>
+          </button>
+          <div class="step-jump-menu" id="stepJumpMenu" role="listbox"></div>
         </div>
       </div>
     </div>
@@ -1668,8 +1754,10 @@
     <div class="icon-tool-tabs">
       <button type="button" id="paneModeBtn" aria-label="Toggle 2-up or single screen" title="Toggle 2-up / single screen">
         <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="2.2" y="3" width="5.8" height="12" rx="1.4" />
-          <rect x="10" y="3" width="5.8" height="12" rx="1.4" />
+          <path d="M3 6.2V3H6.2" />
+          <path d="M11.8 3H15V6.2" />
+          <path d="M15 11.8V15H11.8" />
+          <path d="M6.2 15H3V11.8" />
         </svg>
       </button>
     </div>
@@ -1872,9 +1960,28 @@
     <div class="dock-bar-row">
       <div class="dock-tabs-track">
         <div class="liquid-glass-thumb"></div>
-        <button type="button" data-main-tab="views" class="active">VIEWS</button>
-        <button type="button" data-main-tab="draw">DRAW</button>
-        <button type="button" data-main-tab="remote">REMOTE</button>
+        <!-- Views: Side-by-side cards icon -->
+        <button type="button" data-main-tab="views" class="active" aria-label="Views" title="Views">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.2" y="2.8" width="5.6" height="12.4" rx="1.5" />
+            <rect x="10.2" y="2.8" width="5.6" height="12.4" rx="1.5" />
+          </svg>
+        </button>
+        <!-- Draw: Pen nib icon -->
+        <button type="button" data-main-tab="draw" aria-label="Draw" title="Draw">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.9 2.6L15.4 5.1L6.1 14.4L2.6 15.4L3.6 11.9L12.9 2.6Z" />
+            <path d="M10.8 4.7L13.3 7.2" />
+          </svg>
+        </button>
+        <!-- Remote: Smartphone icon -->
+        <button type="button" data-main-tab="remote" aria-label="Remote" title="Remote">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4.6" y="1.8" width="8.8" height="14.4" rx="1.9" />
+            <path d="M7.8 3.9H10.2" />
+            <path d="M7.5 13.8H10.5" />
+          </svg>
+        </button>
       </div>
       <div class="dock-compose-slot">
         <button type="button" id="dockComposerToggleBtn" class="dock-compose-trigger" aria-label="Open composer" title="Type or send note">
@@ -2399,17 +2506,23 @@
     function wireAndHydratePreviewImages(container) {
       if (!container) return;
       const forceFetch = needsAuthenticatedBlobHydration();
-      container.querySelectorAll("img.preview-img").forEach((img) => {
-        if (forceFetch) {
-          hydrateSinglePreviewImg(img);
-        } else {
+      const imgs = Array.from(container.querySelectorAll("img.preview-img"));
+      if (forceFetch) {
+        (async () => {
+          const batchSize = 4;
+          for (let i = 0; i < imgs.length; i += batchSize) {
+            await Promise.all(imgs.slice(i, i + batchSize).map((im) => hydrateSinglePreviewImg(im)));
+          }
+        })();
+      } else {
+        imgs.forEach((img) => {
           img.addEventListener("error", () => {
             if (img.dataset.hydratedFallback === "1") return;
             img.dataset.hydratedFallback = "1";
             hydrateSinglePreviewImg(img);
           }, { once: true });
-        }
-      });
+        });
+      }
     }
 
     function getAnnotations(stepId, side) {
@@ -2756,50 +2869,68 @@
     // Clean 2-Up Step Navigation & Rendering
     // ========================================================================
 
-    function selectStep(index) {
+    function syncStepJumpLabel(index) {
+      const step = appState.steps[index];
+      const lbl = document.getElementById("stepJumpCurrentLabel");
+      if (step && lbl) {
+        lbl.textContent = `${step.step}. ${step.shortTitle}`;
+      }
+      const menu = document.getElementById("stepJumpMenu");
+      if (menu) {
+        menu.querySelectorAll("button[data-step-jump]").forEach((b, idx) => {
+          b.classList.toggle("active", idx === index);
+        });
+      }
+    }
+
+    let programmaticScrollUntil = 0;
+
+    function selectStep(index, smoothScroll = true) {
       if (index < 0 || index >= appState.steps.length) return;
       appState.selectedIndex = index;
-      appState.showAllSteps = false;
-      renderNavigationTabs();
-      renderDetailSections();
-      window.scrollTo({ top: 0, behavior: "instant" });
+      syncStepJumpLabel(index);
+      const wrap = document.getElementById("stepJumpDropdown");
+      const trig = document.getElementById("stepJumpTrigger");
+      if (wrap) wrap.classList.remove("open");
+      if (trig) trig.setAttribute("aria-expanded", "false");
+      const step = appState.steps[index];
+      const targetSec = step ? document.getElementById(`step_${step.id}`) : null;
+      if (targetSec) {
+        programmaticScrollUntil = performance.now() + 700;
+        const headerEl = document.querySelector("header.app-header");
+        const headerH = headerEl ? headerEl.getBoundingClientRect().height : 82;
+        const targetTop = Math.max(0, window.scrollY + targetSec.getBoundingClientRect().top - headerH - 6);
+        window.scrollTo({ top: targetTop, behavior: smoothScroll ? "smooth" : "instant" });
+      }
     }
 
     function renderNavigationTabs() {
-      const nav = document.getElementById("stepJumpTabs");
-      nav.innerHTML = "";
+      const menu = document.getElementById("stepJumpMenu");
+      if (!menu) return;
+      menu.innerHTML = "";
       appState.steps.forEach((step, idx) => {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.dataset.stepTab = step.id;
-        btn.textContent = step.shortTitle;
-        if (!appState.showAllSteps && idx === appState.selectedIndex) {
+        btn.role = "option";
+        btn.dataset.stepJump = step.id;
+        btn.textContent = `${step.step}. ${step.shortTitle}`;
+        if (idx === appState.selectedIndex) {
           btn.classList.add("active");
         }
-        btn.addEventListener("click", () => selectStep(idx));
-        nav.appendChild(btn);
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectStep(idx, true);
+        });
+        menu.appendChild(btn);
       });
-      const activeTabBtn = nav.querySelector("button.active");
-      if (activeTabBtn && typeof activeTabBtn.scrollIntoView === "function") {
-        activeTabBtn.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
-      }
-
-      document.getElementById("prevStepBtn").disabled = appState.showAllSteps || appState.selectedIndex <= 0;
-      document.getElementById("nextStepBtn").disabled = appState.showAllSteps || appState.selectedIndex >= appState.steps.length - 1;
-      const allBtn = document.getElementById("toggleAllStepsBtn");
-      allBtn.classList.toggle("active", appState.showAllSteps);
-      allBtn.textContent = appState.showAllSteps ? "Single" : `All ${appState.steps.length}`;
+      syncStepJumpLabel(appState.selectedIndex);
     }
 
     function renderDetailSections() {
       const root = document.getElementById("detailSectionsContainer");
       root.innerHTML = "";
 
-      const visibleSteps = appState.showAllSteps
-        ? appState.steps
-        : [appState.steps[appState.selectedIndex]].filter(Boolean);
-
-      visibleSteps.forEach((step) => {
+      appState.steps.forEach((step) => {
         const sec = document.createElement("section");
         sec.className = "step-section";
         sec.id = `step_${step.id}`;
@@ -3315,29 +3446,36 @@
     // Global Toolbar Wiring & Bootstrap
     // ========================================================================
 
-    document.getElementById("prevStepBtn").addEventListener("click", () => {
-      if (appState.selectedIndex > 0) selectStep(appState.selectedIndex - 1);
+    const stepJumpWrap = document.getElementById("stepJumpDropdown");
+    const stepJumpTrig = document.getElementById("stepJumpTrigger");
+    stepJumpTrig.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !stepJumpWrap.classList.contains("open");
+      stepJumpWrap.classList.toggle("open", willOpen);
+      stepJumpTrig.setAttribute("aria-expanded", willOpen ? "true" : "false");
     });
 
-    document.getElementById("nextStepBtn").addEventListener("click", () => {
-      if (appState.selectedIndex < appState.steps.length - 1) selectStep(appState.selectedIndex + 1);
-    });
-
-    document.getElementById("toggleAllStepsBtn").addEventListener("click", () => {
-      appState.showAllSteps = !appState.showAllSteps;
-      renderNavigationTabs();
-      renderDetailSections();
-    });
-
-    window.addEventListener("keydown", (e) => {
-      const tag = (e.target && e.target.tagName || "").toLowerCase();
-      if (tag === "textarea" || tag === "input") return;
-      if (!appState.showAllSteps && e.key === "ArrowLeft" && appState.selectedIndex > 0) {
-        selectStep(appState.selectedIndex - 1);
-      } else if (!appState.showAllSteps && e.key === "ArrowRight" && appState.selectedIndex < appState.steps.length - 1) {
-        selectStep(appState.selectedIndex + 1);
-      }
-    });
+    let scrollTickPending = false;
+    window.addEventListener("scroll", () => {
+      if (appState.mainTab !== "views" || scrollTickPending || performance.now() < programmaticScrollUntil) return;
+      scrollTickPending = true;
+      requestAnimationFrame(() => {
+        scrollTickPending = false;
+        const headerEl = document.querySelector("header.app-header");
+        const threshold = (headerEl ? headerEl.getBoundingClientRect().bottom : 84) + 36;
+        let bestIdx = 0;
+        for (let i = 0; i < appState.steps.length; i++) {
+          const sec = document.getElementById(`step_${appState.steps[i].id}`);
+          if (sec && sec.getBoundingClientRect().top <= threshold) {
+            bestIdx = i;
+          }
+        }
+        if (bestIdx !== appState.selectedIndex) {
+          appState.selectedIndex = bestIdx;
+          syncStepJumpLabel(bestIdx);
+        }
+      });
+    }, { passive: true });
 
     document.getElementById("annoToolTabs").querySelectorAll("button").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -3879,6 +4017,10 @@
       if (!drawShapeWrap.contains(e.target)) drawShapePopover.classList.remove("open");
       if (!drawLayerWrap.contains(e.target)) drawLayerPopover.classList.remove("open");
       if (!cogWrap.contains(e.target)) cogDrawer.classList.remove("open");
+      if (stepJumpWrap && !stepJumpWrap.contains(e.target)) {
+        stepJumpWrap.classList.remove("open");
+        stepJumpTrig.setAttribute("aria-expanded", "false");
+      }
       const dock = document.getElementById("bottomGlassDock");
       const dockInp = document.getElementById("dockComposerInput");
       if (dock && dock.dataset.composer === "open" && !dock.contains(e.target) && (!dockInp || !dockInp.value.trim())) {
@@ -3893,6 +4035,10 @@
         drawShapePopover.classList.remove("open");
         drawLayerPopover.classList.remove("open");
         cogDrawer.classList.remove("open");
+        if (stepJumpWrap) {
+          stepJumpWrap.classList.remove("open");
+          stepJumpTrig.setAttribute("aria-expanded", "false");
+        }
         setDockComposerOpen(false);
       }
     });
@@ -3908,6 +4054,7 @@
     // ========================================================================
 
     const THEME_SESSION_KEY = "human_review_host_theme_v1";
+    let hasReceivedLiveHostTheme = false;
 
     function detectComputedThemePolarity() {
       const body = document.body;
@@ -4019,10 +4166,12 @@
         if (!d || typeof d !== "object") return;
         // 1. Official Antigravity Sidecar theme-change message
         if (d.type === "theme-change" && d.payload && d.payload.cssVariables) {
+          hasReceivedLiveHostTheme = true;
           applyThemeVariablesMap(d.payload.cssVariables, null, true);
         }
         // 2. MCP Apps JSON-RPC ui/notifications/host-context-changed
         if (d.jsonrpc === "2.0" && d.method === "ui/notifications/host-context-changed" && d.params) {
+          hasReceivedLiveHostTheme = true;
           const vars = (d.params.styles && d.params.styles.variables) || {};
           applyThemeVariablesMap(vars, d.params.theme || null, true);
         }
@@ -4731,7 +4880,7 @@
           if (data.serverPort) appState.serverPort = Number(data.serverPort);
           appState.isSidecar = Boolean(data.isSidecar);
           if (data.detectedHostHint) appState.serverHostHint = data.detectedHostHint;
-          if (data.syncedTheme && (!window.parent || window.parent === window)) {
+          if (data.syncedTheme && !hasReceivedLiveHostTheme && (!window.parent || window.parent === window)) {
             applySyncedServerThemePayload(data.syncedTheme);
           }
           appState.projectName = data.projectName || "";

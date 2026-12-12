@@ -153,11 +153,11 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             # Toggle 1-Up zoom button in embedded mode & flip Current -> Proposed
             emb_page.locator("#paneModeBtn").click()
             assert emb_page.evaluate("document.documentElement.dataset.paneMode") == "single"
-            assert emb_page.locator(".render-pane.current-pane").is_visible()
-            assert not emb_page.locator(".render-pane.proposed-pane").is_visible()
+            assert emb_page.locator(".render-pane.current-pane").first.is_visible()
+            assert not emb_page.locator(".render-pane.proposed-pane").first.is_visible()
             emb_page.locator('#singleSideTabs button[data-view-side="proposed"]').click()
-            assert emb_page.locator(".render-pane.proposed-pane").is_visible()
-            assert not emb_page.locator(".render-pane.current-pane").is_visible()
+            assert emb_page.locator(".render-pane.proposed-pane").first.is_visible()
+            assert not emb_page.locator(".render-pane.current-pane").first.is_visible()
 
             # Check DRAW tab in narrow embedded browser has zero horizontal overflow & unclipped upward color pop-up
             emb_page.locator('#bottomGlassDock button[data-main-tab="draw"]').click()
@@ -195,8 +195,6 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-        if saved_rt is not None:
-            rt_file.write_text(saved_rt, encoding="utf-8")
 
 
 def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> None:
@@ -294,54 +292,94 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             page.wait_for_timeout(140)
             assert page.evaluate("document.documentElement.dataset.theme") == "dark"
 
-            # Verify --muted surface token never turns muted text 6.8% transparent, AND sidecar preview images hydrate cleanly!
+            # Verify --muted surface token never dims icons/text, see-through Liquid Glass transparency, jump dropdown, & sidecar PNGs!
             page.wait_for_function(
                 """() => {
                     const imgs = Array.from(document.querySelectorAll('#viewsPane img.preview-img'));
-                    return imgs.length >= 2 && imgs.every(i => i.complete && i.naturalWidth > 200);
+                    return imgs.length === 24 && imgs.every(i => i.complete && i.naturalWidth > 200);
                 }""",
-                timeout=10_000,
+                timeout=15_000,
             )
             views_sidecar_check = page.evaluate(
-                """() => {
+                r"""() => {
+                    const parseAlpha = (csStr) => {
+                      if (!csStr || csStr === 'transparent') return 0;
+                      const slash = /\/\s*([\d.]+)\s*\)/.exec(csStr);
+                      if (slash) return Number(slash[1]);
+                      const rgba = /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(csStr);
+                      return rgba ? Number(rgba[1]) : 1;
+                    };
                     const drawTabColor = getComputedStyle(document.querySelector('#bottomGlassDock button[data-main-tab="draw"]')).color;
-                    const stepPills = document.getElementById('stepJumpTabs');
-                    const pillsCs = getComputedStyle(stepPills);
-                    const firstStepText = stepPills.querySelector('button').textContent.trim();
+                    const jumpTrig = document.getElementById('stepJumpTrigger');
+                    const jumpCs = getComputedStyle(jumpTrig);
                     const rail = document.getElementById('viewsFloatingToolRail');
                     const railCs = getComputedStyle(rail);
                     const railRect = rail.getBoundingClientRect();
+                    const dock = document.getElementById('bottomGlassDock');
+                    const dockCs = getComputedStyle(dock);
+                    const h1 = document.getElementById('panelTitle');
                     const imgs = Array.from(document.querySelectorAll('#viewsPane img.preview-img'));
                     return {
                       drawTabColor,
-                      pillsBlur: pillsCs.backdropFilter || pillsCs.webkitBackdropFilter || '',
-                      firstStepText,
+                      hasPrevBtn: Boolean(document.getElementById('prevStepBtn')),
+                      hasNextBtn: Boolean(document.getElementById('nextStepBtn')),
+                      hasToggleSingleBtn: Boolean(document.getElementById('toggleAllStepsBtn')),
+                      hasOldStepTabs: Boolean(document.getElementById('stepJumpTabs')),
+                      jumpLabel: document.getElementById('stepJumpCurrentLabel').textContent.trim(),
+                      jumpMenuCount: document.querySelectorAll('#stepJumpMenu button[data-step-jump]').length,
+                      jumpBlur: jumpCs.backdropFilter || jumpCs.webkitBackdropFilter || '',
                       railPos: railCs.position,
                       railRightGap: window.innerWidth - railRect.right,
+                      railBlur: railCs.backdropFilter || railCs.webkitBackdropFilter || '',
+                      railBgAlpha: parseAlpha(railCs.backgroundColor),
+                      dockBlur: dockCs.backdropFilter || dockCs.webkitBackdropFilter || '',
+                      dockBgAlpha: parseAlpha(dockCs.backgroundColor),
+                      stopText: document.getElementById('cancelAgentBtn').textContent.trim(),
+                      titleClipped: h1.scrollWidth > h1.clientWidth,
                       hasOldViewsToolbar: Boolean(document.querySelector('#viewsPane .anno-toolbar')),
-                      allImgsLoaded: imgs.every(i => i.complete && i.naturalWidth > 200),
+                      allImgsLoaded: imgs.length === 24 && imgs.every(i => i.complete && i.naturalWidth > 200),
                       usesDataUrlInSidecar: imgs.every(i => i.src.startsWith('data:image/')),
                     };
                 }"""
             )
             assert "0.068" not in views_sidecar_check["drawTabColor"], f"--muted collision leaked into text color: {views_sidecar_check}"
-            assert "blur" in views_sidecar_check["pillsBlur"], f"Expected Liquid Glass step pill bar: {views_sidecar_check}"
-            assert views_sidecar_check["firstStepText"] == "First Load", f"Step pills must omit '1. ' prefix: {views_sidecar_check}"
-            assert views_sidecar_check["railPos"] == "fixed" and views_sidecar_check["railRightGap"] <= 16, (
-                f"Expected floating right-edge vertical tool rail: {views_sidecar_check}"
+            assert not views_sidecar_check["hasPrevBtn"] and not views_sidecar_check["hasNextBtn"], "← / → arrows must be removed"
+            assert not views_sidecar_check["hasToggleSingleBtn"] and not views_sidecar_check["hasOldStepTabs"], (
+                "Old horizontal step tabs and 'Single' toggle must be removed"
+            )
+            assert views_sidecar_check["jumpLabel"] == "1. First Load" and views_sidecar_check["jumpMenuCount"] == 12
+            assert "blur" in views_sidecar_check["jumpBlur"]
+            assert views_sidecar_check["railPos"] == "fixed" and views_sidecar_check["railRightGap"] <= 16
+            assert "blur" in views_sidecar_check["railBlur"] and views_sidecar_check["railBgAlpha"] <= 0.35, (
+                f"Sliding vertical tool rail must be see-through Liquid Glass (alpha <= 0.35): {views_sidecar_check}"
+            )
+            assert "blur" in views_sidecar_check["dockBlur"] and views_sidecar_check["dockBgAlpha"] <= 0.35, (
+                f"Bottom app bar must be see-through Liquid Glass (alpha <= 0.35): {views_sidecar_check}"
+            )
+            assert views_sidecar_check["stopText"] == "" and not views_sidecar_check["titleClipped"], (
+                f"Stop button must be icon-only and HUMAN REVIEW PANEL title must not truncate: {views_sidecar_check}"
             )
             assert not views_sidecar_check["hasOldViewsToolbar"], "Horizontal #viewsPane .anno-toolbar must be removed"
             assert views_sidecar_check["allImgsLoaded"] and views_sidecar_check["usesDataUrlInSidecar"], (
                 f"Sidecar preview images must hydrate via window.sidecar.fetch data URLs without breaking: {views_sidecar_check}"
             )
 
-            # 3. Verify unified morphing Liquid Glass dock (VIEWS · DRAW · REMOTE + ⌨) & vendored @limrun/ui core
+            # 3. Verify unified morphing see-through Liquid Glass dock uses 3 icons (zero text labels) & vendored @limrun/ui core
             assert page.locator("#remoteTextForm").count() == 0, "Detached #remoteTextForm must be merged into #bottomGlassDock"
             assert page.locator("#drawCommentForm").count() == 0, "Detached #drawCommentForm must be merged into #bottomGlassDock"
-            tabs = page.evaluate(
-                "Array.from(document.querySelectorAll('#bottomGlassDock button[data-main-tab]')).map(b => b.textContent.trim())"
+            dock_icons = page.evaluate(
+                """() => Array.from(document.querySelectorAll('#bottomGlassDock button[data-main-tab]')).map(b => ({
+                    tab: b.dataset.mainTab,
+                    text: b.textContent.trim(),
+                    svgCount: b.querySelectorAll('svg').length,
+                    aria: b.getAttribute('aria-label'),
+                }))"""
             )
-            assert tabs == ["VIEWS", "DRAW", "REMOTE"]
+            assert dock_icons == [
+                {"tab": "views", "text": "", "svgCount": 1, "aria": "Views"},
+                {"tab": "draw", "text": "", "svgCount": 1, "aria": "Draw"},
+                {"tab": "remote", "text": "", "svgCount": 1, "aria": "Remote"},
+            ], f"Bottom Liquid Glass dock must use 3 icon-only tabs: {dock_icons}"
             assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
             has_limrun_fn = page.evaluate(
                 "import('./vendor/limrun-core.mjs').then(m => typeof m.createDeviceStream === 'function')"
@@ -475,6 +513,15 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
     )
     try:
         wait_for_server(BASE_URL)
+        urllib.request.urlopen(
+            urllib.request.Request(
+                f"{BASE_URL}/api/draw",
+                data=b'{"items":[]}',
+                headers={"Content-Type": "application/json"},
+                method="PUT",
+            ),
+            timeout=5,
+        ).read()
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -533,8 +580,7 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             assert pop_metrics["popTop"] >= 0, f"Upward color palette must not clip off top of viewport: {pop_metrics}"
             page.locator('#colorPalette .color-dot[data-color="#FF5E5B"]').click()
 
-            # 3. Verify all 24 Compose Previews load cleanly & Proposed Fix block uses blurred bottom band (zero left bar)
-            page.locator("#toggleAllStepsBtn").click()
+            # 3. Verify all 24 Compose Previews load cleanly in continuous scroll & jump dropdown scrolls to Step 6
             page.wait_for_function(
                 """() => {
                     const imgs = Array.from(document.querySelectorAll('section.step-section img.preview-img'));
@@ -542,7 +588,10 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
                 }""",
                 timeout=15_000,
             )
-            page.locator('#stepJumpTabs button[data-step-tab="06_talking_avatar"]').click()
+            page.locator("#stepJumpTrigger").click()
+            page.locator('#stepJumpMenu button[data-step-jump="06_talking_avatar"]').click()
+            page.wait_for_timeout(300)
+            assert page.locator("#stepJumpCurrentLabel").inner_text().strip().startswith("6.")
 
             band_metrics = page.evaluate(
                 """() => {
@@ -680,7 +729,8 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             # Slide back to VIEWS via Liquid Glass bottom bar & verify live SSE preview hot-swap without page refresh
             page.locator('#bottomGlassDock button[data-main-tab="views"]').click()
             page.wait_for_timeout(420)
-            page.locator('#stepJumpTabs button[data-step-tab="01_first_load"]').click()
+            page.locator("#stepJumpTrigger").click()
+            page.locator('#stepJumpMenu button[data-step-jump="01_first_load"]').click()
             page.evaluate("window.__noReloadSentinel = 'alive_without_refresh';")
             img_locator = page.locator('section#step_01_first_load .stage-wrap[data-side="current"] img.preview-img')
             old_src = img_locator.get_attribute("src") or ""
@@ -718,5 +768,3 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-        if saved_rt is not None:
-            rt_file.write_text(saved_rt, encoding="utf-8")

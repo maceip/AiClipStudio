@@ -1057,6 +1057,7 @@ class AntigravityReviewEngine:
         self._turn_lock = asyncio.Lock()
         self._agent_cm: Agent | None = None
         self._agent: Agent | None = None
+        self._active_task: asyncio.Task[Any] | None = None
         self.active_response: types.ChatResponse | None = None
         self.active_step_id: str | None = None
         self.auth_mode: str = "uninitialized"
@@ -1156,11 +1157,19 @@ class AntigravityReviewEngine:
             self._agent = None
 
     async def cancel_active_turn(self) -> bool:
+        cancelled = False
         resp = self.active_response
         if resp is not None:
-            await resp.cancel()
-            return True
-        return False
+            with contextlib.suppress(Exception):
+                await resp.cancel()
+            cancelled = True
+        task = self._active_task
+        if task is not None and not task.done():
+            task.cancel()
+            cancelled = True
+        self.active_response = None
+        self.active_step_id = None
+        return cancelled
 
     async def run_comment_turn(
         self,
@@ -1173,6 +1182,7 @@ class AntigravityReviewEngine:
         comment_id = comment_record["id"]
 
         async with self._turn_lock:
+            self._active_task = asyncio.current_task()
             self.active_step_id = step_id
             kt_mtime_before = latest_kotlin_mtime_ns()
             await event_bus.publish(
@@ -1254,68 +1264,69 @@ class AntigravityReviewEngine:
             rerender_called = False
 
             try:
-                response = await agent.chat(prompt_content)
-                self.active_response = response
-                async for chunk in response.chunks:
-                    if isinstance(chunk, types.Thought):
-                        thoughts_buf.append(chunk.text)
-                        await event_bus.publish(
-                            "agent_event",
-                            {
-                                "kind": "thought",
-                                "stepId": step_id,
-                                "commentId": comment_id,
-                                "delta": chunk.text,
-                            },
-                        )
-                    elif isinstance(chunk, types.ToolCall):
-                        t_name = str(chunk.name.value if hasattr(chunk.name, "value") else chunk.name)
-                        if t_name == "rerender_compose_previews":
-                            rerender_called = True
-                        compact_args = _summarize_tool_args(chunk.args or {})
-                        ev = {"id": chunk.id or uuid.uuid4().hex[:8], "tool": t_name, "args": compact_args, "status": "running"}
-                        tool_events.append(ev)
-                        await event_bus.publish(
-                            "agent_event",
-                            {
-                                "kind": "tool_call",
-                                "stepId": step_id,
-                                "commentId": comment_id,
-                                "toolId": ev["id"],
-                                "tool": t_name,
-                                "args": compact_args,
-                            },
-                        )
-                    elif isinstance(chunk, types.ToolResult):
-                        t_name = str(chunk.name.value if hasattr(chunk.name, "value") else chunk.name)
-                        summary = _summarize_tool_result(chunk.error if chunk.error else chunk.result)
-                        for ev in reversed(tool_events):
-                            if ev["tool"] == t_name and ev["status"] == "running":
-                                ev["status"] = "error" if chunk.error else "done"
-                                ev["result"] = summary
-                                break
-                        await event_bus.publish(
-                            "agent_event",
-                            {
-                                "kind": "tool_result",
-                                "stepId": step_id,
-                                "commentId": comment_id,
-                                "tool": t_name,
-                                "isError": bool(chunk.error),
-                                "summary": summary,
-                            },
-                        )
-                    elif isinstance(chunk, types.Text):
-                        text_buf.append(chunk.text)
-                        await event_bus.publish(
-                            "agent_event",
-                            {
-                                "kind": "text",
-                                "stepId": step_id,
-                                "commentId": comment_id,
-                                "delta": chunk.text,
-                            },
-                        )
+                async with asyncio.timeout(120.0):
+                    response = await agent.chat(prompt_content)
+                    self.active_response = response
+                    async for chunk in response.chunks:
+                        if isinstance(chunk, types.Thought):
+                            thoughts_buf.append(chunk.text)
+                            await event_bus.publish(
+                                "agent_event",
+                                {
+                                    "kind": "thought",
+                                    "stepId": step_id,
+                                    "commentId": comment_id,
+                                    "delta": chunk.text,
+                                },
+                            )
+                        elif isinstance(chunk, types.ToolCall):
+                            t_name = str(chunk.name.value if hasattr(chunk.name, "value") else chunk.name)
+                            if t_name == "rerender_compose_previews":
+                                rerender_called = True
+                            compact_args = _summarize_tool_args(chunk.args or {})
+                            ev = {"id": chunk.id or uuid.uuid4().hex[:8], "tool": t_name, "args": compact_args, "status": "running"}
+                            tool_events.append(ev)
+                            await event_bus.publish(
+                                "agent_event",
+                                {
+                                    "kind": "tool_call",
+                                    "stepId": step_id,
+                                    "commentId": comment_id,
+                                    "toolId": ev["id"],
+                                    "tool": t_name,
+                                    "args": compact_args,
+                                },
+                            )
+                        elif isinstance(chunk, types.ToolResult):
+                            t_name = str(chunk.name.value if hasattr(chunk.name, "value") else chunk.name)
+                            summary = _summarize_tool_result(chunk.error if chunk.error else chunk.result)
+                            for ev in reversed(tool_events):
+                                if ev["tool"] == t_name and ev["status"] == "running":
+                                    ev["status"] = "error" if chunk.error else "done"
+                                    ev["result"] = summary
+                                    break
+                            await event_bus.publish(
+                                "agent_event",
+                                {
+                                    "kind": "tool_result",
+                                    "stepId": step_id,
+                                    "commentId": comment_id,
+                                    "tool": t_name,
+                                    "isError": bool(chunk.error),
+                                    "summary": summary,
+                                },
+                            )
+                        elif isinstance(chunk, types.Text):
+                            text_buf.append(chunk.text)
+                            await event_bus.publish(
+                                "agent_event",
+                                {
+                                    "kind": "text",
+                                    "stepId": step_id,
+                                    "commentId": comment_id,
+                                    "delta": chunk.text,
+                                },
+                            )
 
                 # If Kotlin files changed during the turn and the agent didn't already run rerender_compose_previews, render now!
                 kt_mtime_after = latest_kotlin_mtime_ns()
@@ -1397,6 +1408,7 @@ class AntigravityReviewEngine:
                 )
             except Exception as exc:
                 logger.exception("Antigravity turn error")
+                await self.shutdown()
                 err_str = f"{type(exc).__name__}: {exc}"
                 self._finalize_comment(
                     step_id,
@@ -1412,6 +1424,7 @@ class AntigravityReviewEngine:
                     {"kind": "turn_error", "stepId": step_id, "commentId": comment_id, "error": err_str},
                 )
             finally:
+                self._active_task = None
                 self.active_response = None
                 self.active_step_id = None
 
