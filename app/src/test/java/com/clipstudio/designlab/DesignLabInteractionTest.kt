@@ -17,6 +17,10 @@ import com.clipstudio.designlab.editor.AtelierEditorDemo
 import com.clipstudio.designlab.editor.AuroraEditorDemo
 import com.clipstudio.designlab.editor.KineticEditorDemo
 import com.clipstudio.designlab.editor.ObsidianEditorDemo
+import com.clipstudio.designlab.cutaway.AtelierCutawayDemo
+import com.clipstudio.designlab.cutaway.AuroraCutawayDemo
+import com.clipstudio.designlab.cutaway.KineticCutawayDemo
+import com.clipstudio.designlab.cutaway.ObsidianCutawayDemo
 import com.clipstudio.designlab.loader.AtelierLoaderDemo
 import com.clipstudio.designlab.loader.AuroraLoaderDemo
 import com.clipstudio.designlab.loader.KineticLoaderDemo
@@ -164,6 +168,73 @@ class DesignLabInteractionTest {
   @Test fun kineticAssetGen_fullFlow() = assetGenFlow("kinetic") { KineticAssetGenDemo() }
   @Test fun auroraAssetGen_fullFlow() = assetGenFlow("aurora") { AuroraAssetGenDemo() }
   @Test fun atelierAssetGen_fullFlow() = assetGenFlow("atelier") { AtelierAssetGenDemo() }
+
+
+  // ---------- Cutaway studio (detailed b-roll insert editing) ----------
+
+  private val renderingMarker = mapOf(
+    "obsidian" to "rendering", "kinetic" to "RENDERING",
+    "aurora" to "rendering", "atelier" to "in preparation",
+  )
+
+  private fun cutawayFlow(prefix: String, content: @Composable () -> Unit) {
+    composeRule.setContent { content() }
+    composeRule.waitForIdle()
+
+    // Select the rendered cutaway cw0: inspector opens, preview scrubs to the
+    // seam, and the talking head minimizes to the bottom-corner PiP.
+    composeRule.onNodeWithTag("${prefix}_cutaway_block_cw0").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("${prefix}_cutaway_pip").assertExists()
+    composeRule.onNodeWithTag("${prefix}_cutaway_nudge_in_plus_cw0").assertExists()
+
+    // The seam lands on a spoken word — nudging +250ms moves it one word right.
+    composeRule.onNodeWithText("“battery”", substring = true, ignoreCase = true).assertExists()
+    composeRule.onNodeWithTag("${prefix}_cutaway_nudge_in_plus_cw0").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("“depots”", substring = true, ignoreCase = true).assertExists()
+
+    // Seam transition cycles WHIP -> RAMP with its real blend duration.
+    composeRule.onNodeWithTag("${prefix}_cutaway_transrow_in_cw0").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Speed ramp", substring = true, ignoreCase = true).assertExists()
+
+    // Regenerate turns the finished insertion back into a live reservation.
+    composeRule.onNodeWithTag("${prefix}_cutaway_regen_cw0").performClick()
+    composeRule.waitUntil(timeoutMillis = 12_000) {
+      composeRule.onAllNodesWithText(renderingMarker.getValue(prefix), substring = true, ignoreCase = true)
+        .fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Beat editing: split halves the beat; adding a cutaway queues a live render.
+    composeRule.onNodeWithTag("${prefix}_cutaway_beat_3").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("${prefix}_cutaway_beat_script").assertExists()
+    composeRule.onNodeWithTag("${prefix}_cutaway_beat_script").performTextInput(" Revised.")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Revised.", substring = true).assertExists()
+    composeRule.onNodeWithTag("${prefix}_cutaway_beat_split").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Takeaway · A", substring = true, ignoreCase = true).assertExists()
+
+    composeRule.onNodeWithTag("${prefix}_cutaway_beat_3").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("${prefix}_cutaway_add").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("${prefix}_cutaway_block_cwn2").assertExists()
+
+    // Detach removes the insertion; camera stays on the talking head.
+    composeRule.onNodeWithTag("${prefix}_cutaway_block_cw0").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("${prefix}_cutaway_detach_cw0").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("${prefix}_cutaway_block_cw0").assertDoesNotExist()
+  }
+
+  @Test fun obsidianCutaway_fullFlow() = cutawayFlow("obsidian") { ObsidianCutawayDemo() }
+  @Test fun kineticCutaway_fullFlow() = cutawayFlow("kinetic") { KineticCutawayDemo() }
+  @Test fun auroraCutaway_fullFlow() = cutawayFlow("aurora") { AuroraCutawayDemo() }
+  @Test fun atelierCutaway_fullFlow() = cutawayFlow("atelier") { AtelierCutawayDemo() }
 
   // ---------- Transparent loaders ----------
 

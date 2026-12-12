@@ -353,7 +353,7 @@ class CutawayDemoState(private val scope: CoroutineScope) {
 
   /** Queue a new b-roll reservation on a beat: it renders live from 0f. */
   fun addCutaway(beatIndex: Int) {
-    val id = "cw${(0..99).random()}_${cutaways.size}"
+    val id = "cwn${cutaways.size}"
     val span = beatMs(beatIndex)
     val cin = snapToWord(beatIndex, span / 4)
     val cout = snapToWord(beatIndex, (span * 3) / 4)

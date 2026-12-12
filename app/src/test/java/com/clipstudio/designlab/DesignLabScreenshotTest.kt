@@ -42,4 +42,8 @@ class DesignLabScreenshotTest {
   @Test fun d2_atelier_idea_beats() { composeRule.setContent { ConceptD2AtelierIdeaBeatsPreview() }; composeRule.onRoot().captureRoboImage("$outDir/d2_atelier_idea_beats.png") }
   @Test fun d3_atelier_editor() { composeRule.setContent { ConceptD3AtelierEditorPreview() }; composeRule.onRoot().captureRoboImage("$outDir/d3_atelier_editor.png") }
   @Test fun d4_atelier_assets() { composeRule.setContent { ConceptD4AtelierAssetsPreview() }; composeRule.onRoot().captureRoboImage("$outDir/d4_atelier_assets.png") }
+  @Test fun a5_obsidian_cutaway() { composeRule.setContent { ConceptA5ObsidianCutawayPreview() }; composeRule.onRoot().captureRoboImage("$outDir/a5_obsidian_cutaway.png") }
+  @Test fun b5_kinetic_cutaway() { composeRule.setContent { ConceptB5KineticCutawayPreview() }; composeRule.onRoot().captureRoboImage("$outDir/b5_kinetic_cutaway.png") }
+  @Test fun c5_aurora_cutaway() { composeRule.setContent { ConceptC5AuroraCutawayPreview() }; composeRule.onRoot().captureRoboImage("$outDir/c5_aurora_cutaway.png") }
+  @Test fun d5_atelier_cutaway() { composeRule.setContent { ConceptD5AtelierCutawayPreview() }; composeRule.onRoot().captureRoboImage("$outDir/d5_atelier_cutaway.png") }
 }
