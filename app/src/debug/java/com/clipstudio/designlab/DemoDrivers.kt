@@ -270,8 +270,13 @@ class AssetGenDemoState(private val scope: CoroutineScope) {
   }
 
   fun cycleAttach(assetId: String) {
+    val pinnedCount = currentAssets.count { it.attachedToBeat != null }
     updateAsset(assetId) { asset ->
-      val nextBeat = ((asset.attachedToBeat ?: -1) + 1) % 4
+      val nextBeat = if (asset.attachedToBeat == null) {
+        pinnedCount % 4
+      } else {
+        (asset.attachedToBeat + 1) % 4
+      }
       asset.copy(attachedToBeat = nextBeat)
     }
   }
@@ -331,7 +336,7 @@ class CutawayDemoState(private val scope: CoroutineScope) {
   var playheadMs by mutableLongStateOf(0L)
   /** false = PiP anchored bottom-start (the default answer), true = bottom-end. */
   var pipAtEnd by mutableStateOf(false)
-  private var nextCutawayId = 1
+  private var nextCutawayId = cutaways.size
   private var playJob: Job? = null
 
   val totalMs: Long get() = (beats.sumOf { it.seconds.toDouble() } * 1000).toLong()

@@ -187,4 +187,83 @@ class ResumableFileDownloaderTest {
     assertTrue(outcome is Outcome.Failed)
     assertFalse(File(dir, "model.bin").exists())
   }
+
+  // ---- parallel chunked path (payloads >= CHUNKED_MIN_BYTES) ----
+
+  private val bigPayload = ByteArray(36_000_000) { (it * 31 + 7).toByte() }
+  private val bigPayloadSha = sha(bigPayload)
+
+  /** Honors Range like a real CDN; the probe and every chunk request land here. */
+  private fun rangeDispatcher(bytes: ByteArray) = object : mockwebserver3.Dispatcher() {
+    override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+      val range = request.headers["Range"] ?: return body(bytes).build()
+      val m = Regex("bytes=(\\d+)-(\\d*)").find(range)!!
+      val start = m.groupValues[1].toInt()
+      val end = if (m.groupValues[2].isEmpty()) bytes.size - 1 else m.groupValues[2].toInt()
+      return MockResponse.Builder().code(206)
+        .setHeader("Content-Range", "bytes $start-$end/${bytes.size}")
+        .body(Buffer().write(bytes.copyOfRange(start, end + 1)))
+        .build()
+    }
+  }
+
+  private fun runBig(
+    target: File,
+    sha: String? = bigPayloadSha,
+    stopped: () -> Boolean = { false },
+  ): Outcome = runBlocking {
+    ResumableFileDownloader(client).download(
+      url = server.url("/model.bin").toString(),
+      targetFile = target,
+      expectedSize = bigPayload.size.toLong(),
+      expectedSha256 = sha,
+      isStopped = stopped,
+    ) { _, _, _, _ -> }
+  }
+
+  @Test fun chunkedDownloadAssemblesInParallelAndVerifies() {
+    server.dispatcher = rangeDispatcher(bigPayload)
+    val target = File(dir, "model.bin")
+
+    assertEquals(Outcome.Success(target, bigPayloadSha), runBig(target))
+    assertArrayEquals(bigPayload, target.readBytes())
+    assertFalse(File(dir, "model.bin.part").exists())
+    assertFalse(File(dir, "model.bin.part.map").exists())
+    val ranges = generateSequence { server.takeRequest(100, TimeUnit.MILLISECONDS) }
+      .mapNotNull { it.headers["Range"] }.toList()
+    assertTrue("probe + 3 chunks expected, got $ranges", ranges.size >= 4)
+    assertTrue(ranges.all { it.startsWith("bytes=") && it.contains("-") })
+  }
+
+  @Test fun chunkedFallsBackToSingleStreamWhenServerIgnoresRanges() {
+    server.dispatcher = object : mockwebserver3.Dispatcher() {
+      override fun dispatch(request: mockwebserver3.RecordedRequest) = body(bigPayload).build()
+    }
+    val target = File(dir, "model.bin")
+
+    assertEquals(Outcome.Success(target, bigPayloadSha), runBig(target))
+    assertArrayEquals(bigPayload, target.readBytes())
+    assertFalse(File(dir, "model.bin.part.map").exists())
+  }
+
+  @Test fun chunkedResumeOnlyFetchesIncompleteChunks() {
+    val chunk = ResumableFileDownloader.CHUNK_SIZE_BYTES.toInt()
+    val chunkCount = (bigPayload.size + chunk - 1) / chunk
+    // Pre-seed chunk 0 exactly as a previous interrupted chunked run would leave it.
+    java.io.RandomAccessFile(File(dir, "model.bin.part"), "rw").use { raf ->
+      raf.setLength(bigPayload.size.toLong())
+      raf.seek(0)
+      raf.write(bigPayload, 0, chunk)
+    }
+    File(dir, "model.bin.part.map").writeBytes(ByteArray(chunkCount) { if (it == 0) 1 else 0 })
+    server.dispatcher = rangeDispatcher(bigPayload)
+    val target = File(dir, "model.bin")
+
+    assertEquals(Outcome.Success(target, bigPayloadSha), runBig(target))
+    assertArrayEquals(bigPayload, target.readBytes())
+    val ranges = generateSequence { server.takeRequest(100, TimeUnit.MILLISECONDS) }
+      .mapNotNull { it.headers["Range"] }.toList()
+    assertTrue("no probe and only chunks 1..2 expected, got $ranges", ranges.size == chunkCount - 1)
+    assertTrue(ranges.none { it.startsWith("bytes=0-") })
+  }
 }
