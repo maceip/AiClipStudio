@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,10 +41,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
 import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.operation.OperationPlacement
+import com.clipstudio.core.designsystem.operation.StudioOperationPresenter
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
+import com.clipstudio.core.model.OperationAction
+import com.clipstudio.core.model.OperationPhase
+import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.StoryBeat
 import java.io.File
 import java.util.Locale
@@ -137,19 +140,27 @@ fun VoiceRecordScreenContent(
             }
           }
 
-          working -> StudioHairlineCard(modifier = Modifier.fillMaxWidth().testTag("voice_speaking_progress")) {
-            Column(Modifier.padding(StudioSpacing.md), verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
-              val fraction = if (uiState.speakTotal > 0) uiState.speakDone.toFloat() / uiState.speakTotal else 0f
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text(
-                  text = "${uiState.statusMessage ?: "Speaking…"} ${(fraction * 100).toInt()}%",
-                  style = MaterialTheme.typography.titleMedium,
-                )
-              }
-              ExpressiveWavyProgressBar(progress = fraction, modifier = Modifier.fillMaxWidth())
-              TextButton(onClick = onCancelSpeaking, modifier = Modifier.testTag("voice_cancel_speaking")) { Text("Cancel") }
-            }
+          working -> Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = StudioSpacing.sm)
+              .testTag("voice_speaking_progress"),
+            verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
+          ) {
+            // One loading gesture for the whole app: the shared operation presenter. The feature
+            // no longer draws a spinner, a wavy bar or a percentage of its own.
+            StudioOperationPresenter(
+              record = speakOperation(uiState),
+              onAction = { action ->
+                when (action) {
+                  OperationAction.CANCEL, OperationAction.DISMISS -> onCancelSpeaking()
+                  OperationAction.RETRY -> onSpeakAll()
+                  else -> Unit
+                }
+              },
+              placement = OperationPlacement.BELOW_ACTION,
+              testTag = "voice_speaking_operation",
+            )
           }
 
           allSpoken -> StudioHairlineCard(modifier = Modifier.fillMaxWidth().testTag("voice_all_done")) {
@@ -356,4 +367,38 @@ fun VoiceRecordScreenContent(
       }
     }
   }
+}
+/**
+ * The one operation record the voice booth observes.
+ *
+ * The booth used to draw a Material spinner, a wavy bar and a percentage of its own. All three
+ * are gone: the shared presenter owns the loading gesture, and the measured fraction is only
+ * supplied when the number of finished beats is really known.
+ */
+private fun speakOperation(uiState: VoiceRecordUiState): OperationRecord {
+  val target = uiState.clip?.id ?: "clip"
+  val error = uiState.speakError
+  if (error != null) {
+    return OperationRecord(
+      id = "speak-all-$target",
+      targetRevision = target,
+      phase = OperationPhase.FAILED,
+      verb = "Speaking…",
+      message = error,
+      allowedActions = setOf(OperationAction.RETRY, OperationAction.DISMISS),
+    )
+  }
+  val measured = if (uiState.speakTotal > 0) {
+    uiState.speakDone.toFloat() / uiState.speakTotal.toFloat()
+  } else {
+    null
+  }
+  return OperationRecord(
+    id = "speak-all-$target",
+    targetRevision = target,
+    phase = OperationPhase.PENDING,
+    verb = uiState.statusMessage ?: "Speaking…",
+    measuredFraction = measured,
+    allowedActions = setOf(OperationAction.CANCEL),
+  )
 }
