@@ -831,7 +831,7 @@ class Tier4RealWorldScenariosTest {
         composeRule.onAllNodesWithTag("clip_card_clip-tier4-export").fetchSemanticsNodes().isNotEmpty()
       }
       composeRule.onNodeWithTag("clip_card_clip-tier4-export").performClick()
-      pumpMainUntil(timeoutMs = 5_000L, description = "MainActivity Editor opens") {
+      pumpMainUntil(timeoutMs = 5_000L, description = "MainActivity rebuilt editor opens") {
         composeRule.onAllNodesWithTag("editor_export_button").fetchSemanticsNodes().isNotEmpty()
       }
       composeRule.onNodeWithTag("editor_export_button").performClick()

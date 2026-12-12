@@ -78,7 +78,7 @@ import com.clipstudio.feature.editor.SpeechEditingHost
 import com.clipstudio.feature.editor.AvatarPreviewScreen
 import com.clipstudio.feature.editor.BrollLibraryScreen
 import com.clipstudio.feature.editor.CloneStudioScreen
-import com.clipstudio.feature.editor.EditorScreen
+import com.clipstudio.feature.editor.ClipEditorHost
 import com.clipstudio.feature.editor.VoiceRecordScreen
 import com.clipstudio.feature.library.LibraryDetailPlaceholder
 import com.clipstudio.feature.library.LibraryScreen
@@ -476,14 +476,16 @@ fun ClipStudioAppShell() {
                 CompositionLocalProvider(
                   LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
                 ) {
-                  EditorScreen(
+                  // Opening a clip lands on the rebuilt editor: the batch 2 speech editing surfaces
+                  // with the picture and sound tools on top of them. The old timeline editor is no
+                  // longer reachable from the shell. Every destination it owned stays reachable.
+                  ClipEditorHost(
                     clipId = key.clipId,
                     onNavigateBack = { navController.popBack() },
                     onOpenVoice = { id -> navController.push(StudioNavKey.VoiceRecord(id)) },
                     onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
                     onOpenBroll = { id -> navController.push(StudioNavKey.BrollLibrary(id)) },
                     onOpenRenderQueue = { navController.switchTab(StudioRootTab.RENDER) },
-                    onOpenCloneStudio = { tab -> navController.push(StudioNavKey.CloneStudio(tab)) },
                   )
                 }
               }

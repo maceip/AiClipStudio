@@ -1379,7 +1379,7 @@ class Tier3CrossFeaturePairwiseTest {
         }
         composeRule.onNodeWithTag("clip_card_clip-t3-16-export").performClick()
 
-        pumpMainUntil(timeoutMs = 5_000L, description = "EditorScreen opens inside ClipStudioAppShell ($qualifiers)") {
+        pumpMainUntil(timeoutMs = 5_000L, description = "The rebuilt editor opens inside ClipStudioAppShell ($qualifiers)") {
           composeRule.onAllNodesWithTag("editor_export_button").fetchSemanticsNodes().isNotEmpty()
         }
 
@@ -1738,23 +1738,23 @@ class Tier3CrossFeaturePairwiseTest {
       }
       composeRule.onNodeWithTag("clip_card_clip-nav-journey").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "Editor renders") {
-        composeRule.onAllNodesWithTag("editor_voice_chip").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("editor_open_voice").fetchSemanticsNodes().isNotEmpty()
       }
       assertNoBottomNavChromeVisible("Editor")
 
       // Sub-screen 5: VoiceRecord
-      composeRule.onNodeWithTag("editor_voice_chip").performClick()
+      composeRule.onNodeWithTag("editor_open_voice").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "VoiceRecord renders") {
         composeRule.onAllNodesWithTag("voice_spoken_count").fetchSemanticsNodes().isNotEmpty()
       }
       assertNoBottomNavChromeVisible("VoiceRecord")
       clickSubScreenBackButton()
       pumpMainUntil(timeoutMs = 5_000L, description = "Back on Editor") {
-        composeRule.onAllNodesWithTag("editor_avatar_chip").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("editor_open_avatar").fetchSemanticsNodes().isNotEmpty()
       }
 
       // Sub-screen 6: AvatarPreview
-      composeRule.onNodeWithTag("editor_avatar_chip").performClick()
+      composeRule.onNodeWithTag("editor_open_avatar").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "AvatarPreview renders") {
         composeRule.onAllNodesWithTag("avatar_take_selfie_button").fetchSemanticsNodes().isNotEmpty()
       }
@@ -1769,11 +1769,11 @@ class Tier3CrossFeaturePairwiseTest {
       }
       clickSubScreenBackButton()
       pumpMainUntil(timeoutMs = 5_000L, description = "Back on Editor") {
-        composeRule.onAllNodesWithTag("editor_broll_chip").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("editor_open_broll").fetchSemanticsNodes().isNotEmpty()
       }
 
       // Sub-screen 6 (click-reachable): BrollLibrary
-      composeRule.onNodeWithTag("editor_broll_chip").performClick()
+      composeRule.onNodeWithTag("editor_open_broll").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "BrollLibrary renders") {
         composeRule.onAllNodesWithTag("broll_camerax_button").fetchSemanticsNodes().isNotEmpty()
       }
