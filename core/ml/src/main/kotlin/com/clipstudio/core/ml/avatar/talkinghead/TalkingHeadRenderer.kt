@@ -630,7 +630,7 @@ class TalkingHeadRenderer(
         val outputs = ArrayList<TensorBuffer>()
         try {
           val onGpu = candidate == AvatarAccelerator.GPU
-          val xnnCache = File(xnnCacheDir, "${file.name}-v1.xnnpack_cache")
+          val xnnCache = File(xnnCacheDir, "${file.name}_${file.length()}-v1.xnnpack_cache")
           val accel = when (candidate) {
             AvatarAccelerator.NPU -> Accelerator.NPU
             AvatarAccelerator.GPU -> Accelerator.GPU
