@@ -38,7 +38,7 @@ GPU_WARN_OPS = {
 }
 
 
-def inspect_tflite(model_path: str) -> int:
+def inspect_tflite(model_path: str, strict_gpu: bool = False) -> int:
     kwargs = {"model_path": model_path}
     if OpResolverType is not None:
         kwargs["experimental_op_resolver_type"] = OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES
@@ -107,18 +107,28 @@ def inspect_tflite(model_path: str) -> int:
         for op_idx, name, shapes in warn_ops[:15]:
             print(f"    [op {op_idx}] {name} input_shapes={shapes}")
 
-    has_errors = bool(high_rank_tensors or flex_ops)
+    has_errors = bool(high_rank_tensors or flex_ops or (strict_gpu and warn_ops))
     return 1 if has_errors else 0
 
 
 if __name__ == "__main__":
-    targets = sys.argv[1:] if len(sys.argv) > 1 else ["warp_network_2d_sliced.tflite"]
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Audit .tflite files for LiteRT GPU delegate compatibility")
+    parser.add_argument("targets", nargs="*", default=["warp_network_2d_sliced.tflite"])
+    parser.add_argument(
+        "--strict-gpu",
+        action="store_true",
+        help="Fail when GPU delegation warning ops (SELECT/EQUAL/GATHER_ND/etc.) are present.",
+    )
+    args = parser.parse_args()
+
     exit_code = 0
-    for target in targets:
+    for target in args.targets:
         p = Path(target)
         if p.is_dir():
             for f in sorted(p.glob("*.tflite")):
-                exit_code |= inspect_tflite(str(f))
+                exit_code |= inspect_tflite(str(f), strict_gpu=args.strict_gpu)
         else:
-            exit_code |= inspect_tflite(str(p))
+            exit_code |= inspect_tflite(str(p), strict_gpu=args.strict_gpu)
     sys.exit(exit_code)

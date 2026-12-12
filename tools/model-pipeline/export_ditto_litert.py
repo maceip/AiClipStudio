@@ -849,12 +849,12 @@ def export_all_subgraphs(
         print("\n=== Running inspect_tflite GPU/4D/Flex audit ===")
         overall_rc = 0
         for p in exported_paths:
-            rc = inspect_tflite(str(p))
+            rc = inspect_tflite(str(p), strict_gpu=True)
             overall_rc |= rc
         if overall_rc != 0:
             print("FAIL: One or more exported .tflite subgraphs failed >4D / Flex op audit!", file=sys.stderr)
             return overall_rc
-        print("\nPASS: All exported Ditto subgraphs passed 0 >4D tensors and 0 Flex ops.")
+        print("\nPASS: All exported Ditto subgraphs passed 0 >4D tensors, 0 Flex ops, and 0 high-risk GPU ops.")
 
     return 0
 
