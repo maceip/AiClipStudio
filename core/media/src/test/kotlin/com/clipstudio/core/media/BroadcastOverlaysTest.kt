@@ -123,6 +123,11 @@ class BroadcastOverlaysTest {
     val bmp15x = overlay15x.getBitmap(4_000_000L)
     assertFalse("1.5x speed at 4s must advance into Beat 1", bmp1x.sameAs(bmp15x))
 
+    // Kinetic captions must visibly highlight words as playback progresses inside Beat 0
+    val bmpEarly = overlay1x.getBitmap(200_000L)
+    val bmpMid = overlay1x.getBitmap(2_500_000L)
+    assertFalse("Kinetic captions must advance active word highlight inside a beat", bmpEarly.sameAs(bmpMid))
+
     overlay1x.release()
     overlay15x.release()
   }

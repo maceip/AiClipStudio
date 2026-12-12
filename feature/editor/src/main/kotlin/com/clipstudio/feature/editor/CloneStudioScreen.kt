@@ -617,7 +617,8 @@ class CloneStudioViewModel @Inject constructor(
         it.copy(avatarStatusMessage = "Finding your face…", avatarError = null)
       }
       val outcome = withContext(Dispatchers.IO) {
-        runCatching { PortraitCropper.decodeAndCropPortrait256(appContext, uri) }
+        val enrollDir = File(appContext.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
+        runCatching { PortraitCropper.decodeCropAndPersistSource(appContext, uri, enrollDir) }
       }
       outcome.onSuccess { cropped ->
         if (!cropped.faceDetected) {

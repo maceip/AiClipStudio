@@ -206,6 +206,7 @@ class TalkingHeadRenderer(
       try {
         // S0: read and resample all audio stretches up front so progress covers the full clip.
         onStage(TalkingHeadStage.READING_AUDIO)
+        var runningFrameOffset = 0
         val prepared = items.mapIndexed { idx, item ->
           val wav = DittoHostMath.readWavMono(item.speechWav.readBytes())
           val pcm16k = DittoHostMath.resampleSinc(wav.samples, wav.sampleRate)
@@ -213,10 +214,21 @@ class TalkingHeadRenderer(
           val n = DittoHostMath.numVideoFrames(pcm16k.size)
           require(n >= 1) { "The speech recording is empty." }
           ctx.ensureActive()
-          PreparedItem(index = idx, outDir = item.outDir, pcm16k = pcm16k, n = n)
+          val offset = runningFrameOffset
+          runningFrameOffset += n
+          PreparedItem(index = idx, outDir = item.outDir, pcm16k = pcm16k, n = n, frameOffset = offset)
         }
-        val totalFrames = prepared.sumOf { it.n }
+        val totalFrames = runningFrameOffset
         onProgress(0, totalFrames)
+
+        // Build one continuous frame-aligned 16 kHz audio track across all beats so HuBERT & LMDM
+        // plan natural, uninterrupted head pose, brow expression, and blinks across beat boundaries.
+        val fullPcm16k = FloatArray(totalFrames * DittoHostMath.SAMPLES_PER_FRAME)
+        for (item in prepared) {
+          val dstOff = item.frameOffset * DittoHostMath.SAMPLES_PER_FRAME
+          val copyLen = minOf(item.pcm16k.size, item.n * DittoHostMath.SAMPLES_PER_FRAME)
+          System.arraycopy(item.pcm16k, 0, fullPcm16k, dstOff, copyLen)
+        }
 
         // S2: load portrait once for all stretches
         onStage(TalkingHeadStage.LOADING_PORTRAIT)
@@ -225,29 +237,29 @@ class TalkingHeadRenderer(
         val scaleRatio = DittoHostMath.scaleRatio(consts, src)
         require(scaleRatio.isFinite() && scaleRatio > 0f) { "The enrolled portrait has an invalid face scale." }
 
-        // S3 + S4: open HuBERT once for all stretches
+        // S3 + S4: open HuBERT once across the continuous clip audio
         onStage(TalkingHeadStage.LISTENING)
-        open(
+        val fullCondAll: FloatArray = open(
           env,
           DittoSubgraphSlot.HUBERT_STREAMING,
           AvatarAccelerator.CPU,
           listOf(DittoHostMath.HUBERT_TFLITE_IN),
           listOf(DittoHostMath.HUBERT_ENC_FRAMES * DittoHostMath.HUBERT_DIM),
         ).use { hubert ->
-          for (item in prepared) {
-            val audFeat = DittoHostMath.hubertFeatures(item.pcm16k, item.n) { chunk ->
-              ctx.ensureActive()
-              hubert.execute(chunk)[0]
-            }
-            item.condAll = DittoHostMath.buildCond(audFeat, consts)
+          val audFeat = DittoHostMath.hubertFeatures(fullPcm16k, totalFrames) { chunk ->
+            ctx.ensureActive()
+            hubert.execute(chunk)[0]
           }
+          DittoHostMath.buildCond(audFeat, consts)
         }
 
-        // S5 + S6: open LMDM once for all stretches
+        // S5 + S6: open LMDM once across the continuous clip so head pose never snaps between beats
         onStage(TalkingHeadStage.PLANNING_MOTION)
         val rng = if (seed != null) Random(seed) else Random()
         val schedule = DittoHostMath.ddimSchedule(samplingSteps)
         val windowSize = DittoHostMath.SEQ_FRAMES * DittoHostMath.MOTION_DIM
+        val fullMotion: FloatArray
+        val totalMotionWindows: Int
         open(
           env,
           DittoSubgraphSlot.LMDM_STEP,
@@ -256,27 +268,30 @@ class TalkingHeadRenderer(
           listOf(windowSize, windowSize),
         ).use { lmdm ->
           val tBuf = FloatArray(1)
-          for (item in prepared) {
-            val a2m = DittoHostMath.audio2MotionOffline(
-              condAll = item.condAll,
-              lmdm = { x, condFrame, cond, t ->
-                ctx.ensureActive()
-                tBuf[0] = t
-                val outs = lmdm.execute(x, condFrame, cond, tBuf)
-                LmdmPrediction(outs[0], outs[1])
-              },
-              consts = consts,
-              schedule = schedule,
-              noise = { FloatArray(windowSize) { rng.nextGaussian().toFloat() } },
-            )
-            check(a2m.frames == item.n) { "The motion model returned ${a2m.frames} frames for ${item.n} frames of speech." }
-            item.motion = DittoHostMath.clipMotion(a2m.motion, consts)
-            item.motionWindows = a2m.windows
-            item.blink = DittoHostMath.blinkSchedule(item.n, consts.blinkLen) {
-              DittoHostMath.BLINK_OPEN_MIN + rng.nextInt(DittoHostMath.BLINK_OPEN_MAX - DittoHostMath.BLINK_OPEN_MIN + 1)
-            }
-          }
+          val a2m = DittoHostMath.audio2MotionOffline(
+            condAll = fullCondAll,
+            lmdm = { x, condFrame, cond, t ->
+              ctx.ensureActive()
+              tBuf[0] = t
+              val outs = lmdm.execute(x, condFrame, cond, tBuf)
+              LmdmPrediction(outs[0], outs[1])
+            },
+            consts = consts,
+            schedule = schedule,
+            noise = { FloatArray(windowSize) { rng.nextGaussian().toFloat() } },
+          )
+          check(a2m.frames == totalFrames) { "The motion model returned ${a2m.frames} frames for $totalFrames frames of speech." }
+          fullMotion = DittoHostMath.smoothMotionExpressive(DittoHostMath.clipMotion(a2m.motion, consts))
+          totalMotionWindows = a2m.windows
         }
+        for (item in prepared) {
+          item.motionWindows = totalMotionWindows
+        }
+        val fullBlink = DittoHostMath.blinkSchedule(totalFrames, consts.blinkLen) {
+          DittoHostMath.EXPRESSIVE_BLINK_OPEN_MIN +
+            rng.nextInt(DittoHostMath.EXPRESSIVE_BLINK_OPEN_MAX - DittoHostMath.EXPRESSIVE_BLINK_OPEN_MIN + 1)
+        }
+        val globalD0 = DittoHostMath.meanMotionReference(fullMotion)
 
         // S7 + S8: open warp + decoder ONCE for all stretches
         onStage(TalkingHeadStage.DRAWING_FRAMES)
@@ -323,13 +338,19 @@ class TalkingHeadRenderer(
               Runnable {
                 try {
                   for (item in prepared) {
-                    val d0 = DittoHostMath.splitMotion(item.motion, 0)
                     for (i in 0 until item.n) {
                       if (workerCancelled.get() || workerError.get() != null) return@Runnable
-                      val row = item.blink[i % item.blink.size]
+                      val globalFrame = item.frameOffset + i
+                      val row = fullBlink[globalFrame % fullBlink.size]
                       val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
-                      val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(item.motion, i), d0, deltaEye, scaleRatio)
-                      for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
+                      val xD = DittoHostMath.driveFrameExpressive(
+                        src = src,
+                        d = DittoHostMath.splitMotion(fullMotion, globalFrame),
+                        d0 = globalD0,
+                        deltaEye63 = deltaEye,
+                        scaleRatio = scaleRatio,
+                      )
+                      for (v in xD) check(v.isFinite()) { "Frame $globalFrame has invalid face keypoints." }
                       val feat = warp.executeSingleInput(1, xD)[0]
                       val pendingWarp = PendingWarp(item.index, i, feat)
                       while (!warpQueue.offer(pendingWarp, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
@@ -786,10 +807,8 @@ class TalkingHeadRenderer(
     val outDir: File,
     val pcm16k: FloatArray,
     val n: Int,
-    var condAll: FloatArray = FloatArray(0),
-    var motion: FloatArray = FloatArray(0),
+    val frameOffset: Int,
     var motionWindows: Int = 0,
-    var blink: IntArray = IntArray(0),
   )
 
   private class PendingWarp(

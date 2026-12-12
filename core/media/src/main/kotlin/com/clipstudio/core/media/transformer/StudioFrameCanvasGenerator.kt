@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -415,6 +416,8 @@ object StudioFrameCanvasGenerator {
     avatarPortraitBitmap: Bitmap? = null,
     subtitle: String? = null,
     portraitRectOut: RectF? = null,
+    sourcePortraitBitmap: Bitmap? = null,
+    sourceCropRect: Rect? = null,
   ): File {
     val safeW = width.coerceAtLeast(320)
     val safeH = height.coerceAtLeast(320)
@@ -433,6 +436,8 @@ object StudioFrameCanvasGenerator {
         avatarPortraitBitmap = avatarPortraitBitmap,
         subtitle = subtitle,
         portraitRectOut = portraitRectOut,
+        sourcePortraitBitmap = sourcePortraitBitmap,
+        sourceCropRect = sourceCropRect,
       )
       FileOutputStream(outputFile).use { out ->
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -455,62 +460,133 @@ object StudioFrameCanvasGenerator {
     avatarPortraitBitmap: Bitmap?,
     subtitle: String?,
     portraitRectOut: RectF? = null,
+    sourcePortraitBitmap: Bitmap? = null,
+    sourceCropRect: Rect? = null,
   ) {
+    val obsidian = 0xFF080B09.toInt()
+    val wF = width.toFloat()
+    val hF = height.toFloat()
+
+    // Mode A: Full-res original portrait + face crop rect -> full-bleed 9:16 M_c2o paste-back canvas
+    if (sourcePortraitBitmap != null && !sourcePortraitBitmap.isRecycled && sourceCropRect != null && !sourceCropRect.isEmpty) {
+      canvas.drawColor(obsidian)
+      val srcW = sourcePortraitBitmap.width.toFloat().coerceAtLeast(1f)
+      val srcH = sourcePortraitBitmap.height.toFloat().coerceAtLeast(1f)
+      val coverScale = maxOf(wF / srcW, hF / srcH)
+      val scaledW = srcW * coverScale
+      val scaledH = srcH * coverScale
+      val faceCxScaled = sourceCropRect.exactCenterX() * coverScale
+      val faceCyScaled = sourceCropRect.exactCenterY() * coverScale
+      val minDx = (wF - scaledW).coerceAtMost(0f)
+      val minDy = (hF - scaledH).coerceAtMost(0f)
+      val dx = (wF * 0.5f - faceCxScaled).coerceIn(minDx, 0f)
+      val dy = (hF * 0.36f - faceCyScaled).coerceIn(minDy, 0f)
+
+      val matrix = android.graphics.Matrix().apply {
+        setScale(coverScale, coverScale)
+        postTranslate(dx, dy)
+      }
+      val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+      canvas.drawBitmap(sourcePortraitBitmap, matrix, bmpPaint)
+
+      portraitRectOut?.set(
+        sourceCropRect.left * coverScale + dx,
+        sourceCropRect.top * coverScale + dy,
+        sourceCropRect.right * coverScale + dx,
+        sourceCropRect.bottom * coverScale + dy,
+      )
+
+      // Smooth lower obsidian scrim for crisp borderless kinetic captions
+      val scrimTop = hF * 0.56f
+      val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+          0f,
+          scrimTop,
+          0f,
+          hF,
+          intArrayOf(0x00080B09, 0x5A080B09, 0xCC080B09.toInt(), 0xF5080B09.toInt()),
+          floatArrayOf(0f, 0.32f, 0.72f, 1f),
+          Shader.TileMode.CLAMP,
+        )
+      }
+      canvas.drawRect(0f, scrimTop, wF, hF, scrimPaint)
+      return
+    }
+
+    // Mode B: Full-bleed edge-to-edge studio portrait framing (zero tiny square box, zero grid, zero static title wall)
+    if (avatarPortraitBitmap != null && !avatarPortraitBitmap.isRecycled) {
+      canvas.drawColor(obsidian)
+      val portraitRect = if (height > width) {
+        // Vertical 9:16: edge-to-edge full width flush at top so hair/shoulders bleed naturally
+        val side = wF * 1.12f
+        val left = (wF - side) * 0.5f
+        RectF(left, 0f, left + side, side)
+      } else {
+        // Landscape / 1:1: full-bleed cover centered slightly above midpoint
+        val side = maxOf(wF, hF)
+        val left = (wF - side) * 0.5f
+        val top = ((hF - side) * 0.25f).coerceAtMost(0f)
+        RectF(left, top, left + side, top + side)
+      }
+      portraitRectOut?.set(portraitRect)
+
+      val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+      canvas.drawBitmap(avatarPortraitBitmap, null, portraitRect, bmpPaint)
+
+      // Silky multi-stop lower fade melting the portrait seamlessly into the dark obsidian broadcast floor
+      val fadeTop = if (height > width) portraitRect.bottom * 0.62f else hF * 0.58f
+      val fadeBottom = if (height > width) portraitRect.bottom else hF
+      val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+          0f,
+          fadeTop,
+          0f,
+          fadeBottom,
+          intArrayOf(0x00080B09, 0x60080B09, 0xD8080B09.toInt(), obsidian),
+          floatArrayOf(0f, 0.42f, 0.80f, 1f),
+          Shader.TileMode.CLAMP,
+        )
+      }
+      canvas.drawRect(0f, fadeTop, wF, hF, scrimPaint)
+      return
+    }
+
+    // Mode C: Clean editorial backdrop when no avatar portrait is enrolled (zero graph-paper grid)
     val paletteRgb = (avatarStyle.studioPaletteHex and 0x00FFFFFFL).toInt()
     val midColor = 0xFF000000.toInt() or paletteRgb
     val topColor = 0xFF0B0E0C.toInt()
     val bottomColor = 0xFF070908.toInt()
 
-    // Base dark newsroom gradient
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       shader = LinearGradient(
         0f,
         0f,
-        width.toFloat() * 0.35f,
-        height.toFloat(),
+        wF * 0.35f,
+        hF,
         intArrayOf(topColor, midColor, bottomColor),
         floatArrayOf(0f, 0.45f, 1f),
         Shader.TileMode.CLAMP,
       )
     }
-    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+    canvas.drawRect(0f, 0f, wF, hF, bgPaint)
 
-    // Subtle chartreuse spotlight glow near top center
     val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       shader = RadialGradient(
-        width * 0.5f,
-        height * 0.28f,
-        maxOf(width, height) * 0.52f,
-        intArrayOf(0x28C4F82A, 0x0CC4F82A, Color.TRANSPARENT),
+        wF * 0.5f,
+        hF * 0.30f,
+        maxOf(wF, hF) * 0.50f,
+        intArrayOf(0x22C4F82A, 0x08C4F82A, Color.TRANSPARENT),
         floatArrayOf(0f, 0.52f, 1f),
         Shader.TileMode.CLAMP,
       )
     }
-    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glowPaint)
+    canvas.drawRect(0f, 0f, wF, hF, glowPaint)
 
-    // Crisp editorial grid lines
-    val gridStep = (minOf(width, height) / 14f).coerceIn(48f, 96f)
-    val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = 0x16C4F82A
-      strokeWidth = 1.5f
-    }
-    var gx = gridStep
-    while (gx < width) {
-      canvas.drawLine(gx, 0f, gx, height.toFloat(), gridPaint)
-      gx += gridStep
-    }
-    var gy = gridStep
-    while (gy < height) {
-      canvas.drawLine(0f, gy, width.toFloat(), gy, gridPaint)
-      gy += gridStep
-    }
+    val marginX = wF * 0.072f
+    val topMargin = hF * 0.14f
+    val contentWidth = wF - marginX * 2f
 
-    val marginX = width * 0.068f
-    val topMargin = height * 0.065f
-    val contentWidth = width - marginX * 2f
-
-    // Top masthead: clean uppercase chartreuse desk typography (zero status pills or boxes)
-    val deskTextSize = (minOf(width, height) * 0.025f).coerceIn(22f, 34f)
+    val deskTextSize = (minOf(wF, hF) * 0.024f).coerceIn(22f, 34f)
     val deskTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = 0xFFC4F82A.toInt()
       textSize = deskTextSize
@@ -518,92 +594,38 @@ object StudioFrameCanvasGenerator {
       letterSpacing = 0.09f
     }
     val resolvedDesk = deskTag.ifBlank { "STUDIO" }.uppercase(Locale.US)
-    val ellipsizedDesk = TextUtils.ellipsize(
-      resolvedDesk,
-      deskTextPaint,
-      contentWidth * 0.75f,
-      TextUtils.TruncateAt.END,
-    ).toString()
-    val deskMetrics = deskTextPaint.fontMetrics
-    val deskBaseline = topMargin - deskMetrics.ascent
+    val ellipsizedDesk = TextUtils.ellipsize(resolvedDesk, deskTextPaint, contentWidth * 0.75f, TextUtils.TruncateAt.END).toString()
+    val deskBaseline = topMargin - deskTextPaint.fontMetrics.ascent
     canvas.drawText(ellipsizedDesk, marginX, deskBaseline, deskTextPaint)
-    val deskBottom = deskBaseline + deskMetrics.descent
-    // No mode tag: the video carries only the story's own words.
+    val deskBottom = deskBaseline + deskTextPaint.fontMetrics.descent
 
-    // Project Title
-    val titleSize = (minOf(width, height) * 0.052f).coerceIn(38f, 64f)
+    val titleSize = (minOf(wF, hF) * 0.056f).coerceIn(40f, 68f)
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = 0xFFF5F7F4.toInt()
       textSize = titleSize
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
-    val resolvedTitle = title
     val titleLayout = StaticLayout.Builder
-      .obtain(resolvedTitle, 0, resolvedTitle.length, titlePaint, contentWidth.toInt().coerceAtLeast(100))
+      .obtain(title, 0, title.length, titlePaint, contentWidth.toInt().coerceAtLeast(100))
       .setAlignment(Layout.Alignment.ALIGN_NORMAL)
       .setMaxLines(3)
       .setEllipsize(TextUtils.TruncateAt.END)
       .setLineSpacing(6f, 1.05f)
       .build()
-
-    val titleTop = deskBottom + height * 0.018f
+    val titleTop = deskBottom + hF * 0.022f
     canvas.withTranslation(marginX, titleTop) {
       titleLayout.draw(this)
     }
-
-    // Optional subtitle / lead hook
-    var headerBottom = titleTop + titleLayout.height
     if (!subtitle.isNullOrBlank()) {
-      val subSize = (titleSize * 0.48f).coerceIn(22f, 32f)
+      val subSize = (titleSize * 0.46f).coerceIn(22f, 32f)
       val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFC0CCA9.toInt()
         textSize = subSize
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
       }
       val subEllipsized = TextUtils.ellipsize(subtitle, subPaint, contentWidth, TextUtils.TruncateAt.END).toString()
-      val subY = headerBottom + height * 0.018f - subPaint.fontMetrics.ascent
+      val subY = titleTop + titleLayout.height + hF * 0.02f - subPaint.fontMetrics.ascent
       canvas.drawText(subEllipsized, marginX, subY, subPaint)
-      headerBottom = subY + subPaint.fontMetrics.descent
-    }
-
-    // Center Stage (above bottom 24% reserved for LowerThirdBitmapOverlay)
-    val stageTop = maxOf(headerBottom + height * 0.04f, height * 0.30f)
-    val stageBottom = height * 0.72f
-    val stageRect = RectF(marginX, stageTop, width - marginX, stageBottom.coerceAtLeast(stageTop + 180f))
-
-    if (avatarPortraitBitmap != null && !avatarPortraitBitmap.isRecycled) {
-      val side = minOf(stageRect.width(), stageRect.height()) * 0.94f
-      val cx = stageRect.centerX()
-      val cy = stageRect.centerY()
-      val portraitRect = RectF(cx - side / 2f, cy - side / 2f, cx + side / 2f, cy + side / 2f)
-      val cardRadius = side * 0.08f
-      portraitRectOut?.set(portraitRect)
-      val shader = BitmapShader(avatarPortraitBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-      val matrix = android.graphics.Matrix().apply {
-        val sx = side / avatarPortraitBitmap.width.coerceAtLeast(1)
-        val sy = side / avatarPortraitBitmap.height.coerceAtLeast(1)
-        val scale = maxOf(sx, sy)
-        setScale(scale, scale)
-        postTranslate(portraitRect.left, portraitRect.top)
-      }
-      shader.setLocalMatrix(matrix)
-      val portraitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
-      canvas.drawRoundRect(portraitRect, cardRadius, cardRadius, portraitPaint)
-
-      val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFC4F82A.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = 5f
-      }
-      canvas.drawRoundRect(portraitRect, cardRadius, cardRadius, ringPaint)
-    } else {
-      // Clean stage reticle when no portrait is enrolled (zero decorative synthetic waveforms)
-      val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x24FFFFFF
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-      }
-      canvas.drawRoundRect(stageRect, 28f, 28f, framePaint)
     }
   }
 }

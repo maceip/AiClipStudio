@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
@@ -33,12 +34,15 @@ import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.media.R
 import com.clipstudio.core.media.transformer.ClipTransformerEngine
 import com.clipstudio.core.media.transformer.StudioCompositionExportRequest
+import com.clipstudio.core.ml.audio.PcmAudioResampler
+import com.clipstudio.core.ml.avatar.PortraitCropper
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.RenderJob
 import com.clipstudio.core.model.RenderStatus
+import com.clipstudio.core.model.TrimRange
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -134,11 +138,14 @@ class RenderClipWorker @AssistedInject constructor(
     val exportDir = File(applicationContext.filesDir, "exports").apply { mkdirs() }
     val outputFile = File(exportDir, "clip_${clip.id}_${System.currentTimeMillis()}.mp4")
 
-    val (portraitBitmap, sourceMediaMimeType) = withContext(Dispatchers.IO) {
+    val (portraitBitmap, sourcePortraitPair, sourceMediaMimeType) = withContext(Dispatchers.IO) {
       val portraitFile = creatorCloneStore.resolveEffectiveAvatarPortraitFile(clip.id)
         ?: resolvePortraitPngFile(applicationContext, clip.id)
       val bmp: Bitmap? = portraitFile?.let { file ->
         runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+      }
+      val pasteBack: Pair<Bitmap, Rect>? = portraitFile?.parentFile?.let { enrollDir ->
+        loadFullResPasteBack(enrollDir)
       }
       val uriStr = clip.sourceVideoUri?.trim()?.takeIf { it.isNotEmpty() }
       val mime = if (uriStr != null) {
@@ -150,7 +157,7 @@ class RenderClipWorker @AssistedInject constructor(
       } else {
         null
       }
-      bmp to mime
+      Triple(bmp, pasteBack, mime)
     }
 
     val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -186,8 +193,50 @@ class RenderClipWorker @AssistedInject constructor(
     }
 
     return try {
+      // Tighten awkward dead air & apply warm studio broadcast mastering to voiced beat WAVs into staging
+      // before both Ditto talking-head animation and Media3 composition so audio, lips, and captions lock 1:1.
+      val exportClip = withContext(Dispatchers.IO) {
+        val audioStageDir = File(stagingDir.parentFile, "audio").apply { mkdirs() }
+        val orderedBeats = clip.beats.sortedBy { it.orderIndex }
+        val rawTotalMs = orderedBeats.sumOf { it.durationMs.coerceAtLeast(500L) }
+        val wasUntrimmedAtEnd = orderedBeats.isNotEmpty() && clip.trimRange.endMs >= rawTotalMs - 250L
+        var anyPolished = false
+        val updatedBeats = orderedBeats.mapIndexed { idx, beat ->
+          val srcPath = beat.voiceoverPath?.trim()?.takeIf { it.isNotEmpty() }
+          val srcFile = srcPath?.let { File(it) }?.takeIf { it.isFile && it.length() > 44L }
+          if (srcFile == null) {
+            beat
+          } else {
+            val stagedWav = File(audioStageDir, "beat_${idx}_master.wav")
+            val polishedMs = runCatching {
+              PcmAudioResampler.polishWavFileForExport(srcFile, stagedWav)
+            }.getOrNull()
+            if (polishedMs != null && stagedWav.isFile && stagedWav.length() > 44L) {
+              anyPolished = true
+              beat.copy(voiceoverPath = stagedWav.absolutePath, durationMs = polishedMs)
+            } else {
+              beat
+            }
+          }
+        }
+        if (!anyPolished) {
+          clip
+        } else {
+          val newTotalMs = updatedBeats.sumOf { it.durationMs.coerceAtLeast(500L) }
+          val newTrimRange = if (wasUntrimmedAtEnd && clip.trimRange.startMs == 0L) {
+            TrimRange(0L, newTotalMs)
+          } else {
+            TrimRange(
+              startMs = clip.trimRange.startMs.coerceIn(0L, (newTotalMs - 500L).coerceAtLeast(0L)),
+              endMs = clip.trimRange.endMs.coerceIn((clip.trimRange.startMs + 500L).coerceAtMost(newTotalMs), newTotalMs),
+            )
+          }
+          clip.copy(beats = updatedBeats, trimRange = newTrimRange)
+        }
+      }
+
       val plan = StudioFrameCanvasGenerator.buildCompositionPlan(
-        clip = clip,
+        clip = exportClip,
         resolution = resolution,
         frameRate = frameRate,
         playbackSpeed = playbackSpeed,
@@ -201,7 +250,7 @@ class RenderClipWorker @AssistedInject constructor(
       val animateWithTrack = faceRenderer != null && stretches.isNotEmpty() && portraitBitmap != null
       val renderedTrack = if (animateWithTrack) {
         var lastFacePct = -1
-        faceRenderer!!.render(clip.id, stretches, stagingDir) { done, total ->
+        faceRenderer!!.render(exportClip.id, stretches, stagingDir) { done, total ->
           val facePct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
           if (facePct != lastFacePct && !isStopped) {
             lastFacePct = facePct
@@ -221,7 +270,7 @@ class RenderClipWorker @AssistedInject constructor(
 
       transformerEngine.exportStudioComposition(
         request = StudioCompositionExportRequest(
-          clip = clip,
+          clip = exportClip,
           resolution = resolution,
           frameRate = frameRate,
           outputFile = outputFile,
@@ -230,8 +279,10 @@ class RenderClipWorker @AssistedInject constructor(
           avatarFrameTrack = renderedTrack,
           playbackSpeed = playbackSpeed,
           autoCaptionsEnabled = autoCaptionsEnabled,
-          attachedOverlayIds = clip.attachedOverlayIds,
+          attachedOverlayIds = exportClip.attachedOverlayIds,
           sourceMediaMimeType = sourceMediaMimeType,
+          sourcePortraitBitmap = sourcePortraitPair?.first,
+          sourceCropRect = sourcePortraitPair?.second,
         ),
         onProgress = { stepPct ->
           val pct = if (steps == 2) 50 + stepPct / 2 else stepPct
@@ -308,6 +359,7 @@ class RenderClipWorker @AssistedInject constructor(
       Result.failure(workDataOf(KEY_JOB_ID to jobId, KEY_STAGE to (e.message ?: "Export failed")))
     } finally {
       runCatching { portraitBitmap?.recycle() }
+      runCatching { sourcePortraitPair?.first?.recycle() }
       runCatching { stagingDir.parentFile?.deleteRecursively() }
       progressScope.cancel()
     }
@@ -402,6 +454,24 @@ class RenderClipWorker @AssistedInject constructor(
         if (portrait.isFile && portrait.length() > 0L) return portrait
       }
       return null
+    }
+
+    fun loadFullResPasteBack(enrollDir: File): Pair<Bitmap, Rect>? {
+      val srcFile = File(enrollDir, PortraitCropper.SOURCE_PORTRAIT_FILE)
+      val metaFile = File(enrollDir, PortraitCropper.CROP_META_FILE)
+      if (!srcFile.isFile || !metaFile.isFile) return null
+      return runCatching {
+        val parts = metaFile.readText().trim().split(',').mapNotNull { it.trim().toIntOrNull() }
+        if (parts.size < 6) return@runCatching null
+        val rect = Rect(parts[0], parts[1], parts[2], parts[3])
+        if (rect.isEmpty) return@runCatching null
+        val bmp = BitmapFactory.decodeFile(srcFile.absolutePath) ?: return@runCatching null
+        if (bmp.width != parts[4] || bmp.height != parts[5]) {
+          bmp.recycle()
+          return@runCatching null
+        }
+        bmp to rect
+      }.getOrNull()
     }
   }
 }

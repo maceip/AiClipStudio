@@ -2,6 +2,7 @@ package com.clipstudio.core.media.transformer
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -83,6 +84,9 @@ data class StudioCompositionExportRequest(
   val attachedOverlayIds: List<String> = clip.attachedOverlayIds,
   val sourceMediaMimeType: String? = null,
   val animatedAvatarFrames: List<TimedAvatarFrameFile> = emptyList(),
+  /** Optional full-res original portrait + face crop rect for seamless `M_c2o` paste-back. */
+  val sourcePortraitBitmap: Bitmap? = null,
+  val sourceCropRect: Rect? = null,
 )
 
 @Singleton
@@ -251,6 +255,8 @@ class ClipTransformerEngine @Inject constructor(
             avatarPortraitBitmap = backdropPortrait,
             subtitle = plan.effectiveBeats.firstOrNull()?.headline ?: request.clip.beats.firstOrNull()?.headline,
             portraitRectOut = portraitRect,
+            sourcePortraitBitmap = request.sourcePortraitBitmap,
+            sourceCropRect = request.sourceCropRect,
           )
         } else {
           null
@@ -311,6 +317,11 @@ class ClipTransformerEngine @Inject constructor(
               attachedOverlayIds = request.attachedOverlayIds,
             )
 
+            val isFullResPasteBack = request.sourcePortraitBitmap != null &&
+              !request.sourcePortraitBitmap.isRecycled &&
+              request.sourceCropRect != null &&
+              !request.sourceCropRect.isEmpty
+
             val overlays = buildList<TextureOverlay> {
               val frameTrack = request.avatarFrameTrack
               if (frameTrack != null && !prepared.portraitRect.isEmpty) {
@@ -324,6 +335,8 @@ class ClipTransformerEngine @Inject constructor(
                     frameWidth = plan.videoSegment.width,
                     frameHeight = plan.videoSegment.height,
                     playbackSpeed = safeSpeed,
+                    isFullResPasteBack = isFullResPasteBack,
+                    totalDurationMs = plan.totalDurationMs,
                   ),
                 )
               } else {
@@ -418,9 +431,13 @@ class ClipTransformerEngine @Inject constructor(
               add(OverlayEffect(overlays))
             }
             if (request.applyStudioGrade) {
-              add(AvatarStudioGlEffect(vignetteStrength = 0.20f))
+              add(AvatarStudioGlEffect(vignetteStrength = 0.10f))
             }
           }
+
+          // Match Media3 output cadence directly to Ditto's native 25 fps when talking-head frames
+          // are active so every encoded frame is 1:1 with a unique avatar frame (zero 3:2 pulldown stutter).
+          val effectiveVideoFps = request.avatarFrameTrack?.fps?.takeIf { it > 0 } ?: plan.videoSegment.fps
 
           val speedParams = if (abs(safeSpeed - 1.0f) > 0.01f) {
             val provider = object : SpeedProvider {
@@ -442,7 +459,7 @@ class ClipTransformerEngine @Inject constructor(
                 .build()
               EditedMediaItem.Builder(backdropMediaItem)
                 .setDurationUs(speedAdjustedDurationMs * 1_000L)
-                .setFrameRate(plan.videoSegment.fps)
+                .setFrameRate(effectiveVideoFps)
                 .setEffects(Effects(emptyList(), baseVideoEffects))
                 .build()
             }
@@ -454,7 +471,7 @@ class ClipTransformerEngine @Inject constructor(
                 .build()
               EditedMediaItem.Builder(imageMediaItem)
                 .setDurationUs(speedAdjustedDurationMs * 1_000L)
-                .setFrameRate(plan.videoSegment.fps)
+                .setFrameRate(effectiveVideoFps)
                 .setEffects(Effects(emptyList(), baseVideoEffects))
                 .build()
             }

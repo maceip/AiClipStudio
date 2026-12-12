@@ -14,6 +14,8 @@ import android.graphics.Shader
 import android.media.FaceDetector
 import android.net.Uri
 import com.clipstudio.core.model.AvatarStyle
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
 data class PortraitCropResult(
@@ -21,6 +23,8 @@ data class PortraitCropResult(
   val faceDetected: Boolean,
   val cropRect: Rect,
   val confidence: Float,
+  val sourceWidth: Int = 0,
+  val sourceHeight: Int = 0,
 )
 
 /**
@@ -101,7 +105,59 @@ object PortraitCropper {
       faceDetected = faceDetected,
       cropRect = cropRect,
       confidence = confidence,
+      sourceWidth = srcW,
+      sourceHeight = srcH,
     )
+  }
+
+  const val SOURCE_PORTRAIT_FILE = "source_portrait.jpg"
+  const val CROP_META_FILE = "crop_rect.txt"
+
+  /**
+   * Decodes the full-resolution portrait from [uri], crops the 256×256 Ditto face region, and
+   * persists an upright full-res `source_portrait.jpg` + `crop_rect.txt` into [enrollDir] so
+   * exports can perform seamless `M_c2o` high-resolution paste-back onto the original portrait.
+   */
+  fun decodeCropAndPersistSource(
+    context: Context,
+    uri: Uri,
+    enrollDir: File,
+    maxSourceDim: Int = 1920,
+  ): PortraitCropResult {
+    val imageSource = ImageDecoder.createSource(context.contentResolver, uri)
+    val decoded = ImageDecoder.decodeBitmap(imageSource) { decoder, info, _ ->
+      decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+      decoder.isMutableRequired = false
+      val w = info.size.width
+      val h = info.size.height
+      val maxDim = maxOf(w, h)
+      if (maxDim > maxSourceDim && maxDim > 0) {
+        val scale = maxSourceDim.toFloat() / maxDim.toFloat()
+        decoder.setTargetSize(
+          (w * scale).roundToInt().coerceAtLeast(256),
+          (h * scale).roundToInt().coerceAtLeast(256),
+        )
+      }
+    }
+    return try {
+      val result = cropPortraitWithMetadata(decoded)
+      if (result.faceDetected) {
+        runCatching {
+          enrollDir.mkdirs()
+          val srcFile = File(enrollDir, SOURCE_PORTRAIT_FILE)
+          FileOutputStream(srcFile).use { out ->
+            decoded.compress(Bitmap.CompressFormat.JPEG, 94, out)
+          }
+          val r = result.cropRect
+          File(enrollDir, CROP_META_FILE).writeText(
+            "${r.left},${r.top},${r.right},${r.bottom},${decoded.width},${decoded.height}",
+          )
+        }
+      }
+      result
+    } finally {
+      decoded.recycle()
+    }
   }
 
   fun decodeAndCropPortrait256(context: Context, uri: Uri): PortraitCropResult {

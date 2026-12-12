@@ -338,4 +338,26 @@ class MingAudioFrontendTest {
     assertTrue("Expected soft-limited peak <= 0.94, got $peak", peak <= 0.94f)
     assertEquals(0f, mastered.first(), 1e-5f)
   }
+
+  @Test
+  fun tightenSpeechPausesTrimsLeadingTrailingDeadAirAndCompressesLongStalls() {
+    val sr = 16_000
+    // 500ms dead lead + 600ms speech + 700ms stall + 600ms speech + 400ms dead tail = 2.8s
+    val total = (sr * 2.8).toInt()
+    val sig = FloatArray(total)
+    fun fillSpeech(startSec: Double, endSec: Double) {
+      val s = (sr * startSec).toInt()
+      val e = (sr * endSec).toInt()
+      for (i in s until e) {
+        sig[i] = (0.25 * kotlin.math.sin(2.0 * kotlin.math.PI * 240.0 * i / sr)).toFloat()
+      }
+    }
+    fillSpeech(0.50, 1.10)
+    fillSpeech(1.80, 2.40)
+
+    val tightened = PcmAudioResampler.tightenSpeechPauses(sig, sr)
+    val durSec = tightened.size.toDouble() / sr
+    assertTrue("Expected dead air & 700ms stall trimmed (1.3s..1.9s), got ${durSec}s", durSec in 1.30..1.90)
+    assertTrue(tightened.all { it.isFinite() })
+  }
 }

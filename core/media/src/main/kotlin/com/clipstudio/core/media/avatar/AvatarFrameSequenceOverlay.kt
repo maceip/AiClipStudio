@@ -3,9 +3,14 @@ package com.clipstudio.core.media.avatar
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import androidx.annotation.OptIn
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.util.UnstableApi
@@ -68,8 +73,10 @@ interface AvatarFrameTrackRenderer {
 }
 
 /**
- * Draws the creator's talking-head frames over the portrait card of the studio backdrop, frame by
- * frame in step with the export timeline.
+ * Draws the creator's talking-head frames over the studio backdrop in lockstep with the export
+ * timeline. Supports both:
+ *  - Full-bleed edge-to-edge studio framing (subtle cinema push-in + silky obsidian lower scrim)
+ *  - True `M_c2o` high-res paste-back (feathered elliptical alpha blend back onto original photo)
  */
 @OptIn(UnstableApi::class)
 class AvatarFrameSequenceOverlay(
@@ -79,24 +86,54 @@ class AvatarFrameSequenceOverlay(
   frameWidth: Int,
   frameHeight: Int,
   playbackSpeed: Float = 1.0f,
+  private val isFullResPasteBack: Boolean = false,
+  private val totalDurationMs: Long = 0L,
 ) : BitmapOverlay() {
 
   private val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
 
-  private val side = portraitRect.width().toInt().coerceAtLeast(2)
+  private val fullRect = RectF(portraitRect)
+  private val visibleRect = RectF(
+    portraitRect.left.coerceIn(0f, frameWidth.toFloat()),
+    portraitRect.top.coerceIn(0f, frameHeight.toFloat()),
+    portraitRect.right.coerceIn(0f, frameWidth.toFloat()),
+    portraitRect.bottom.coerceIn(0f, frameHeight.toFloat()),
+  )
+  private val overlayW = visibleRect.width().toInt().coerceAtLeast(2)
+  private val overlayH = visibleRect.height().toInt().coerceAtLeast(2)
+  private val upscaleSide = maxOf(overlayW, overlayH).coerceIn(256, 1080)
+
   private val settings: OverlaySettings = StaticOverlaySettings.Builder()
     .setBackgroundFrameAnchor(
-      portraitRect.centerX() / frameWidth * 2f - 1f,
-      1f - portraitRect.centerY() / frameHeight * 2f,
+      visibleRect.centerX() / frameWidth.coerceAtLeast(1) * 2f - 1f,
+      1f - visibleRect.centerY() / frameHeight.coerceAtLeast(1) * 2f,
     )
     .setOverlayFrameAnchor(0f, 0f)
     .build()
-  private val clip = Path().apply {
-    val r = side * 0.08f
-    addRoundRect(RectF(0f, 0f, side.toFloat(), side.toFloat()), r, r, Path.Direction.CW)
-  }
-  private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+  private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+  private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+  }
+
+  private val lowerScrimPaint: Paint? = if (!isFullResPasteBack) {
+    val fadeTop = overlayH * 0.62f
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      shader = LinearGradient(
+        0f,
+        fadeTop,
+        0f,
+        overlayH.toFloat(),
+        intArrayOf(0x00080B09, 0x60080B09, 0xD8080B09.toInt(), 0xFF080B09.toInt()),
+        floatArrayOf(0f, 0.42f, 0.80f, 1f),
+        Shader.TileMode.CLAMP,
+      )
+    }
+  } else {
+    null
+  }
+
+  private var featherMask: Bitmap? = null
   private var shownFile: File? = null
   private var shown: Bitmap? = null
   private var retired: Bitmap? = null
@@ -106,14 +143,14 @@ class AvatarFrameSequenceOverlay(
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
     val timelineMs = ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
     val file = track.frameFileAt(timelineMs)
-      ?: return still ?: compose(stillPortrait).also { still = it }
+      ?: return still ?: compose(stillPortrait, timelineMs).also { still = it }
     shown?.let { if (file == shownFile) return it }
     val decoded = BitmapFactory.decodeFile(file.absolutePath)
     if (decoded == null) {
       // One unreadable frame holds the previous frame (or still portrait on frame 0) instead of failing export.
-      return shown ?: still ?: compose(stillPortrait).also { still = it }
+      return shown ?: still ?: compose(stillPortrait, timelineMs).also { still = it }
     }
-    val composed = compose(decoded)
+    val composed = compose(decoded, timelineMs)
     decoded.recycle()
     // The frame shown two steps ago is no longer referenced by the compositor.
     retired?.recycle()
@@ -127,27 +164,83 @@ class AvatarFrameSequenceOverlay(
     retired?.recycle()
     shown?.recycle()
     still?.recycle()
+    featherMask?.recycle()
     lanczosBuf?.release()
     retired = null
     shown = null
     still = null
+    featherMask = null
     lanczosBuf = null
     super.release()
   }
 
   override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 
-  private fun compose(source: Bitmap): Bitmap {
-    val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+  private fun ensureFeatherMask(): Bitmap {
+    featherMask?.let { if (!it.isRecycled) return it }
+    val bmp = Bitmap.createBitmap(overlayW, overlayH, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    val cx = overlayW * 0.5f
+    val cy = overlayH * 0.5f
+    val rx = overlayW * 0.50f
+    val ry = overlayH * 0.50f
+    val grad = RadialGradient(
+      cx,
+      cy,
+      maxOf(rx, ry).coerceAtLeast(1f),
+      intArrayOf(Color.WHITE, Color.WHITE, 0xCCFFFFFF.toInt(), 0x00FFFFFF),
+      floatArrayOf(0f, 0.70f, 0.86f, 0.99f),
+      Shader.TileMode.CLAMP,
+    )
+    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = grad }
+    c.save()
+    c.scale(1f, (ry / rx.coerceAtLeast(1f)), cx, cy)
+    c.drawCircle(cx, cy, rx, p)
+    c.restore()
+    featherMask = bmp
+    return bmp
+  }
+
+  private fun compose(source: Bitmap, timelineMs: Long): Bitmap {
+    val out = Bitmap.createBitmap(overlayW, overlayH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
-    canvas.clipPath(clip)
-    val drawSource = if (source.width == 256 && source.height == 256 && side > 320) {
-      val up = lanczosBuf ?: LanczosUpscaler(256, side).also { lanczosBuf = it }
+    val drawSource = if (source.width == 256 && source.height == 256 && upscaleSide > 320) {
+      val up = lanczosBuf ?: LanczosUpscaler(256, upscaleSide).also { lanczosBuf = it }
       up.upscaleAndClarify(source)
     } else {
       source
     }
-    canvas.drawBitmap(drawSource, null, RectF(0f, 0f, side.toFloat(), side.toFloat()), paint)
+
+    val relLeft = fullRect.left - visibleRect.left
+    val relTop = fullRect.top - visibleRect.top
+    val relRight = fullRect.right - visibleRect.left
+    val relBottom = fullRect.bottom - visibleRect.top
+
+    if (isFullResPasteBack) {
+      canvas.drawBitmap(drawSource, null, RectF(relLeft, relTop, relRight, relBottom), paint)
+      canvas.drawBitmap(ensureFeatherMask(), 0f, 0f, maskPaint)
+    } else {
+      // Subtle slow cinema A-cam push-in anchored at top-center so hair never detaches from top edge
+      val progress = if (totalDurationMs > 1_000L) {
+        (timelineMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+      } else {
+        0f
+      }
+      val zoom = 1.03f + 0.045f * progress
+      val dstW = (relRight - relLeft) * zoom
+      val dstH = (relBottom - relTop) * zoom
+      val cx = (relLeft + relRight) * 0.5f
+      val zoomedDst = RectF(
+        cx - dstW * 0.5f,
+        relTop,
+        cx + dstW * 0.5f,
+        relTop + dstH,
+      )
+      canvas.drawBitmap(drawSource, null, zoomedDst, paint)
+      lowerScrimPaint?.let { scrim ->
+        canvas.drawRect(0f, overlayH * 0.62f, overlayW.toFloat(), overlayH.toFloat(), scrim)
+      }
+    }
     return out
   }
 

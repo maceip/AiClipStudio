@@ -92,6 +92,8 @@ object DittoHostMath {
   const val GAZE_Y_RATIO = 0.28f
   const val BLINK_OPEN_MIN = 60
   const val BLINK_OPEN_MAX = 100
+  const val EXPRESSIVE_BLINK_OPEN_MIN = 45
+  const val EXPRESSIVE_BLINK_OPEN_MAX = 85
   const val NET_SIZE = 256
   const val KP_FLOATS = 63
 
@@ -682,6 +684,117 @@ object DittoHostMath {
     val yawDeg = bin66ToDegree(yaw)
     val rollDeg = bin66ToDegree(roll)
     val dx = (yawDeg - src.yawDeg) * GAZE_X_RATIO // gaze compensation
+    val dy = (pitchDeg - src.pitchDeg) * GAZE_Y_RATIO
+    if (dx > 0f) {
+      exp[33] += dx * 0.0007f; exp[45] += dx * 0.001f
+    } else {
+      exp[33] += dx * 0.001f; exp[45] += dx * 0.0007f
+    }
+    exp[34] += dy * -0.001f
+    exp[46] += dy * -0.001f
+    return transformKeypoint(src.kp, pitchDeg, yawDeg, rollDeg, t, exp, s.scale)
+  }
+
+  /**
+   * Smooths continuous clip motion to eliminate head-pose jitter while preserving crisp lip sync:
+   * - 5-tap Gaussian kernel `[0.12, 0.22, 0.32, 0.22, 0.12]` on pose dims `[0, 202)`
+   * - 3-tap triangular kernel `[0.25, 0.50, 0.25]` on non-lip expression dims (brows, cheeks, eyes)
+   * Lip keypoints (`LIP_KP`) stay completely unsmoothed so fast plosives remain razor-sharp.
+   */
+  fun smoothMotionExpressive(motion: FloatArray): FloatArray {
+    val n = motion.size / MOTION_DIM
+    require(motion.size == n * MOTION_DIM) { "Motion has an unexpected size (${motion.size})." }
+    if (n <= 2) return motion.copyOf()
+    val out = motion.copyOf()
+    val w5 = floatArrayOf(0.12f, 0.22f, 0.32f, 0.22f, 0.12f)
+    for (i in 0 until n) {
+      val dstBase = i * MOTION_DIM
+      // 5-tap pose smoothing
+      for (d in 0 until POSE_DIMS) {
+        var acc = 0f
+        for (o in -2..2) {
+          val r = (i + o).coerceIn(0, n - 1)
+          acc += motion[r * MOTION_DIM + d] * w5[o + 2]
+        }
+        out[dstBase + d] = acc
+      }
+      // 3-tap upper-face / brow / cheek expression smoothing (lips untouched)
+      val rPrev = (i - 1).coerceAtLeast(0)
+      val rNext = (i + 1).coerceAtMost(n - 1)
+      for (k in 0 until 21) {
+        if (k in LIP_KP) continue
+        val kpBase = POSE_DIMS + k * 3
+        for (j in 0 until 3) {
+          val d = kpBase + j
+          out[dstBase + d] = 0.25f * motion[rPrev * MOTION_DIM + d] +
+            0.50f * motion[i * MOTION_DIM + d] +
+            0.25f * motion[rNext * MOTION_DIM + d]
+        }
+      }
+    }
+    return out
+  }
+
+  /** Computes a neutral reference motion frame by averaging the first few frames of a continuous clip. */
+  fun meanMotionReference(motion: FloatArray, sampleCount: Int = 5): DittoMotion {
+    val n = motion.size / MOTION_DIM
+    require(n >= 1 && motion.size == n * MOTION_DIM) { "Motion has an unexpected size (${motion.size})." }
+    val count = min(sampleCount.coerceAtLeast(1), n)
+    if (count == 1) return splitMotion(motion, 0)
+    val avg = FloatArray(MOTION_DIM)
+    val inv = 1f / count.toFloat()
+    for (r in 0 until count) {
+      val base = r * MOTION_DIM
+      for (d in 0 until MOTION_DIM) avg[d] += motion[base + d] * inv
+    }
+    return splitMotion(avg, 0)
+  }
+
+  /**
+   * Expressive full-face talking-head keypoint driver:
+   * - True degree-space head pitch/yaw/roll deltas (no logit-peak dampening) with natural gaze tracking
+   * - Unfreezes upper-face, eyebrow, cheek, and jaw contour keypoints (`0.65x`) + subtle eye crinkle (`0.35x`)
+   *   alongside crisp lip articulation (`1.08x`) so the face moves organically rather than mouth-only.
+   */
+  fun driveFrameExpressive(
+    src: DittoSource,
+    d: DittoMotion,
+    d0: DittoMotion,
+    deltaEye63: FloatArray,
+    scaleRatio: Float,
+  ): FloatArray {
+    require(deltaEye63.size == KP_FLOATS) { "Blink offsets have ${deltaEye63.size} values, expected $KP_FLOATS." }
+    val s = src.motion
+    val r = scaleRatio.coerceIn(0.65f, 1.35f)
+    val dPitchDeg = bin66ToDegree(d.pitch) - bin66ToDegree(d0.pitch)
+    val dYawDeg = bin66ToDegree(d.yaw) - bin66ToDegree(d0.yaw)
+    val dRollDeg = bin66ToDegree(d.roll) - bin66ToDegree(d0.roll)
+    val pitchDeg = (src.pitchDeg + dPitchDeg * 1.25f + DELTA_PITCH_DEG)
+      .coerceIn(src.pitchDeg - 13f, src.pitchDeg + 13f)
+    val yawDeg = (src.yawDeg + dYawDeg * 1.25f)
+      .coerceIn(src.yawDeg - 15f, src.yawDeg + 15f)
+    val rollDeg = (src.rollDeg + dRollDeg * 1.15f)
+      .coerceIn(src.rollDeg - 9f, src.rollDeg + 9f)
+    val t = floatArrayOf(
+      s.t[0] + ((d.t[0] - d0.t[0]) * 0.85f).coerceIn(-0.055f, 0.055f),
+      s.t[1] + ((d.t[1] - d0.t[1]) * 0.85f).coerceIn(-0.055f, 0.055f),
+      s.t[2],
+    )
+    val exp = FloatArray(KP_FLOATS)
+    for (k in 0 until 21) {
+      val lip = k in LIP_KP
+      val eye = k in EYE_KP
+      for (j in 0 until 3) {
+        val i = k * 3 + j
+        val delta = (d.exp[i] - d0.exp[i]) * r
+        exp[i] = when {
+          lip -> s.exp[i] + delta * 1.08f
+          eye -> s.exp[i] + deltaEye63[i] + delta * 0.35f
+          else -> s.exp[i] + delta * 0.65f
+        }
+      }
+    }
+    val dx = (yawDeg - src.yawDeg) * GAZE_X_RATIO
     val dy = (pitchDeg - src.pitchDeg) * GAZE_Y_RATIO
     if (dx > 0f) {
       exp[33] += dx * 0.0007f; exp[45] += dx * 0.001f

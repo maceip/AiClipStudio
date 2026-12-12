@@ -161,32 +161,124 @@ object PcmAudioResampler {
   }
 
   /**
-   * Studio broadcast speech mastering applied to synthesized voiceover beats:
-   *  - 75 Hz high-pass filter (removes DC offset & sub-bass rumble)
-   *  - +1.8 dB @ 3.2 kHz peaking presence shelf (crisp vocal intelligibility)
-   *  - Consistent broadcast RMS leveling (0.145) + soft-knee limiter (-1 dBFS) + 10 ms de-click fades
+   * Tightens unnatural dead air in synthesized speech without clipping breath/consonants:
+   *  - Trims leading silence down to [maxLeadMs] (default 45 ms)
+   *  - Trims trailing silence down to [maxTrailMs] (default 85 ms)
+   *  - Compresses excessive internal pauses longer than [maxInternalPauseMs] (default 340 ms)
+   *    down to [targetInternalPauseMs] (default 220 ms) with 20 ms cosine crossfades
    */
-  fun masterBroadcastSpeech(samples: FloatArray, sampleRateHz: Int): FloatArray {
+  fun tightenSpeechPauses(
+    samples: FloatArray,
+    sampleRateHz: Int,
+    maxLeadMs: Int = 45,
+    maxTrailMs: Int = 85,
+    maxInternalPauseMs: Int = 340,
+    targetInternalPauseMs: Int = 220,
+    silenceRmsThreshold: Float = 0.012f,
+  ): FloatArray {
     if (samples.isEmpty() || sampleRateHz <= 0) return samples.copyOf()
-    val rc = 1.0 / (2.0 * Math.PI * 75.0)
-    val dt = 1.0 / sampleRateHz
-    val alpha = (rc / (rc + dt)).toFloat()
-    val hp = FloatArray(samples.size)
-    var prevX = 0f
-    var prevY = 0f
-    for (i in samples.indices) {
-      val x = samples[i]
-      val y = alpha * (prevY + x - prevX)
-      hp[i] = y
-      prevX = x
-      prevY = y
-    }
+    val hop = ((sampleRateHz * 20L) / 1_000L).toInt().coerceAtLeast(1)
+    val nFrames = samples.size / hop
+    if (nFrames <= 4) return samples.copyOf()
 
-    val f0 = 3200.0
-    val q = 1.1
-    val dbGain = 1.8
+    val frameActive = BooleanArray(nFrames)
+    var firstActive = -1
+    var lastActive = -1
+    for (f in 0 until nFrames) {
+      val start = f * hop
+      val end = minOf(start + hop, samples.size)
+      var sumSq = 0.0
+      for (i in start until end) {
+        val v = samples[i].toDouble()
+        sumSq += v * v
+      }
+      val rms = kotlin.math.sqrt(sumSq / (end - start).coerceAtLeast(1)).toFloat()
+      if (rms >= silenceRmsThreshold) {
+        frameActive[f] = true
+        if (firstActive < 0) firstActive = f
+        lastActive = f
+      }
+    }
+    if (firstActive < 0) return samples.copyOf()
+
+    val leadFrames = (maxLeadMs / 20).coerceAtLeast(1)
+    val trailFrames = (maxTrailMs / 20).coerceAtLeast(1)
+    val startSample = ((firstActive - leadFrames).coerceAtLeast(0) * hop).coerceIn(0, samples.size)
+    val endSample = (((lastActive + 1 + trailFrames).coerceAtMost(nFrames)) * hop).coerceIn(startSample, samples.size)
+
+    // Collect kept spans, compressing long internal pauses smoothly
+    val maxPauseFrames = (maxInternalPauseMs / 20).coerceAtLeast(6)
+    val keepHalfPauseSamples = (((targetInternalPauseMs / 2L) * sampleRateHz) / 1_000L).toInt().coerceAtLeast(1)
+    val xfade = ((sampleRateHz * 20L) / 1_000L).toInt().coerceAtLeast(1)
+
+    val spans = ArrayList<IntRange>()
+    var curStart = startSample
+    var f = firstActive
+    while (f <= lastActive) {
+      if (!frameActive[f]) {
+        val pauseStart = f
+        while (f <= lastActive && !frameActive[f]) f++
+        val pauseLen = f - pauseStart
+        if (pauseLen > maxPauseFrames) {
+          val cutStart = minOf(pauseStart * hop + keepHalfPauseSamples, endSample)
+          val cutEnd = maxOf(f * hop - keepHalfPauseSamples, cutStart)
+          if (cutEnd > cutStart + xfade * 2) {
+            if (cutStart > curStart) spans += curStart until cutStart
+            curStart = cutEnd
+          }
+        }
+      } else {
+        f++
+      }
+    }
+    if (endSample > curStart) spans += curStart until endSample
+
+    if (spans.size == 1 && spans[0].first == 0 && spans[0].last == samples.size - 1) {
+      return samples.copyOf()
+    }
+    if (spans.isEmpty()) return samples.copyOf()
+
+    var totalLen = 0
+    for ((idx, sp) in spans.withIndex()) {
+      val len = sp.last - sp.first + 1
+      totalLen += if (idx == 0) len else (len - minOf(xfade, len / 2)).coerceAtLeast(0)
+    }
+    if (totalLen <= 0) return samples.copyOf()
+
+    val out = FloatArray(totalLen)
+    var dstPos = 0
+    for ((idx, sp) in spans.withIndex()) {
+      val len = sp.last - sp.first + 1
+      if (idx == 0) {
+        System.arraycopy(samples, sp.first, out, 0, len)
+        dstPos = len
+      } else {
+        val ov = minOf(xfade, dstPos, len / 2)
+        for (k in 0 until ov) {
+          val w = 0.5f * (1f - kotlin.math.cos(Math.PI * k / ov).toFloat())
+          val oIdx = dstPos - ov + k
+          out[oIdx] = out[oIdx] * (1f - w) + samples[sp.first + k] * w
+        }
+        val rem = len - ov
+        if (rem > 0) {
+          System.arraycopy(samples, sp.first + ov, out, dstPos, rem)
+          dstPos += rem
+        }
+      }
+    }
+    return if (dstPos == out.size) out else out.copyOf(dstPos)
+  }
+
+  private fun applyPeakingEq(
+    input: FloatArray,
+    sampleRateHz: Int,
+    f0Hz: Double,
+    q: Double,
+    dbGain: Double,
+  ): FloatArray {
+    if (input.isEmpty() || sampleRateHz <= 0 || f0Hz >= sampleRateHz * 0.48) return input.copyOf()
     val aAmp = Math.pow(10.0, dbGain / 40.0)
-    val w0 = 2.0 * Math.PI * f0 / sampleRateHz
+    val w0 = 2.0 * Math.PI * f0Hz / sampleRateHz
     val cosW = kotlin.math.cos(w0)
     val sinW = kotlin.math.sin(w0)
     val bwAlpha = sinW / (2.0 * q)
@@ -196,25 +288,50 @@ object PcmAudioResampler {
     val b2 = ((1.0 - bwAlpha * aAmp) / a0).toFloat()
     val a1 = ((-2.0 * cosW) / a0).toFloat()
     val a2 = ((1.0 - bwAlpha / aAmp) / a0).toFloat()
-    val eq = FloatArray(hp.size)
-    var x1 = 0f
-    var x2 = 0f
-    var y1 = 0f
-    var y2 = 0f
-    var sumSq = 0.0
-    for (i in hp.indices) {
-      val x0 = hp[i]
+    val out = FloatArray(input.size)
+    var x1 = 0f; var x2 = 0f; var y1 = 0f; var y2 = 0f
+    for (i in input.indices) {
+      val x0 = input[i]
       val y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
-      eq[i] = y0
-      sumSq += y0.toDouble() * y0.toDouble()
-      x2 = x1
-      x1 = x0
-      y2 = y1
-      y1 = y0
+      out[i] = y0
+      x2 = x1; x1 = x0; y2 = y1; y1 = y0
+    }
+    return out
+  }
+
+  /**
+   * Studio broadcast speech mastering applied to synthesized voiceover beats:
+   *  - Smart edge & long-stall silence tightening (preserves natural breaths, trims dead air)
+   *  - 75 Hz high-pass filter (removes DC offset & sub-bass rumble)
+   *  - +1.4 dB @ 175 Hz subtle vocal chest warmth + +1.2 dB @ 2.9 kHz intelligibility
+   *  - -1.8 dB @ 6.4 kHz neural vocoder de-harsh smoothing
+   *  - Consistent broadcast RMS leveling (0.155) + soft-knee limiter (-1.2 dBFS) + 10 ms de-click fades
+   */
+  fun masterBroadcastSpeech(samples: FloatArray, sampleRateHz: Int): FloatArray {
+    if (samples.isEmpty() || sampleRateHz <= 0) return samples.copyOf()
+    val tightened = tightenSpeechPauses(samples, sampleRateHz)
+    val rc = 1.0 / (2.0 * Math.PI * 75.0)
+    val dt = 1.0 / sampleRateHz
+    val alpha = (rc / (rc + dt)).toFloat()
+    val hp = FloatArray(tightened.size)
+    var prevX = 0f
+    var prevY = 0f
+    for (i in tightened.indices) {
+      val x = tightened[i]
+      val y = alpha * (prevY + x - prevX)
+      hp[i] = y
+      prevX = x
+      prevY = y
     }
 
+    val warm = applyPeakingEq(hp, sampleRateHz, f0Hz = 175.0, q = 0.9, dbGain = 1.4)
+    val present = applyPeakingEq(warm, sampleRateHz, f0Hz = 2900.0, q = 1.1, dbGain = 1.2)
+    val eq = applyPeakingEq(present, sampleRateHz, f0Hz = 6400.0, q = 1.2, dbGain = -1.8)
+
+    var sumSq = 0.0
+    for (v in eq) sumSq += v.toDouble() * v.toDouble()
     val curRms = kotlin.math.sqrt(sumSq / eq.size.coerceAtLeast(1)).coerceAtLeast(1e-5)
-    val gain = (0.145 / curRms).toFloat().coerceAtMost(8.0f)
+    val gain = (0.155 / curRms).toFloat().coerceAtMost(8.0f)
     val out = FloatArray(eq.size) { i ->
       val v = eq[i] * gain
       val av = kotlin.math.abs(v)
@@ -232,5 +349,16 @@ object PcmAudioResampler {
       out[out.size - 1 - i] *= w
     }
     return out
+  }
+
+  /**
+   * Tightens dead air and applies studio broadcast voice polish to an existing beat WAV,
+   * writing the polished WAV to [outputWav] and returning its exact duration in milliseconds.
+   */
+  fun polishWavFileForExport(inputWav: File, outputWav: File): Long {
+    val decoded = parsePcm16MonoWav(inputWav)
+    val polished = masterBroadcastSpeech(decoded.samples, decoded.sampleRateHz)
+    writePcm16MonoWav(outputWav, decoded.sampleRateHz, polished)
+    return ((polished.size.toLong() * 1_000L) / decoded.sampleRateHz.coerceAtLeast(1)).coerceAtLeast(500L)
   }
 }

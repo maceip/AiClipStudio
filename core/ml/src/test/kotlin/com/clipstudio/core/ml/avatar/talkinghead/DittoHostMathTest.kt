@@ -515,4 +515,37 @@ class DittoHostMathTest {
     val pixels = IntArray(64) { (0xFF shl 24) or (rgb[it * 3].toInt() shl 16) or (rgb[it * 3 + 1].toInt() shl 8) or rgb[it * 3 + 2].toInt() }
     assertClose("to_nchw01", v("net_in_crop"), DittoHostMath.argbToNchw01(pixels), rel = 0.0, absFloor = 0.0)
   }
+
+  @Test
+  fun `driveFrameExpressive unfreezes upper face keypoints and preserves lip sharpness when smoothed`() {
+    val src = smokeSource()
+    val ratio = DittoHostMath.scaleRatio(consts, src)
+    val zeroEye = FloatArray(63)
+    val m0 = FloatArray(DittoHostMath.MOTION_DIM) { i -> if (i == 0) 0.2f else 0f }
+    val m1 = m0.copyOf()
+    // Perturb brow/cheek keypoint 2 and lip keypoint 19
+    m1[DittoHostMath.POSE_DIMS + 2 * 3 + 1] = 0.05f
+    m1[DittoHostMath.POSE_DIMS + 19 * 3 + 1] = 0.08f
+    val d0 = DittoHostMath.splitMotion(m0, 0)
+    val d1 = DittoHostMath.splitMotion(m1, 0)
+
+    val baseline0 = DittoHostMath.driveFrame(src, d0, d0, zeroEye, ratio)
+    val baseline1 = DittoHostMath.driveFrame(src, d1, d0, zeroEye, ratio)
+    val expr0 = DittoHostMath.driveFrameExpressive(src, d0, d0, zeroEye, ratio)
+    val expr1 = DittoHostMath.driveFrameExpressive(src, d1, d0, zeroEye, ratio)
+
+    // Baseline hard-freezes keypoint 2; expressive unfreezes it while keeping all outputs finite
+    assertEquals(baseline0[2 * 3 + 1], baseline1[2 * 3 + 1], 1e-6f)
+    assertTrue("Expressive driver must animate upper-face kp 2", kotlin.math.abs(expr1[2 * 3 + 1] - expr0[2 * 3 + 1]) > 0.01f)
+    assertTrue("Expressive driver must animate lip kp 19", kotlin.math.abs(expr1[19 * 3 + 1] - expr0[19 * 3 + 1]) > 0.02f)
+    assertTrue(expr1.all { it.isFinite() })
+
+    // smoothMotionExpressive smooths non-lip kp 2 impulse while leaving lip kp 19 impulse crisp
+    val seq = FloatArray(5 * DittoHostMath.MOTION_DIM)
+    seq[2 * DittoHostMath.MOTION_DIM + DittoHostMath.POSE_DIMS + 2 * 3 + 1] = 1.0f
+    seq[2 * DittoHostMath.MOTION_DIM + DittoHostMath.POSE_DIMS + 19 * 3 + 1] = 1.0f
+    val smoothed = DittoHostMath.smoothMotionExpressive(seq)
+    assertEquals(0.5f, smoothed[2 * DittoHostMath.MOTION_DIM + DittoHostMath.POSE_DIMS + 2 * 3 + 1], 1e-5f)
+    assertEquals(1.0f, smoothed[2 * DittoHostMath.MOTION_DIM + DittoHostMath.POSE_DIMS + 19 * 3 + 1], 1e-5f)
+  }
 }
