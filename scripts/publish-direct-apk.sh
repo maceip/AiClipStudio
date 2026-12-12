@@ -4,6 +4,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
+if [[ ! -f "${ROOT_DIR}/debug.keystore" ]]; then
+  echo "ERROR: Missing shared ${ROOT_DIR}/debug.keystore — refusing to sign with a mismatched ephemeral key." >&2
+  exit 2
+fi
+
+if [[ -z "${DO_SPACES_ACCESS_KEY:-}" || -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
+  for env_candidate in "${HOME}/trap/.env" "${HOME}/.env"; do
+    if [[ -f "${env_candidate}" ]]; then
+      while IFS='=' read -r k v; do
+        k="${k// /}"
+        v="${v%\"}" ; v="${v#\"}" ; v="${v%\'}" ; v="${v#\'}"
+        if [[ "${k}" == "DO_SPACES_ACCESS_KEY" && -z "${DO_SPACES_ACCESS_KEY:-}" ]]; then
+          export DO_SPACES_ACCESS_KEY="${v}"
+        elif [[ "${k}" == "DO_SPACES_SECRET_KEY" && -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
+          export DO_SPACES_SECRET_KEY="${v}"
+        fi
+      done < "${env_candidate}"
+    fi
+  done
+fi
+
 if [[ -z "${DO_SPACES_ACCESS_KEY:-}" || -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
   echo "ERROR: Set DO_SPACES_ACCESS_KEY and DO_SPACES_SECRET_KEY before running." >&2
   exit 2
@@ -23,9 +44,9 @@ if [[ ! -f "${APK_PATH}" ]]; then
   exit 1
 fi
 
-APK_SIZE="$(stat -c %s "${APK_PATH}")"
+APK_SIZE="$(python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "${APK_PATH}")"
 APK_MB="$(awk "BEGIN {printf \"%.1f\", ${APK_SIZE}/(1024*1024)}")"
-APK_SHA256="$(sha256sum "${APK_PATH}" | awk '{print $1}')"
+APK_SHA256="$(python3 -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(b) for b in iter(lambda: f.read(1048576), b"")]; print(h.hexdigest())' "${APK_PATH}")"
 
 TMP_JSON="/tmp/aiclipstudio_latest.json"
 TMP_HTML="/tmp/aiclipstudio_install.html"
@@ -39,6 +60,7 @@ python3 - <<PY
 import json, os
 data = {
     "versionName": "${VERSION_NAME}",
+    "versionCode": 1,
     "commitSha": "${SHORT_SHA}",
     "publishedAtIso": "${PUBLISHED_AT}",
     "title": "AiClipStudio Direct Build (${SHORT_SHA})",

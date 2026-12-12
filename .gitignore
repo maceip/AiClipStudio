@@ -15,7 +15,6 @@ build/
 .cxx
 local.properties
 .env
-debug.keystore
 .android-preview/
 artifacts/
 models/
@@ -35,3 +34,4 @@ ai_pack_*/src/main/assets/*
 .agents/
 *.jks
 *.keystore
+!debug.keystore
