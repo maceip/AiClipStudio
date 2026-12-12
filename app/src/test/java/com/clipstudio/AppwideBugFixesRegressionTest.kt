@@ -114,11 +114,11 @@ class AppwideBugFixesRegressionTest {
 
     val updated = clipRepo.getClip(base.id)!!
     assertEquals(ClipStatus.VOICED, updated.status)
-    // 2500ms audio + 250ms BEAT_TAIL_MS = 2750ms (proving JUNK chunk was skipped cleanly)
-    assertEquals(2_750L, updated.beats.first().durationMs)
-    // Custom trim start (2000ms) must NOT be reset to 0ms
+    // 2500ms audio + 350ms BEAT_TAIL_MS = 2850ms (proving JUNK chunk was skipped cleanly)
+    assertEquals(2_850L, updated.beats.first().durationMs)
+    // Custom trim start (2000ms) must NOT be reset to 0ms; end clamped to 4 * 2850ms = 11400ms
     assertEquals(2_000L, updated.trimRange.startMs)
-    assertEquals(11_000L, updated.trimRange.endMs)
+    assertEquals(11_400L, updated.trimRange.endMs)
   }
 
   @Test
@@ -143,25 +143,29 @@ class AppwideBugFixesRegressionTest {
   @Test
   fun partialStrayAppDirDoesNotShadowCompleteSideloadBundle() {
     val app = ApplicationProvider.getApplicationContext<Application>()
-    val registry = ModelHarnessRegistry(app, PlayAiPackDeliveryManager(app))
+    val sideloadRoot = File(app.cacheDir, "test_sideload_models").apply {
+      deleteRecursively()
+      mkdirs()
+    }
+    val registry = ModelHarnessRegistry(app, PlayAiPackDeliveryManager(app), sideloadRoot)
     val bundleId = ModelHarnessRegistry.BUNDLE_DITTO_LITERT
 
     val appBundleDir = File(app.filesDir, "models/$bundleId").apply {
       deleteRecursively()
       mkdirs()
     }
-    val extModelsDir = File(app.getExternalFilesDir(null)!!, "models/$bundleId").apply {
+    val sideloadBundleDir = File(sideloadRoot, bundleId).apply {
       deleteRecursively()
       mkdirs()
     }
     try {
-      // Put 1 stray file in app filesDir and ALL 6 valid TFL3 subgraphs in external files dir
+      // Put 1 stray file in app filesDir and ALL 6 valid TFL3 subgraphs in sideloadRoot
       File(appBundleDir, "appearance_extractor.tflite").writeBytes(
         byteArrayOf(0, 0, 0, 0, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte(), 0),
       )
       val spec = registry.findBundle(bundleId)!!
       spec.defaultFiles.forEach { fileSpec ->
-        File(extModelsDir, fileSpec.localRelPath).apply {
+        File(sideloadBundleDir, fileSpec.localRelPath).apply {
           parentFile?.mkdirs()
           writeBytes(
             byteArrayOf(0, 0, 0, 0, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte(), 0),
@@ -169,11 +173,11 @@ class AppwideBugFixesRegressionTest {
         }
       }
       val status = registry.inspectBundleOnDisk(bundleId)
-      assertTrue("Expected complete external dir to win over 1-file appDir", status.ready)
-      assertEquals(extModelsDir.absolutePath, status.rootPath)
+      assertTrue("Expected complete sideload dir to win over 1-file appDir", status.ready)
+      assertEquals(sideloadBundleDir.absolutePath, status.rootPath)
     } finally {
       appBundleDir.deleteRecursively()
-      extModelsDir.deleteRecursively()
+      sideloadRoot.deleteRecursively()
     }
   }
 

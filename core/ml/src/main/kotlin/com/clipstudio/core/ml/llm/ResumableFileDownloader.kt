@@ -55,6 +55,17 @@ class ResumableFileDownloader(private val client: OkHttpClient) {
     val chunkMapFile = File(targetFile.parentFile, "${targetFile.name}.part.map")
     if (chunkMapFile.isFile && !partFile.isFile) chunkMapFile.delete()
 
+    // Fast-path: already verified on disk (must run BEFORE parallel chunked download so
+    // an already-complete >= 32 MB model is never re-downloaded).
+    if (targetFile.isFile && expectedSize > 0L && targetFile.length() == expectedSize) {
+      val actualSha = computeSha256(targetFile)
+      if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
+        if (partFile.isFile) partFile.delete()
+        if (chunkMapFile.isFile) chunkMapFile.delete()
+        return Outcome.Success(targetFile, actualSha)
+      }
+    }
+
     // Large files go through parallel chunked ranges when the host supports them.
     if (expectedSize >= CHUNKED_MIN_BYTES) {
       val chunked = downloadChunked(
@@ -63,14 +74,6 @@ class ResumableFileDownloader(private val client: OkHttpClient) {
       if (chunked != null) return chunked
     } else if (chunkMapFile.isFile) {
       chunkMapFile.delete()
-    }
-
-    // Fast-path: already verified on disk
-    if (targetFile.isFile && expectedSize > 0L && targetFile.length() == expectedSize) {
-      val actualSha = computeSha256(targetFile)
-      if (expectedSha256 == null || actualSha.equals(expectedSha256, ignoreCase = true)) {
-        return Outcome.Success(targetFile, actualSha)
-      }
     }
 
     // A .part larger than the expected file can never resume into a valid file.

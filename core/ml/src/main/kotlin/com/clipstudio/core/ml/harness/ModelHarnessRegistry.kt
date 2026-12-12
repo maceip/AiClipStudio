@@ -64,11 +64,21 @@ class ModelHarnessRegistry @Inject constructor(
   @ApplicationContext private val context: Context,
   private val playAiPackDeliveryManager: PlayAiPackDeliveryManager,
 ) {
+  private var sideloadRootOverride: File? = null
+
   constructor(context: Context) : this(context, PlayAiPackDeliveryManager(context))
+
+  constructor(
+    context: Context,
+    playAiPackDeliveryManager: PlayAiPackDeliveryManager,
+    sideloadRootOverride: File,
+  ) : this(context, playAiPackDeliveryManager) {
+    this.sideloadRootOverride = sideloadRootOverride
+  }
 
   fun appModelsRoot(): File = File(context.filesDir, "models").apply { mkdirs() }
 
-  fun sideloadModelsRoot(): File = File(SIDELOAD_ROOT)
+  fun sideloadModelsRoot(): File = sideloadRootOverride ?: File(SIDELOAD_ROOT)
 
   fun allModelStorageRoots(): List<File> = buildList {
     add(appModelsRoot())

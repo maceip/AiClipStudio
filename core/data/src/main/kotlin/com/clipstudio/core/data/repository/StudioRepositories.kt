@@ -76,7 +76,10 @@ class ClipRepository @Inject constructor(
     clipDao.getClipById(clipId)?.toDomain()
 
   suspend fun saveClip(clip: ClipProject) {
-    val updated = clip.copy(updatedAtEpochMs = System.currentTimeMillis())
+    val updated = clip.copy(
+      beats = clip.beats.map { it.copy(clipId = clip.id) },
+      updatedAtEpochMs = System.currentTimeMillis(),
+    )
     clipDao.upsertClipWithBeats(updated.toEntity(), updated.beats.map { it.toEntity() })
   }
 
