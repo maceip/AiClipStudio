@@ -15,7 +15,9 @@ if [[ -z "${DO_SPACES_ACCESS_KEY:-}" || -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
       while IFS='=' read -r k v; do
         k="${k// /}"
         v="${v%\"}" ; v="${v#\"}" ; v="${v%\'}" ; v="${v#\'}"
-        if [[ "${k}" == "DO_SPACES_ACCESS_KEY" && -z "${DO_SPACES_ACCESS_KEY:-}" ]]; then
+        if [[ "${k}" == "DO_SPACES_WRITE_KEY_ID" && -z "${DO_SPACES_WRITE_KEY_ID:-}" ]]; then
+          export DO_SPACES_WRITE_KEY_ID="${v}"
+        elif [[ "${k}" == "DO_SPACES_ACCESS_KEY" && -z "${DO_SPACES_ACCESS_KEY:-}" ]]; then
           export DO_SPACES_ACCESS_KEY="${v}"
         elif [[ "${k}" == "DO_SPACES_SECRET_KEY" && -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
           export DO_SPACES_SECRET_KEY="${v}"
@@ -25,8 +27,14 @@ if [[ -z "${DO_SPACES_ACCESS_KEY:-}" || -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
   done
 fi
 
+# Support cloud-secret naming: DO_SPACES_WRITE_KEY_ID (20-char DO...) + DO_SPACES_ACCESS_KEY (secret)
+if [[ -n "${DO_SPACES_WRITE_KEY_ID:-}" && -z "${DO_SPACES_SECRET_KEY:-}" && -n "${DO_SPACES_ACCESS_KEY:-}" ]]; then
+  export DO_SPACES_SECRET_KEY="${DO_SPACES_ACCESS_KEY}"
+  export DO_SPACES_ACCESS_KEY="${DO_SPACES_WRITE_KEY_ID}"
+fi
+
 if [[ -z "${DO_SPACES_ACCESS_KEY:-}" || -z "${DO_SPACES_SECRET_KEY:-}" ]]; then
-  echo "ERROR: Set DO_SPACES_ACCESS_KEY and DO_SPACES_SECRET_KEY before running." >&2
+  echo "ERROR: Set DO_SPACES_ACCESS_KEY and DO_SPACES_SECRET_KEY (or DO_SPACES_WRITE_KEY_ID) before running." >&2
   exit 2
 fi
 
