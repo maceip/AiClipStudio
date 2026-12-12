@@ -1,9 +1,12 @@
 package com.clipstudio.core.ml.llm
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -63,65 +66,76 @@ class ResumableFileDownloader(private val client: OkHttpClient) {
     if (existingBytes > 0L) requestBuilder.header("Range", "bytes=$existingBytes-")
     val call = client.newCall(requestBuilder.build())
 
-    // Abort a blocking socket read as soon as the surrounding coroutine is cancelled.
-    val job = currentCoroutineContext().job
-    val cancelHandle = job.invokeOnCompletion { call.cancel() }
     var wasResumed = false
-    try {
-      call.execute().use { response ->
-        if (response.code == 416) {
-          partFile.delete()
-          return Outcome.Failed("Resume offset rejected (HTTP 416); restarting download cleanly.", retryable = true, partBytes = 0L)
+    val earlyOutcome: Outcome? = coroutineScope {
+      // Abort a blocking socket read immediately when the surrounding coroutine is cancelled.
+      val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+          awaitCancellation()
+        } finally {
+          call.cancel()
         }
-        if (!response.isSuccessful) {
-          val code = response.code
-          val message = when (code) {
-            404 -> "Remote file not found (HTTP 404)."
-            401, 403 -> "Access denied by model host (HTTP $code)."
-            else -> "Download failed (HTTP $code)"
+      }
+      try {
+        call.execute().use { response ->
+          if (response.code == 416) {
+            partFile.delete()
+            return@coroutineScope Outcome.Failed("Resume offset rejected (HTTP 416); restarting download cleanly.", retryable = true, partBytes = 0L)
           }
-          val transient = code >= 500 || code == 408 || code == 429
-          return Outcome.Failed(message, retryable = transient, partBytes = existingBytes)
-        }
+          if (!response.isSuccessful) {
+            val code = response.code
+            val message = when (code) {
+              404 -> "Remote file not found (HTTP 404)."
+              401, 403 -> "Access denied by model host (HTTP $code)."
+              else -> "Download failed (HTTP $code)"
+            }
+            val transient = code >= 500 || code == 408 || code == 429
+            return@coroutineScope Outcome.Failed(message, retryable = transient, partBytes = existingBytes)
+          }
 
-        wasResumed = response.code == 206 && existingBytes > 0L
-        val body = response.body
-        val contentLen = body.contentLength()
-        val totalBytes = when {
-          wasResumed && contentLen > 0L -> existingBytes + contentLen
-          contentLen > 0L -> contentLen
-          else -> expectedSize.coerceAtLeast(1L)
-        }
-        val resumedFrom = if (wasResumed) existingBytes else 0L
-        var downloaded = resumedFrom
-        var lastEmit = downloaded
-        val buffer = ByteArray(64 * 1024)
+          wasResumed = response.code == 206 && existingBytes > 0L
+          val body = response.body
+          val contentLen = body.contentLength()
+          val totalBytes = when {
+            wasResumed && contentLen > 0L -> existingBytes + contentLen
+            contentLen > 0L -> contentLen
+            else -> expectedSize.coerceAtLeast(1L)
+          }
+          val resumedFrom = if (wasResumed) existingBytes else 0L
+          var downloaded = resumedFrom
+          var lastEmit = downloaded
+          val buffer = ByteArray(64 * 1024)
 
-        body.byteStream().use { input ->
-          FileOutputStream(partFile, wasResumed).use { output ->
-            while (job.isActive && !isStopped()) {
-              val read = input.read(buffer)
-              if (read == -1) break
-              output.write(buffer, 0, read)
-              downloaded += read
-              if (downloaded - lastEmit >= PROGRESS_STEP_BYTES || downloaded >= totalBytes) {
-                lastEmit = downloaded
-                listener.onProgress(downloaded, totalBytes, resumedFrom, "Downloading")
+          body.byteStream().use { input ->
+            FileOutputStream(partFile, wasResumed).use { output ->
+              while (currentCoroutineContext().isActive && !isStopped()) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                output.write(buffer, 0, read)
+                downloaded += read
+                if (downloaded - lastEmit >= PROGRESS_STEP_BYTES || downloaded >= totalBytes) {
+                  lastEmit = downloaded
+                  listener.onProgress(downloaded, totalBytes, resumedFrom, "Downloading")
+                }
               }
             }
           }
+          if (!currentCoroutineContext().isActive) throw CancellationException("Download cancelled")
+          if (isStopped()) return@coroutineScope Outcome.Stopped(partFile.length())
         }
-        if (!job.isActive || isStopped()) return Outcome.Stopped(partFile.length())
+        null
+      } catch (c: CancellationException) {
+        throw c
+      } catch (e: IOException) {
+        val partBytes = if (partFile.isFile) partFile.length() else 0L
+        if (!currentCoroutineContext().isActive) throw CancellationException("Download cancelled", e)
+        if (isStopped()) return@coroutineScope Outcome.Stopped(partBytes)
+        Outcome.Failed(e.message ?: "Network error during model download", retryable = true, partBytes = partBytes)
+      } finally {
+        cancelWatcher.cancel()
       }
-    } catch (c: CancellationException) {
-      throw c
-    } catch (e: IOException) {
-      val partBytes = if (partFile.isFile) partFile.length() else 0L
-      if (!job.isActive || isStopped()) return Outcome.Stopped(partBytes)
-      return Outcome.Failed(e.message ?: "Network error during model download", retryable = true, partBytes = partBytes)
-    } finally {
-      cancelHandle.dispose()
     }
+    if (earlyOutcome != null) return earlyOutcome
 
     return verifyAndPromote(partFile, targetFile, expectedSize, expectedSha256, wasResumed, listener)
   }

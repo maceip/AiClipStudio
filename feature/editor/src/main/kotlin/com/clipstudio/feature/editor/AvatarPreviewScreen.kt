@@ -113,6 +113,9 @@ import com.clipstudio.core.media.camera.CameraCaptureSession
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.AvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.DittoAvatarHarness
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadStage
 import com.clipstudio.core.ml.avatar.LiteRtAvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.PortraitCropResult
 import com.clipstudio.core.ml.avatar.PortraitCropper
@@ -522,39 +525,84 @@ class AvatarPreviewViewModel @Inject constructor(
 
     dittoDriveJob?.cancel()
     releaseBeatAudioPlayer()
+    val profileDir = File(profile.fRefPath).parentFile
+    if (profileDir == null || !profileDir.isDirectory) {
+      _uiState.update { it.copy(dittoStatusMessage = "Enrolled portrait files are missing. Pick a photo again.") }
+      return
+    }
+    val beatKey = activeBeat?.let { "beat_${it.orderIndex}" } ?: "clip"
+    val previewOutDir = File(appContext.cacheDir, "talkinghead_preview/${clip?.id ?: "clip"}/$beatKey")
+    val metaFile = File(previewOutDir, "render.meta")
+    val expectedSignature = "${wavFile.absolutePath}:${wavFile.length()}:${wavFile.lastModified()}:${File(profileDir, "f_ref.bin").lastModified()}"
+
     _uiState.update {
       it.copy(
         isDrivingDitto = true,
         activeWordIndex = 0,
-        dittoStatusMessage = if (!current.dittoState.isRuntimeLoaded) "Loading avatar model…" else null,
+        dittoStatusMessage = "Preparing talking-head preview…",
       )
     }
 
     dittoDriveJob = viewModelScope.launch {
       try {
-        if (!dittoHarness.state.value.isRuntimeLoaded) {
-          val loadRes = dittoHarness.loadRuntimeSubgraphs(_uiState.value.selectedAccelerator)
-          refreshDittoSubgraphs()
-          if (loadRes.isFailure) {
+        val cachedFrames = withContext(Dispatchers.IO) {
+          if (metaFile.isFile && runCatching { metaFile.readText() }.getOrNull() == expectedSignature) {
+            previewOutDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+              ?.sortedBy { it.name }
+              ?.takeIf { it.size >= 5 }
+          } else {
+            null
+          }
+        }
+
+        val frameFiles: List<File>
+        val fps: Int
+        if (cachedFrames != null) {
+          frameFiles = cachedFrames
+          fps = 25
+        } else {
+          // Free preview harness memory before running the full verified 25 fps TalkingHeadRenderer
+          dittoHarness.unloadRuntime()
+          val renderer = TalkingHeadRenderer(appContext, harnessRegistry)
+          val rendered = renderer.render(
+            profileDir = profileDir,
+            speechWav = wavFile,
+            outDir = previewOutDir,
+            samplingSteps = 20,
+            frameFormat = TalkingHeadFrameFormat.JPEG,
+            onStage = { stage ->
+              val label = when (stage) {
+                TalkingHeadStage.READING_AUDIO -> "Reading beat audio…"
+                TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
+                TalkingHeadStage.LISTENING -> "Analyzing speech…"
+                TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
+                TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
+              }
+              _uiState.update { it.copy(dittoStatusMessage = label) }
+            },
+            onProgress = { done, total ->
+              if (total > 0) {
+                val pct = (done * 100 / total).coerceIn(0, 100)
+                _uiState.update { it.copy(dittoStatusMessage = "Rendering face · $pct% ($done/$total)") }
+              }
+            },
+          ).getOrElse { err ->
             _uiState.update {
               it.copy(
                 isDrivingDitto = false,
-                dittoStatusMessage = loadRes.exceptionOrNull()?.message ?: "Failed loading avatar model",
+                dittoStatusMessage = err.message ?: "Talking-head render failed",
               )
             }
             return@launch
           }
+          withContext(Dispatchers.IO) { runCatching { metaFile.writeText(expectedSignature) } }
+          frameFiles = rendered.frameFiles
+          fps = rendered.fps.coerceAtLeast(1)
         }
 
-        val windows = withContext(Dispatchers.IO) {
-          PcmAudioResampler.wavToHubertWindows(wavFile)
-        }
-        if (windows.isEmpty()) {
+        if (frameFiles.isEmpty()) {
           _uiState.update {
-            it.copy(
-              isDrivingDitto = false,
-              dittoStatusMessage = "Beat audio is empty: ${wavFile.name}",
-            )
+            it.copy(isDrivingDitto = false, dittoStatusMessage = "Talking-head render produced zero frames.")
           }
           return@launch
         }
@@ -569,31 +617,34 @@ class AvatarPreviewViewModel @Inject constructor(
         beatAudioPlayer = player
 
         val wordCount = _uiState.value.scriptWords.size.coerceAtLeast(1)
-        for ((idx, window) in windows.withIndex()) {
-          if (!isActive || !_uiState.value.isDrivingDitto) break
-          val frameResult = dittoHarness.driveAudioWindow(window, profile)
-          if (frameResult.isFailure) {
-            val err = frameResult.exceptionOrNull()
-            _uiState.update {
-              it.copy(
-                isDrivingDitto = false,
-                dittoStatusMessage = err?.message ?: "Avatar animation failed",
-              )
+        val framePeriodMs = 1_000L / fps
+        val playStartNs = System.nanoTime()
+        var lastShownIdx = -1
+        while (isActive && _uiState.value.isDrivingDitto) {
+          val elapsedMs = if (player != null && runCatching { player.isPlaying }.getOrDefault(false)) {
+            player.currentPosition.toLong()
+          } else {
+            (System.nanoTime() - playStartNs) / 1_000_000L
+          }
+          val idx = (elapsedMs * fps / 1_000L).toInt()
+          if (idx >= frameFiles.size) break
+          if (idx != lastShownIdx) {
+            lastShownIdx = idx
+            val bmp = withContext(Dispatchers.IO) {
+              BitmapFactory.decodeFile(frameFiles[idx].absolutePath)
             }
-            return@launch
+            if (bmp != null) {
+              val wordIdx = ((idx.toFloat() / frameFiles.size) * wordCount).toInt().coerceIn(0, wordCount - 1)
+              _uiState.update {
+                it.copy(
+                  dittoDrivenBitmap = bmp,
+                  activeWordIndex = wordIdx,
+                  dittoStatusMessage = null,
+                )
+              }
+            }
           }
-          val bitmap = frameResult.getOrThrow()
-          val latencyMs = dittoHarness.state.value.lastFrameTimeMs
-          val wordIdx = ((idx.toFloat() / windows.size.coerceAtLeast(1)) * wordCount).toInt().coerceIn(0, wordCount - 1)
-          _uiState.update {
-            it.copy(
-              dittoDrivenBitmap = bitmap,
-              activeWordIndex = wordIdx,
-              dittoStatusMessage = null,
-            )
-          }
-          val waitMs = (40L - latencyMs.toLong()).coerceAtLeast(0L)
-          if (waitMs > 0L) delay(waitMs)
+          delay((framePeriodMs / 2L).coerceAtLeast(10L))
         }
         _uiState.update { it.copy(isDrivingDitto = false) }
       } catch (t: Throwable) {
@@ -650,68 +701,11 @@ class AvatarPreviewViewModel @Inject constructor(
         }
       }
     }
-    val anchor = PortraitCropper.createAnchorPortraitSample(style)
-    return try {
-      PortraitCropper.cropPortraitWithMetadata(anchor)
-    } finally {
-      anchor.recycle()
-    }
+    error("Take a selfie or pick a portrait photo first.")
   }
 
   fun toggleLipSyncPreview() {
-    if (_uiState.value.isRunningPipeline) {
-      stopPreview()
-    } else {
-      startPreview()
-    }
-  }
-
-  private fun startPreview() {
-    val clip = _uiState.value.clip
-    val script = clip?.beats?.joinToString(" ") { it.narration }.orEmpty()
-    val words = _uiState.value.scriptWords
-    if (words.isEmpty()) return
-
-    _uiState.update { it.copy(isRunningPipeline = true, activeWordIndex = 0) }
-    exoPlayer?.play()
-    viewModelScope.launch { ttsEngine.speakPreview(script) }
-
-    inferenceLoopJob?.cancel()
-    inferenceLoopJob = viewModelScope.launch {
-      val wavEnvelope = clip?.voiceoverPath?.let { path ->
-        avatarPipeline.extractMelEnvelopeFromWav(path, targetFrames = 240)
-      } ?: FloatArray(0)
-
-      var frameIdx = 0
-      var elapsed = 0f
-      while (isActive && _uiState.value.isRunningPipeline) {
-        val wordIdx = ((elapsed * 2.8f).toInt()) % words.size
-        val word = words[wordIdx]
-        val charIdx = ((elapsed * 14f).toInt()) % word.length.coerceAtLeast(1)
-        val phoneme = word.getOrElse(charIdx) { 'a' }
-        val rms = if (wavEnvelope.isNotEmpty()) {
-          wavEnvelope[frameIdx % wavEnvelope.size]
-        } else {
-          (0.32f + 0.56f * abs(sin(elapsed * 7.5f))).coerceIn(0.1f, 0.95f)
-        }
-        val melBands = LiteRtAvatarLipSyncPipeline.synthesizeMelBands(rms, elapsed, phoneme)
-        avatarPipeline.inferFrame(
-          melBands = melBands,
-          audioRms = rms,
-          timeSeconds = elapsed,
-          phonemeHint = phoneme,
-        )
-        _uiState.update {
-          it.copy(
-            activeWordIndex = wordIdx,
-            mouthPatchBitmap = avatarPipeline.latestMouthRegionBitmap(),
-          )
-        }
-        frameIdx++
-        elapsed += 0.033f
-        delay(33L)
-      }
-    }
+    driveFromBeatAudio()
   }
 
   private fun stopPreview() {
@@ -720,14 +714,6 @@ class AvatarPreviewViewModel @Inject constructor(
     ttsEngine.stopSpeaking()
     exoPlayer?.pause()
     _uiState.update { it.copy(isRunningPipeline = false) }
-    viewModelScope.launch {
-      avatarPipeline.inferFrame(
-        melBands = FloatArray(16),
-        audioRms = 0f,
-        timeSeconds = 0f,
-        phonemeHint = ' ',
-      )
-    }
   }
 
   fun releasePlayer() {

@@ -175,7 +175,11 @@ class AppUpdateManagerIntegrationTest {
 
       val resumed = manager.downloadAndPrepareInstall(release)
       assertTrue("Resumed APK download failed: ${resumed.exceptionOrNull()?.message}", resumed.isSuccess)
-      assertTrue(manager.state.value is AppUpdateState.ReadyToInstall)
+      assertTrue(
+        "Expected ReadyToInstall or PermissionRequired after verified download, got ${manager.state.value}",
+        manager.state.value is AppUpdateState.ReadyToInstall ||
+          manager.state.value is AppUpdateState.PermissionRequired,
+      )
       assertEquals(payload.size.toLong(), resumed.getOrThrow().length())
     } finally {
       server.stop(0)

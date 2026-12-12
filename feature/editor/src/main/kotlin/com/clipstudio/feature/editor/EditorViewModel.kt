@@ -70,6 +70,7 @@ data class EditorUiState(
   val avatarPortraitBitmap: Bitmap? = null,
   val autoCaptionsEnabled: Boolean = true,
   val dittoAnimatedExportReady: Boolean = false,
+  val waveformPeaks: List<Float> = emptyList(),
 ) {
   val frameStepMs: Long
     get() = (1_000L / selectedFrameRate.fps).coerceAtLeast(16L)
@@ -622,6 +623,7 @@ class EditorViewModel @Inject constructor(
               dittoAnimatedExportReady = metadata?.dittoReady ?: current.dittoAnimatedExportReady,
               voiceCloneReady = cloneProfile.hasVoiceClone,
               compositionSummary = metadata?.plan ?: current.compositionSummary,
+              waveformPeaks = metadata?.waveformPeaks ?: current.waveformPeaks,
             )
           }
         }
@@ -664,12 +666,14 @@ class EditorViewModel @Inject constructor(
       frameRate = frameRate,
       playbackSpeed = playbackSpeed,
     )
+    val waveformPeaks = extractRealClipWaveformPeaks(clip, barCount = 16)
     AvatarAndPlanMetadata(
       enrolled = enrolled,
       portraitPath = portraitPath,
       portraitBitmap = portraitBitmap,
       dittoReady = dittoReady,
       plan = builtPlan,
+      waveformPeaks = waveformPeaks,
     )
   }
 
@@ -695,6 +699,7 @@ class EditorViewModel @Inject constructor(
           dittoAnimatedExportReady = metadata.dittoReady,
           voiceCloneReady = cloneProfile.hasVoiceClone,
           compositionSummary = metadata.plan,
+          waveformPeaks = metadata.waveformPeaks,
         )
       }
     }
@@ -797,7 +802,75 @@ class EditorViewModel @Inject constructor(
     val portraitBitmap: Bitmap?,
     val dittoReady: Boolean,
     val plan: StudioCompositionPlan,
+    val waveformPeaks: List<Float>,
   )
+
+  private fun extractRealClipWaveformPeaks(clip: ClipProject, barCount: Int): List<Float> {
+    val wavFiles = clip.beats
+      .sortedBy { it.orderIndex }
+      .mapNotNull { it.voiceoverPath?.let(::File)?.takeIf { f -> f.isFile && f.length() > 44L } }
+      .ifEmpty {
+        listOfNotNull(clip.voiceoverPath?.let(::File)?.takeIf { f -> f.isFile && f.length() > 44L })
+      }
+    if (wavFiles.isEmpty()) return emptyList()
+    val allSamples = ArrayList<Short>()
+    for (file in wavFiles) {
+      runCatching {
+        val bytes = file.readBytes()
+        if (bytes.size <= 44) return@runCatching
+        val pcmStart = findWavDataOffset(bytes)
+        val totalSamples = (bytes.size - pcmStart) / 2
+        val stride = (totalSamples / 2048).coerceAtLeast(1)
+        var i = pcmStart
+        while (i + 1 < bytes.size) {
+          val lo = bytes[i].toInt() and 0xFF
+          val hi = bytes[i + 1].toInt()
+          allSamples.add(((hi shl 8) or lo).toShort())
+          i += 2 * stride
+        }
+      }
+    }
+    if (allSamples.isEmpty()) return emptyList()
+    val bins = barCount.coerceAtLeast(4)
+    val chunk = (allSamples.size / bins).coerceAtLeast(1)
+    val raw = FloatArray(bins) { b ->
+      val start = b * chunk
+      val end = if (b == bins - 1) allSamples.size else ((b + 1) * chunk).coerceAtMost(allSamples.size)
+      if (start >= end) {
+        0f
+      } else {
+        var sumSq = 0.0
+        for (k in start until end) {
+          val n = allSamples[k].toDouble() / Short.MAX_VALUE.toDouble()
+          sumSq += n * n
+        }
+        kotlin.math.sqrt(sumSq / (end - start)).toFloat()
+      }
+    }
+    val maxPeak = raw.maxOrNull()?.coerceAtLeast(0.05f) ?: 1f
+    return raw.map { (it / maxPeak).coerceIn(0.08f, 1f) }
+  }
+
+  private fun findWavDataOffset(bytes: ByteArray): Int {
+    var pos = 12
+    while (pos + 8 <= bytes.size) {
+      if (
+        bytes[pos] == 'd'.code.toByte() &&
+        bytes[pos + 1] == 'a'.code.toByte() &&
+        bytes[pos + 2] == 't'.code.toByte() &&
+        bytes[pos + 3] == 'a'.code.toByte()
+      ) {
+        return pos + 8
+      }
+      val sz = (bytes[pos + 4].toInt() and 0xFF) or
+        ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+        ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+        ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+      if (sz < 0) break
+      pos += 8 + sz + (sz and 1)
+    }
+    return 44.coerceAtMost(bytes.size)
+  }
 
   companion object {
     private const val MAX_UNDO_HISTORY = 24

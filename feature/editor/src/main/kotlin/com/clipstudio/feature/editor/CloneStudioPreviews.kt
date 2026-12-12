@@ -122,9 +122,6 @@ fun CloneStudioVideoPreview() {
     dynamicColor = false,
     motionPreference = MotionPreference.EXPRESSIVE,
   ) {
-    val anchor = PortraitCropper.createAnchorPortraitSample()
-    val cropped = PortraitCropper.cropPortrait256(anchor)
-    anchor.recycle()
     val state = CloneStudioUiState(
       selectedTab = CloneStudioTab.VIDEO,
       cloneProfile = sampleCloneProfile(),
@@ -137,7 +134,7 @@ fun CloneStudioVideoPreview() {
         },
       ),
       dittoBundleStatus = sampleBundleStatus(ModelHarnessRegistry.BUNDLE_DITTO_LITERT, 6),
-      portraitCropBitmap = cropped,
+      portraitCropBitmap = null,
       faceDetectedInCrop = true,
       avatarStatusMessage = "Video Clone enrolled! Ready for live talking previews & MP4 export.",
     )
@@ -184,13 +181,10 @@ fun AvatarPreviewScreenDittoPreview() {
     motionPreference = MotionPreference.EXPRESSIVE,
   ) {
     val clip = StudioSeedCatalog.starterClips().first()
-    val anchor = PortraitCropper.createAnchorPortraitSample(clip.avatarStyle)
-    val cropped = PortraitCropper.cropPortrait256(anchor)
-    anchor.recycle()
     val state = AvatarPreviewUiState(
       clip = clip,
       selectedAccelerator = AvatarAccelerator.GPU,
-      enrolledCropBitmap = cropped,
+      enrolledCropBitmap = null,
       enrolledProfile = AvatarEnrollmentProfile(
         profileId = clip.id,
         fRefPath = "/data/user/0/com.clipstudio/files/enrollments/avatar/creator_default/f_ref.bin",

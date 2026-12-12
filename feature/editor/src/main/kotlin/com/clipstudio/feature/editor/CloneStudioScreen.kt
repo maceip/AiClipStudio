@@ -112,6 +112,9 @@ import com.clipstudio.core.ml.audio.AudioGenEngine
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.DittoAvatarHarness
 import com.clipstudio.core.ml.avatar.PortraitCropper
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadStage
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.ActivePipelinePhase
@@ -726,75 +729,91 @@ class CloneStudioViewModel @Inject constructor(
       return
     }
 
-    val avatarProfile = AvatarEnrollmentProfile(
-      profileId = clone.avatarProfileId,
-      fRefPath = fRef,
-      mRefPath = mRef,
-      cRefPath = cRef.orEmpty(),
-      portraitPngPath = clone.avatarPortraitPngPath,
-    )
+    val profileDir = File(fRef).parentFile
+    if (profileDir == null || !profileDir.isDirectory) {
+      _uiState.update { it.copy(avatarStatusMessage = "Enrolled portrait files are missing.") }
+      return
+    }
     previewLoopJob?.cancel()
     _uiState.update {
       it.copy(
         isPreviewingTalkingAvatar = true,
-        avatarStatusMessage = "Loading Ditto runtime & animating from ${wavFile.name}…",
+        avatarStatusMessage = "Preparing talking-head preview…",
       )
     }
+    val previewOutDir = File(appContext.cacheDir, "talkinghead_preview/clone_studio")
     previewLoopJob = viewModelScope.launch {
       try {
-        if (!dittoHarness.state.value.isRuntimeLoaded) {
-          val loadRes = dittoHarness.loadRuntimeSubgraphs(_uiState.value.selectedAccelerator)
-          refreshHardwareReadiness()
-          if (loadRes.isFailure) {
-            _uiState.update {
-              it.copy(
-                isPreviewingTalkingAvatar = false,
-                avatarStatusMessage = loadRes.exceptionOrNull()?.message ?: "Failed loading Ditto runtime",
-              )
+        dittoHarness.unloadRuntime()
+        val renderer = TalkingHeadRenderer(appContext, harnessRegistry)
+        val rendered = renderer.render(
+          profileDir = profileDir,
+          speechWav = wavFile,
+          outDir = previewOutDir,
+          samplingSteps = 20,
+          frameFormat = TalkingHeadFrameFormat.JPEG,
+          onStage = { stage ->
+            val label = when (stage) {
+              TalkingHeadStage.READING_AUDIO -> "Reading voice sample…"
+              TalkingHeadStage.LOADING_PORTRAIT -> "Loading portrait…"
+              TalkingHeadStage.LISTENING -> "Analyzing speech…"
+              TalkingHeadStage.PLANNING_MOTION -> "Planning lip motion…"
+              TalkingHeadStage.DRAWING_FRAMES -> "Rendering talking-head frames…"
             }
-            return@launch
-          }
-        }
-        val windows = withContext(Dispatchers.IO) {
-          PcmAudioResampler.wavToHubertWindows(wavFile)
-        }
-        if (windows.isEmpty()) {
+            _uiState.update { it.copy(avatarStatusMessage = label) }
+          },
+          onProgress = { done, total ->
+            if (total > 0) {
+              val pct = (done * 100 / total).coerceIn(0, 100)
+              _uiState.update { it.copy(avatarStatusMessage = "Rendering face · $pct% ($done/$total)") }
+            }
+          },
+        ).getOrElse { err ->
           _uiState.update {
             it.copy(
               isPreviewingTalkingAvatar = false,
-              avatarStatusMessage = "Audio file contained zero 16 kHz speech windows.",
+              avatarStatusMessage = err.message ?: "Talking-head render failed",
             )
           }
           return@launch
         }
-        voiceRecorder.togglePreviewPlayback(wavFile.absolutePath)
-        for ((idx, window) in windows.withIndex()) {
-          if (!isActive || !_uiState.value.isPreviewingTalkingAvatar) break
-          val frameRes = dittoHarness.driveAudioWindow(window, avatarProfile)
-          if (frameRes.isFailure) {
-            _uiState.update {
-              it.copy(
-                isPreviewingTalkingAvatar = false,
-                avatarStatusMessage = frameRes.exceptionOrNull()?.message ?: "Ditto frame error",
-              )
-            }
-            return@launch
-          }
-          val bmp = frameRes.getOrThrow()
-          val latencyMs = dittoHarness.state.value.lastFrameTimeMs
+
+        val frameFiles = rendered.frameFiles
+        val fps = rendered.fps.coerceAtLeast(1)
+        if (frameFiles.isEmpty()) {
           _uiState.update {
-            it.copy(
-              drivenAvatarBitmap = bmp,
-              avatarStatusMessage = "Animating frame ${idx + 1}/${windows.size} (${String.format(Locale.US, "%.1f", latencyMs)} ms)",
-            )
+            it.copy(isPreviewingTalkingAvatar = false, avatarStatusMessage = "No frames were rendered.")
           }
-          val waitMs = (40L - latencyMs.toLong()).coerceAtLeast(0L)
-          if (waitMs > 0L) delay(waitMs)
+          return@launch
+        }
+
+        voiceRecorder.togglePreviewPlayback(wavFile.absolutePath)
+        val playStartNs = System.nanoTime()
+        var lastShown = -1
+        while (isActive && _uiState.value.isPreviewingTalkingAvatar) {
+          val elapsedMs = (System.nanoTime() - playStartNs) / 1_000_000L
+          val idx = (elapsedMs * fps / 1_000L).toInt()
+          if (idx >= frameFiles.size) break
+          if (idx != lastShown) {
+            lastShown = idx
+            val bmp = withContext(Dispatchers.IO) {
+              BitmapFactory.decodeFile(frameFiles[idx].absolutePath)
+            }
+            if (bmp != null) {
+              _uiState.update {
+                it.copy(
+                  drivenAvatarBitmap = bmp,
+                  avatarStatusMessage = null,
+                )
+              }
+            }
+          }
+          delay(20L)
         }
         _uiState.update {
           it.copy(
             isPreviewingTalkingAvatar = false,
-            avatarStatusMessage = "Finished talking clone preview!",
+            avatarStatusMessage = null,
           )
         }
       } catch (t: Throwable) {

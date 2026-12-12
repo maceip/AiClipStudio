@@ -469,13 +469,15 @@ class ModelDownloadQuotaAndManifestTest {
       ex.sendResponseHeaders(200, payload.size.toLong())
       ex.responseBody.use { it.write(payload) }
     }
+    val slowStarted = java.util.concurrent.CountDownLatch(1)
     server.createContext("/slow") { ex ->
       ex.sendResponseHeaders(200, (payload.size * 4).toLong())
       runCatching {
         ex.responseBody.use { out ->
           out.write(payload)
           out.flush()
-          Thread.sleep(4_000L)
+          slowStarted.countDown()
+          Thread.sleep(2_000L)
         }
       }
     }
@@ -566,8 +568,11 @@ class ModelDownloadQuotaAndManifestTest {
           throw c
         }
       }
-      delay(200L)
-      withTimeout(3_000L) {
+      kotlinx.coroutines.withContext(Dispatchers.IO) {
+        slowStarted.await(5, TimeUnit.SECONDS)
+      }
+      delay(100L)
+      withTimeout(5_000L) {
         job.cancel()
         job.join()
       }

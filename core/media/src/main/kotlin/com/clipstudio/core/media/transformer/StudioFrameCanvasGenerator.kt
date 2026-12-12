@@ -616,29 +616,13 @@ object StudioFrameCanvasGenerator {
       }
       canvas.drawRoundRect(portraitRect, cardRadius, cardRadius, ringPaint)
     } else {
-      // Studio reticle + broadcast waveform emblem
+      // Clean stage reticle when no portrait is enrolled (zero decorative synthetic waveforms)
       val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x24FFFFFF
         style = Paint.Style.STROKE
         strokeWidth = 2f
       }
       canvas.drawRoundRect(stageRect, 28f, 28f, framePaint)
-
-      val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x66C4F82A
-        strokeWidth = (stageRect.width() / 90f).coerceIn(5f, 10f)
-        strokeCap = Paint.Cap.ROUND
-      }
-      val barCount = 28
-      val barStep = (stageRect.width() * 0.76f) / barCount
-      val startX = stageRect.centerX() - (barCount * barStep) / 2f + barStep / 2f
-      val maxBarH = stageRect.height() * 0.42f
-      for (i in 0 until barCount) {
-        val norm = 0.25f + 0.75f * abs(sin(i * 0.55f + 0.4f))
-        val bh = maxBarH * norm
-        val bx = startX + i * barStep
-        canvas.drawLine(bx, stageRect.centerY() - bh / 2f, bx, stageRect.centerY() + bh / 2f, wavePaint)
-      }
     }
   }
 }

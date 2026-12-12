@@ -1653,7 +1653,17 @@ fun WaveformVisualizer(
     .height(56.dp),
 ) {
   Canvas(modifier = modifier) {
-    val samples = if (amplitudes.isEmpty()) List(36) { 0.15f } else amplitudes
+    if (amplitudes.isEmpty()) {
+      val lineH = 2.dp.toPx()
+      drawRoundRect(
+        color = inactiveColor.copy(alpha = 0.5f),
+        topLeft = Offset(0f, (size.height - lineH) / 2f),
+        size = Size(size.width, lineH),
+        cornerRadius = CornerRadius(lineH / 2f, lineH / 2f),
+      )
+      return@Canvas
+    }
+    val samples = amplitudes
     val barCount = samples.size.coerceAtLeast(1)
     val gap = 4.dp.toPx()
     val totalGap = gap * (barCount - 1)

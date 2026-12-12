@@ -103,6 +103,7 @@ class Tier1FeatureF09ToF13Test {
   private fun createVoiceRecordVm(): VoiceRecordViewModel = VoiceRecordViewModel(
     clipRepository = container.clipRepository,
     creatorCloneStore = container.creatorCloneStore,
+    settingsRepository = container.settingsRepository,
     voiceRecorder = container.voiceRecorder,
     ttsEngine = container.ttsEngine,
     audioGenEngine = container.audioGenHarness,

@@ -199,14 +199,14 @@ class RenderClipWorker @AssistedInject constructor(
         frameRate = frameRate,
         playbackSpeed = playbackSpeed,
       )
-      // Step 1: the creator's face, animated to the speech of every voiced beat.
+      // Step 1: ALWAYS animate the creator's face using the verified 25 fps TalkingHeadRenderer
+      // for both Studio Stage backdrop AND B-Roll PiP exports (never fall back to legacy 5-step harness).
       val stretches = plan.audioSegments
         .filter { it.kind == StudioAudioSegmentKind.VOICEOVER_WAV && !it.sourceAudioPath.isNullOrBlank() }
         .map { VoicedStretch(it.beatIndex, it.startMs, File(it.sourceAudioPath!!), it.clipStartOffsetMs, it.clipEndOffsetMs) }
       val faceRenderer = avatarFrameTrackRenderer.orElse(null)
-      val animateWithTrack = faceRenderer != null && stretches.isNotEmpty() &&
-        plan.videoSegment.usesGeneratedBackdrop && portraitBitmap != null
-      val frameTrack = if (animateWithTrack) {
+      val animateWithTrack = faceRenderer != null && stretches.isNotEmpty() && portraitBitmap != null
+      val renderedTrack = if (animateWithTrack) {
         var lastFacePct = -1
         faceRenderer!!.render(clip.id, stretches, stagingDir) { done, total ->
           val facePct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
@@ -221,26 +221,23 @@ class RenderClipWorker @AssistedInject constructor(
         null
       }
 
-      val animatedResult = if (frameTrack == null && avatarProfile != null && !plan.videoSegment.usesGeneratedBackdrop) {
-        avatarFrameSynthesizer.synthesizeExportFrames(
-          clip = clip,
-          plan = plan,
-          profile = avatarProfile,
-          stagingDir = stagingDittoDir,
-          onProgress = { synthPct ->
-            if (!isStopped) {
-              val mappedPct = (synthPct / 2).coerceIn(0, 50)
-              val stage = "Step 1 of 2: animating your face ($synthPct%)"
-              scheduleDbProgress(mappedPct, stage, synthPct % 10 == 0)
-            }
-          },
-        )
+      val frameTrack = if (plan.videoSegment.usesGeneratedBackdrop) renderedTrack else null
+      val pipFramesFromTrack = if (!plan.videoSegment.usesGeneratedBackdrop && renderedTrack != null) {
+        renderedTrack.segments.flatMap { seg ->
+          seg.frameFiles.mapIndexed { idx, file ->
+            com.clipstudio.core.media.avatar.TimedAvatarFrameFile(
+              timelineMs = seg.startMs + (idx * 1_000L / renderedTrack.fps.coerceAtLeast(1)),
+              frameFile = file,
+            )
+          }
+        }
       } else {
-        null
+        emptyList()
       }
+
       if (isStopped) throw CancellationException("stopped")
 
-      val steps = if (frameTrack != null || animatedResult != null) 2 else 1
+      val steps = if (renderedTrack != null) 2 else 1
       var lastNotifiedPct = -1
 
       transformerEngine.exportStudioComposition(
@@ -256,7 +253,7 @@ class RenderClipWorker @AssistedInject constructor(
           autoCaptionsEnabled = autoCaptionsEnabled,
           attachedOverlayIds = clip.attachedOverlayIds,
           sourceMediaMimeType = sourceMediaMimeType,
-          animatedAvatarFrames = animatedResult?.frames.orEmpty(),
+          animatedAvatarFrames = pipFramesFromTrack,
         ),
         onProgress = { stepPct ->
           val pct = if (steps == 2) 50 + stepPct / 2 else stepPct

@@ -399,9 +399,22 @@ class AudioGenAndDittoHarnessTest {
       ccBuf.putInt(33); ccBuf.putInt(CharClasses.L or CharClasses.PY_ALNUM)
       File(dir, "char_classes.bin").writeBytes(ccBuf.array())
 
-      val vocab = (0 until 256).joinToString("\n") { b ->
-        if (b in 33..126) b.toChar().toString() else "tok_$b"
-      } + "\n"
+      val bs = mutableListOf<Int>()
+      for (b in 33..126) bs.add(b)
+      for (b in 161..172) bs.add(b)
+      for (b in 174..255) bs.add(b)
+      val cs = bs.toMutableList()
+      var extra = 0
+      for (b in 0 until 256) {
+        if (b !in bs) {
+          bs.add(b)
+          cs.add(256 + extra)
+          extra++
+        }
+      }
+      val byteMap = IntArray(256)
+      for (i in bs.indices) byteMap[bs[i]] = cs[i]
+      val vocab = (0 until 256).joinToString("\n") { b -> String(Character.toChars(byteMap[b])) } + "\n"
       File(dir, "tokenizer_vocab.txt").writeText(vocab)
       File(dir, "tokenizer_merges.txt").writeText("")
       File(dir, "tokenizer_added.txt").writeText(

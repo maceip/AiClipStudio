@@ -1,6 +1,8 @@
 package com.clipstudio
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Debug
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -8,6 +10,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.LiteRtDittoAvatarHarness
 import com.clipstudio.core.ml.avatar.PortraitCropper
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.AvatarAccelerator
@@ -21,7 +25,9 @@ import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 @RunWith(AndroidJUnit4::class)
@@ -43,13 +49,6 @@ class VideoAvatarDittoLiveTest {
     assertEquals(40, fallbackResult.cropRect.top)
     fallbackResult.bitmap256.recycle()
     blankPortrait.recycle()
-
-    val anchorSample = PortraitCropper.createAnchorPortraitSample()
-    val anchorResult = PortraitCropper.cropPortraitWithMetadata(anchorSample)
-    assertEquals(256, anchorResult.bitmap256.width)
-    assertEquals(256, anchorResult.bitmap256.height)
-    anchorResult.bitmap256.recycle()
-    anchorSample.recycle()
   }
 
   @Test
@@ -73,12 +72,14 @@ class VideoAvatarDittoLiveTest {
       missing.isEmpty(),
     )
 
-    // A real face gives meaningful keypoints; the synthetic sample is only a fallback when no
-    // portrait has been pushed to /data/local/tmp/clipstudio/test/portrait.png.
     val sideloadedPortrait = File("/data/local/tmp/clipstudio/test/portrait.png")
       .takeIf { it.isFile }
-      ?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
-    val samplePortrait = sideloadedPortrait ?: PortraitCropper.createAnchorPortraitSample()
+      ?.let { BitmapFactory.decodeFile(it.absolutePath) }
+      ?: File(context.filesDir, "enrollments/avatar/creator_default/cropped_256.png")
+        .takeIf { it.isFile }
+        ?.let { BitmapFactory.decodeFile(it.absolutePath) }
+    Assume.assumeTrue("Push portrait.png or enroll a real portrait in creator_default first", sideloadedPortrait != null)
+    val samplePortrait = sideloadedPortrait!!
     val cropped = PortraitCropper.cropPortraitWithMetadata(samplePortrait).bitmap256
     samplePortrait.recycle()
 
@@ -183,5 +184,110 @@ class VideoAvatarDittoLiveTest {
       runCatching { harness.unloadRuntime() }
       File(context.filesDir, "enrollments/avatar/ditto_live_test_profile").deleteRecursively()
     }
+  }
+
+  @Test
+  fun talkingHeadRendererProducesMeasurableMouthMotionOnRealSpeech() = runBlocking {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val registry = ModelHarnessRegistry(context)
+    val missing = DittoSubgraphSlot.entries.filter { registry.resolveDittoSubgraphFile(it) == null }
+    Assume.assumeTrue("Ditto subgraphs missing: ${missing.map { it.fileName }}", missing.isEmpty())
+
+    val creatorDir = File(context.filesDir, "enrollments/avatar/creator_default")
+    Assume.assumeTrue("Enroll a real face in creator_default first", File(creatorDir, "cropped_256.png").isFile)
+
+    val realSpeechWav = File(context.filesDir, "tts")
+      .listFiles { f -> f.isFile && f.name.endsWith(".wav") && f.length() > 44_100L }
+      ?.maxByOrNull { it.lastModified() }
+    val testWav = realSpeechWav ?: File(context.cacheDir, "talkinghead_speech_test.wav").also { out ->
+      val sr = 16_000
+      val samples = FloatArray(sr * 2) { i ->
+        val t = i.toDouble() / sr
+        val env = (0.5 * (1.0 - kotlin.math.cos(2.0 * PI * 3.0 * t))).coerceAtLeast(0.0)
+        (env * (0.4 * sin(2.0 * PI * 220.0 * t) + 0.25 * sin(2.0 * PI * 660.0 * t) + 0.15 * sin(2.0 * PI * 1100.0 * t))).toFloat()
+      }
+      PcmAudioResampler.writePcm16MonoWav(out, sr, samples)
+    }
+
+    val outDir = File(context.cacheDir, "talkinghead_motion_proof")
+    val renderer = TalkingHeadRenderer(context, registry)
+    val rendered = renderer.render(
+      profileDir = creatorDir,
+      speechWav = testWav,
+      outDir = outDir,
+      samplingSteps = 20,
+      frameFormat = TalkingHeadFrameFormat.JPEG,
+      seed = 42L,
+      onProgress = { _, _ -> },
+    ).getOrThrow()
+
+    assertEquals(25, rendered.fps)
+    assertTrue("Expected at least 25 rendered frames, got ${rendered.frameFiles.size}", rendered.frameFiles.size >= 25)
+
+    // Measure actual pixel movement in the mouth ROI (x: 30%..70%, y: 55%..85%) across frames
+    val baseBmp = requireNotNull(BitmapFactory.decodeFile(rendered.frameFiles.first().absolutePath))
+    val w = baseBmp.width
+    val h = baseBmp.height
+    val x0 = (w * 0.30f).toInt()
+    val x1 = (w * 0.70f).toInt()
+    val y0 = (h * 0.55f).toInt()
+    val y1 = (h * 0.85f).toInt()
+    val roiW = x1 - x0
+    val roiH = y1 - y0
+    val basePixels = IntArray(roiW * roiH)
+    baseBmp.getPixels(basePixels, 0, roiW, x0, y0, roiW, roiH)
+
+    var maxMouthMad = 0.0
+    var maxMadFrameIdx = 0
+    val curPixels = IntArray(roiW * roiH)
+    val sampleStep = (rendered.frameFiles.size / 25).coerceAtLeast(1)
+    for (idx in sampleStep until rendered.frameFiles.size step sampleStep) {
+      val bmp = requireNotNull(BitmapFactory.decodeFile(rendered.frameFiles[idx].absolutePath))
+      bmp.getPixels(curPixels, 0, roiW, x0, y0, roiW, roiH)
+      bmp.recycle()
+      var sumAbs = 0L
+      for (i in curPixels.indices) {
+        val a = basePixels[i]
+        val b = curPixels[i]
+        sumAbs += abs(Color.red(a) - Color.red(b)) +
+          abs(Color.green(a) - Color.green(b)) +
+          abs(Color.blue(a) - Color.blue(b))
+      }
+      val mad = sumAbs.toDouble() / (curPixels.size * 3.0)
+      if (mad > maxMouthMad) {
+        maxMouthMad = mad
+        maxMadFrameIdx = idx
+      }
+    }
+    baseBmp.recycle()
+
+    // Save 5-frame horizontal contact sheet for visual verification
+    val pickIndices = listOf(
+      0,
+      maxMadFrameIdx.coerceIn(0, rendered.frameFiles.lastIndex),
+      (rendered.frameFiles.size * 2 / 5).coerceIn(0, rendered.frameFiles.lastIndex),
+      (rendered.frameFiles.size * 3 / 5).coerceIn(0, rendered.frameFiles.lastIndex),
+      (rendered.frameFiles.size * 4 / 5).coerceIn(0, rendered.frameFiles.lastIndex),
+    )
+    val sheet = Bitmap.createBitmap(256 * pickIndices.size, 256, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(sheet)
+    pickIndices.forEachIndexed { pos, fIdx ->
+      BitmapFactory.decodeFile(rendered.frameFiles[fIdx].absolutePath)?.let { frame ->
+        canvas.drawBitmap(frame, (pos * 256).toFloat(), 0f, null)
+        frame.recycle()
+      }
+    }
+    val proofFile = File(context.filesDir, "talkinghead_proof.png")
+    FileOutputStream(proofFile).use { sheet.compress(Bitmap.CompressFormat.PNG, 95, it) }
+    sheet.recycle()
+
+    android.util.Log.i(
+      "TalkingHeadProof",
+      "frames=${rendered.frameFiles.size} wav=${testWav.name} maxMouthMad=$maxMouthMad peakFrame=$maxMadFrameIdx ms=${rendered.totalMillis} accel=${rendered.graphAccelerators}",
+    )
+    assertTrue(
+      "Lips did not move meaningfully in mouth ROI! maxMouthMad=$maxMouthMad (expected > 3.5)",
+      maxMouthMad > 3.5,
+    )
   }
 }

@@ -76,6 +76,12 @@ class TalkingHeadFrameTrackRenderer @Inject constructor(
         )
         check(fps == 0 || fps == head.fps) { "Talking-head frame rate changed between beats." }
         fps = head.fps
+        val cacheBeatDir = File(context.cacheDir, "talkinghead_preview/$clipId/beat_${stretch.beatIndex}")
+        runCatching {
+          cacheBeatDir.mkdirs()
+          cacheBeatDir.listFiles()?.forEach { it.delete() }
+          head.frameFiles.forEach { src -> src.copyTo(File(cacheBeatDir, src.name), overwrite = true) }
+        }
         // Keep only the frames for the part of the speech that is in the video.
         val from = (stretch.wavStartMs * head.fps / 1000L).toInt().coerceIn(0, head.frameFiles.size)
         val to = ((stretch.wavEndMs * head.fps + 999L) / 1000L).toInt().coerceIn(from, head.frameFiles.size)

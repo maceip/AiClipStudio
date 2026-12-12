@@ -272,9 +272,15 @@ class FullClipStudioHardwareE2ETest {
       // -----------------------------------------------------------------------------------------
       // 3) Video Gen: PortraitCropper -> Enroll -> verify separation -> Runtime -> drive HuBERT
       // -----------------------------------------------------------------------------------------
-      val anchorPortrait = PortraitCropper.createAnchorPortraitSample(AvatarStyle.NEWSROOM_ANCHOR)
-      val cropResult = PortraitCropper.cropPortraitWithMetadata(anchorPortrait)
-      anchorPortrait.recycle()
+      val portraitSource = File("/data/local/tmp/clipstudio/test/portrait.png")
+        .takeIf { it.isFile }
+        ?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
+        ?: File(context.filesDir, "enrollments/avatar/creator_default/cropped_256.png")
+          .takeIf { it.isFile }
+          ?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
+        ?: Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+      val cropResult = PortraitCropper.cropPortraitWithMetadata(portraitSource)
+      portraitSource.recycle()
       croppedPortrait = cropResult.bitmap256
       assertEquals(256, croppedPortrait.width)
       assertEquals(256, croppedPortrait.height)

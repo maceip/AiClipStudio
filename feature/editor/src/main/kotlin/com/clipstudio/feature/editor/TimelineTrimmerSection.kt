@@ -47,7 +47,6 @@ import com.clipstudio.core.model.BrollKind
 import com.clipstudio.core.model.StoryBeat
 import com.clipstudio.core.model.TrimRange
 import kotlin.math.abs
-import kotlin.math.sin
 
 private enum class TimelineDragTarget {
   START_HANDLE,
@@ -81,6 +80,7 @@ internal fun MultiTrackTimelineCard(
   @Suppress("UNUSED_PARAMETER") onRedo: () -> Unit,
   onCommitTrim: () -> Unit,
   onOpenBroll: () -> Unit = {},
+  waveformPeaks: List<Float> = emptyList(),
 ) {
   val safeTotal = totalDurationMs.coerceAtLeast(1_000L)
   val primaryColor = MaterialTheme.colorScheme.primary
@@ -195,33 +195,50 @@ internal fun MultiTrackTimelineCard(
           }
           .testTag("timeline_scrub_canvas"),
       ) {
-        val barCount = 16
+        val barCount = if (waveformPeaks.isNotEmpty()) waveformPeaks.size else 16
         val slotW = size.width / barCount
         val barW = (slotW * 0.56f).coerceIn(8.dp.toPx(), 16.dp.toPx())
         val maxH = size.height * 0.88f
-        val minH = size.height * 0.22f
+        val minH = size.height * 0.14f
         val startFrac = (trimRange.startMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
         val endFrac = (trimRange.endMs.toFloat() / safeTotal.toFloat()).coerceIn(startFrac, 1f)
         val playFrac = (playheadMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
 
-        for (i in 0 until barCount) {
-          val centerFrac = (i + 0.5f) / barCount
-          val inTrim = centerFrac in startFrac..endFrac
-          val waveSeed = abs(sin((i + 1) * 1.18 + beats.size * 0.37)).toFloat()
-          val amp = if (hasAnyVoice) (0.28f + 0.72f * waveSeed) else (0.22f + 0.52f * waveSeed)
-          val barH = (minH + (maxH - minH) * amp).coerceIn(minH, maxH)
-          val x = i * slotW + (slotW - barW) / 2f
-          val y = (size.height - barH) / 2f
+        if (waveformPeaks.isEmpty()) {
+          // No recorded/synthesized WAV audio yet — draw a clean flat timeline track line (zero synthetic waves)
+          val trackH = 4.dp.toPx()
+          val y = (size.height - trackH) / 2f
           drawRoundRect(
-            color = when {
-              !inTrim -> outlineColor.copy(alpha = 0.28f)
-              centerFrac <= playFrac -> ChartreuseElectric
-              else -> ChartreuseElectric.copy(alpha = 0.88f)
-            },
-            topLeft = Offset(x, y),
-            size = Size(barW, barH),
-            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+            color = outlineColor.copy(alpha = 0.35f),
+            topLeft = Offset(0f, y),
+            size = Size(size.width, trackH),
+            cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
           )
+          drawRoundRect(
+            color = ChartreuseElectric.copy(alpha = 0.8f),
+            topLeft = Offset(startFrac * size.width, y),
+            size = Size(((endFrac - startFrac) * size.width).coerceAtLeast(2.dp.toPx()), trackH),
+            cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+          )
+        } else {
+          for (i in 0 until barCount) {
+            val centerFrac = (i + 0.5f) / barCount
+            val inTrim = centerFrac in startFrac..endFrac
+            val amp = waveformPeaks[i].coerceIn(0f, 1f)
+            val barH = (minH + (maxH - minH) * amp).coerceIn(minH, maxH)
+            val x = i * slotW + (slotW - barW) / 2f
+            val y = (size.height - barH) / 2f
+            drawRoundRect(
+              color = when {
+                !inTrim -> outlineColor.copy(alpha = 0.28f)
+                centerFrac <= playFrac -> ChartreuseElectric
+                else -> ChartreuseElectric.copy(alpha = 0.88f)
+              },
+              topLeft = Offset(x, y),
+              size = Size(barW, barH),
+              cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+            )
+          }
         }
 
         // Subtle trim boundary indicators when trimmed inward

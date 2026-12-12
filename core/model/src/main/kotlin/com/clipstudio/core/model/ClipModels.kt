@@ -149,7 +149,7 @@ data class AvatarFrameState(
   val activeAccelerator: AvatarAccelerator = AvatarAccelerator.GPU,
   val melEnergy: Float = 0f,
   val loadedModelName: String? = null,
-  val fallbackReason: String? = "No .tflite lip-sync model loaded — using acoustic viseme fallback",
+  val fallbackReason: String? = null,
 )
 
 @Serializable

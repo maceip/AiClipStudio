@@ -88,14 +88,23 @@ class LiteRtLlmEngine @Inject constructor(
     }
   }
 
-  private fun isTensorG6AotModel(file: File): Boolean =
-    file.name.contains("Tensor_G6", ignoreCase = true) || file.name.contains("_G6", ignoreCase = true)
+  companion object {
+    fun isTensorG6AotModel(fileName: String): Boolean =
+      fileName.contains("Tensor_G6", ignoreCase = true) ||
+        fileName.contains("-tensor-g6", ignoreCase = true) ||
+        fileName.contains("_G6", ignoreCase = true)
 
-  private fun sanitizeBackendForFile(requested: LlmBackend, file: File): LlmBackend = when {
-    isTensorG6AotModel(file) -> LlmBackend.NPU
-    requested == LlmBackend.NPU -> LlmBackend.GPU
-    else -> requested
+    fun sanitizeBackendForFile(fileName: String, requested: LlmBackend): LlmBackend = when {
+      isTensorG6AotModel(fileName) -> LlmBackend.NPU
+      requested == LlmBackend.NPU -> LlmBackend.GPU
+      else -> requested
+    }
   }
+
+  private fun isTensorG6AotModel(file: File): Boolean = isTensorG6AotModel(file.name)
+
+  private fun sanitizeBackendForFile(requested: LlmBackend, file: File): LlmBackend =
+    sanitizeBackendForFile(fileName = file.name, requested = requested)
 
   override suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend): Result<Unit> =
     autoLoadMutex.withLock {
@@ -188,7 +197,7 @@ class LiteRtLlmEngine @Inject constructor(
           // Tensor G6 AOT containers hold compiled NPU graphs and do not expose GPU/CPU `decode`
           // signatures; run them strictly on NPU so failures report the true NPU dispatch reason.
           val candidateBackends = when {
-            isTensorG6AotModel(file) -> listOf(LlmBackend.NPU)
+            isTensorG6AotModel(file.name) -> listOf(LlmBackend.NPU)
             effectiveBackend == LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
             effectiveBackend == LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
             else -> listOf(LlmBackend.CPU)
@@ -506,8 +515,8 @@ class LiteRtLlmEngine @Inject constructor(
         isLoading = false,
         isGenerating = false,
         activeModelId = null,
-        activeModelName = "No weights loaded (Structured Studio Fallback)",
-        mode = LlmEngineMode.STRUCTURED_FALLBACK,
+        activeModelName = "No script model loaded",
+        mode = LlmEngineMode.UNINITIALIZED,
       )
     }
   }

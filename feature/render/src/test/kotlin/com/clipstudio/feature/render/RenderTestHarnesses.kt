@@ -108,6 +108,14 @@ internal class FakeRenderClipProjectDao : ClipProjectDao {
     }
   }
 
+  override suspend fun updateBeatDuration(beatId: String, durationMs: Long) {
+    beats.update { current ->
+      current.mapValues { (_, list) ->
+        list.map { if (it.id == beatId) it.copy(durationMs = durationMs) else it }
+      }
+    }
+  }
+
   fun clear() {
     clips.value = emptyMap()
     beats.value = emptyMap()

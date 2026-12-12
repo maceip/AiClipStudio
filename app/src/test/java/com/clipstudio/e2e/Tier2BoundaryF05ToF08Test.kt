@@ -412,6 +412,7 @@ class Tier2BoundaryF05ToF08Test {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = container.llmEngine,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )
@@ -449,6 +450,7 @@ class Tier2BoundaryF05ToF08Test {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = container.llmEngine,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )
@@ -472,6 +474,7 @@ class Tier2BoundaryF05ToF08Test {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = container.llmEngine,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )
@@ -540,6 +543,7 @@ class Tier2BoundaryF05ToF08Test {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = loadedLlm,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )

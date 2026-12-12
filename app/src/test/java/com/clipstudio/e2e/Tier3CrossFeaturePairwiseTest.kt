@@ -164,6 +164,7 @@ class Tier3CrossFeaturePairwiseTest {
   private fun createVoiceRecordVm(): VoiceRecordViewModel = VoiceRecordViewModel(
     clipRepository = container.clipRepository,
     creatorCloneStore = container.creatorCloneStore,
+    settingsRepository = container.settingsRepository,
     voiceRecorder = container.voiceRecorder,
     ttsEngine = container.ttsEngine,
     audioGenEngine = container.audioGenHarness,
@@ -555,6 +556,7 @@ class Tier3CrossFeaturePairwiseTest {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = managedLlm,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )
@@ -970,6 +972,7 @@ class Tier3CrossFeaturePairwiseTest {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = loadedLlm,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )

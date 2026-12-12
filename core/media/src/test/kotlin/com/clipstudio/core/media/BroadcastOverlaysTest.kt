@@ -184,9 +184,11 @@ class BroadcastOverlaysTest {
 
     val avatarBmp0 = avatar.getBitmap(100_000L)
     assertValidBitmap(avatarBmp0)
+    val avatar0Copy = avatarBmp0.copy(Bitmap.Config.ARGB_8888, false)
     val avatarBmp1 = avatar.getBitmap(500_000L)
     assertValidBitmap(avatarBmp1)
-    assertFalse("Animated avatar frames must advance across timestamps", avatarBmp0.sameAs(avatarBmp1))
+    assertFalse("Animated avatar frames must advance across timestamps", avatar0Copy.sameAs(avatarBmp1))
+    avatar0Copy.recycle()
     assertEquals(0.30f, avatar.getOverlaySettings(0L).scale.first, 0.01f)
 
     listOf(ticker, stat, stamp, caption, avatar).forEach { it.release() }

@@ -83,6 +83,7 @@ import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
+import java.io.File
 import kotlinx.coroutines.CancellationException
 
 @Composable
@@ -345,13 +346,36 @@ fun EditorScreenContent(
                 modifier = Modifier.fillMaxSize(),
               )
             } else if (!uiState.avatarPortraitPngPath.isNullOrBlank()) {
-              val avatarBmp = remember(uiState.avatarPortraitPngPath) {
-                runCatching { BitmapFactory.decodeFile(uiState.avatarPortraitPngPath) }.getOrNull()
+              val activeBeatId = uiState.activeBeat?.id
+              val activeBeatOrder = uiState.activeBeat?.orderIndex
+              val activeBeatStartMs = remember(clip?.beats, activeBeatId) {
+                clip?.beats.orEmpty().takeWhile { it.id != activeBeatId }.sumOf { it.durationMs }
+              }
+              val beatFrameFiles = remember(clipId, activeBeatId, activeBeatOrder) {
+                val candidates = listOfNotNull(
+                  activeBeatOrder?.let { File(context.cacheDir, "talkinghead_preview/$clipId/beat_$it") },
+                  activeBeatId?.let { File(context.cacheDir, "talkinghead_preview/$clipId/$it") },
+                )
+                candidates.firstNotNullOfOrNull { dir ->
+                  dir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") }
+                    ?.sortedBy { it.name }
+                    ?.takeIf { it.isNotEmpty() }
+                }.orEmpty()
+              }
+              val frameIdx = if (beatFrameFiles.isNotEmpty()) {
+                val localMs = (uiState.playerState.positionMs - activeBeatStartMs).coerceAtLeast(0L)
+                ((localMs * 25L) / 1_000L).toInt().coerceIn(0, beatFrameFiles.lastIndex)
+              } else {
+                -1
+              }
+              val activeFramePath = if (frameIdx >= 0) beatFrameFiles[frameIdx].absolutePath else uiState.avatarPortraitPngPath
+              val avatarBmp = remember(activeFramePath) {
+                runCatching { BitmapFactory.decodeFile(activeFramePath) }.getOrNull()
               }
               if (avatarBmp != null) {
                 Image(
                   bitmap = avatarBmp.asImageBitmap(),
-                  contentDescription = "Enrolled portrait",
+                  contentDescription = "Avatar preview",
                   contentScale = ContentScale.Crop,
                   modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -491,6 +515,7 @@ fun EditorScreenContent(
             onRedo = { onIntent(EditorIntent.Redo) },
             onCommitTrim = { onIntent(EditorIntent.CommitTrimRange) },
             onOpenBroll = { onOpenBroll(clipId) },
+            waveformPeaks = uiState.waveformPeaks,
           )
         }
 

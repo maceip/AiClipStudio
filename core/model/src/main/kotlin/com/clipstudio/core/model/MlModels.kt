@@ -65,9 +65,9 @@ data class LlmEngineState(
   val isLoading: Boolean = false,
   val isGenerating: Boolean = false,
   val activeModelId: String? = null,
-  val activeModelName: String = "No weights loaded (Structured Studio Fallback)",
+  val activeModelName: String = "No script model loaded",
   val backend: LlmBackend = LlmBackend.GPU,
-  val mode: LlmEngineMode = LlmEngineMode.STRUCTURED_FALLBACK,
+  val mode: LlmEngineMode = LlmEngineMode.UNINITIALIZED,
   val tokensPerSecond: Float = 0f,
   val lastError: String? = null,
 )

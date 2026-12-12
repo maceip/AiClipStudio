@@ -385,6 +385,7 @@ class Tier1FeatureF05ToF08Test {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = container.llmEngine,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )
@@ -410,6 +411,7 @@ class Tier1FeatureF05ToF08Test {
       settingsRepository = container.settingsRepository,
       downloadManager = container.modelDownloadManager,
       llmEngine = container.llmEngine,
+      audioGenEngine = container.audioGenHarness,
       harnessRegistry = container.harnessRegistry,
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )

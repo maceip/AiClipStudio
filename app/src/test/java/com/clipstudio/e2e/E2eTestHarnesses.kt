@@ -394,6 +394,13 @@ class E2eClipProjectDao(
     }
   }
 
+  override suspend fun updateBeatDuration(beatId: String, durationMs: Long) = synchronized(lock) {
+    beatsFlow.update { current ->
+      val existing = current[beatId] ?: return@update current
+      current + (beatId to existing.copy(durationMs = durationMs))
+    }
+  }
+
   override suspend fun upsertClipWithBeats(clip: ClipProjectEntity, beats: List<StoryBeatEntity>) {
     synchronized(lock) {
       upsertClipSync(clip)
@@ -804,14 +811,19 @@ object E2eFixtures {
     height: Int = 256,
     style: AvatarStyle = AvatarStyle.NEWSROOM_ANCHOR,
   ): Bitmap {
-    val sample = PortraitCropper.createAnchorPortraitSample(style)
-    return if (width == PortraitCropper.TARGET_SIZE && height == PortraitCropper.TARGET_SIZE) {
-      PortraitCropper.cropPortrait256(sample).also { sample.recycle() }
-    } else {
-      val resized = Bitmap.createScaledBitmap(sample, width, height, true)
-      sample.recycle()
-      resized
+    val exampleFile = File("artifacts/ditto-talkinghead/example/image.png").takeIf { it.isFile }
+      ?: File("../artifacts/ditto-talkinghead/example/image.png").takeIf { it.isFile }
+    val decoded = exampleFile?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
+    if (decoded != null) {
+      return if (width == PortraitCropper.TARGET_SIZE && height == PortraitCropper.TARGET_SIZE) {
+        PortraitCropper.cropPortrait256(decoded).also { decoded.recycle() }
+      } else {
+        Bitmap.createScaledBitmap(decoded, width, height, true).also { decoded.recycle() }
+      }
     }
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(style.studioPaletteHex.toInt())
+    return bmp
   }
 
   fun writeValidPortraitPng(

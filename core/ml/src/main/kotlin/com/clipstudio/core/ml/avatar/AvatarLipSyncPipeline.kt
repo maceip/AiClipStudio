@@ -226,7 +226,7 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
             idx == 16 -> clampedRms
             idx == 17 -> phonemeOpennessFactor(phonemeHint)
             idx == 18 -> if (phonemeHint in "aeiouAEIOU") 1f else 0f
-            else -> sin(timeSeconds * (2.5f + idx * 0.25f))
+            else -> 0f
           }
         }
         inputBuffers[0].writeFloat(features)
@@ -239,12 +239,10 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
         val smileWeight = out.getOrElse(2) { 0.25f }.coerceIn(0f, 1f)
         val browRaise = out.getOrElse(3) { clampedRms * 0.45f }.coerceIn(0f, 1f)
 
-        // If the LiteRT model outputs a full 96x64 RGB mouth patch tensor (>= 96*64*3 floats), decode it directly;
-        // otherwise rasterize the LiteRT-predicted blendshape mouth patch into the 96x64 RGBA overlay bitmap.
         val mouthBitmap = if (out.size >= MOUTH_PATCH_W * MOUTH_PATCH_H * 3) {
           decodeRgbTensorToMouthBitmap(out)
         } else {
-          renderMouthRegionBitmap(mouthOpen, jawDrop, smileWeight, isLiteRt = true)
+          null
         }
         mouthBitmapRef.set(mouthBitmap)
 
@@ -253,9 +251,9 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
           jawDrop = jawDrop,
           smileWeight = smileWeight,
           browRaise = browRaise,
-          headYawDeg = sin(timeSeconds * 0.9f) * 5.5f,
-          headPitchDeg = sin(timeSeconds * 1.4f) * 3.0f,
-          blinkClosed = (timeSeconds % 4.4f) > 4.26f,
+          headYawDeg = 0f,
+          headPitchDeg = 0f,
+          blinkClosed = false,
           visemeLabel = visemeCodeFor(phonemeHint, clampedRms),
           inferenceTimeMs = elapsedMs,
           usingLiteRtModel = true,
@@ -265,62 +263,36 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
           fallbackReason = null,
         )
       } catch (e: Exception) {
-        fallbackFrame(
-          rms = clampedRms,
+        mouthBitmapRef.set(null)
+        AvatarFrameState(
+          mouthOpenness = 0f,
+          jawDrop = 0f,
+          smileWeight = 0f,
+          browRaise = 0f,
+          usingLiteRtModel = false,
+          activeAccelerator = _selectedAccelerator.value,
           melEnergy = melEnergy,
-          timeSeconds = timeSeconds,
-          phonemeHint = phonemeHint,
-          startNs = startNs,
-          reason = "LiteRT tensor shape mismatch (${e.message ?: "runtime fallback"}) — acoustic viseme fallback",
+          loadedModelName = loadedModelName,
+          fallbackReason = "LiteRT inference failed: ${e.message ?: "runtime error"}",
         )
       }
     } else {
-      fallbackFrame(
-        rms = clampedRms,
+      mouthBitmapRef.set(null)
+      AvatarFrameState(
+        mouthOpenness = 0f,
+        jawDrop = 0f,
+        smileWeight = 0f,
+        browRaise = 0f,
+        usingLiteRtModel = false,
+        activeAccelerator = _selectedAccelerator.value,
         melEnergy = melEnergy,
-        timeSeconds = timeSeconds,
-        phonemeHint = phonemeHint,
-        startNs = startNs,
-        reason = "Fallback Mode: No .tflite lip-sync model loaded — acoustic viseme synth active",
+        loadedModelName = loadedModelName,
+        fallbackReason = "No lip-sync model loaded",
       )
     }
 
     _frameState.value = frame
     frame
-  }
-
-  private fun fallbackFrame(
-    rms: Float,
-    melEnergy: Float,
-    timeSeconds: Float,
-    phonemeHint: Char,
-    startNs: Long,
-    reason: String,
-  ): AvatarFrameState {
-    val vowelFactor = phonemeOpennessFactor(phonemeHint)
-    val speechPulse = abs(sin(timeSeconds * PI.toFloat() * 3.4f))
-    val mouth = (0.06f + rms * 0.65f + vowelFactor * rms * 0.34f + speechPulse * melEnergy * 0.14f)
-      .coerceIn(0.05f, 1f)
-    val jaw = (mouth * 0.85f).coerceIn(0.04f, 0.95f)
-    val smile = (0.22f + (1f - mouth) * 0.18f).coerceIn(0f, 1f)
-    mouthBitmapRef.set(renderMouthRegionBitmap(mouth, jaw, smile, isLiteRt = false))
-    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
-    return AvatarFrameState(
-      mouthOpenness = mouth,
-      jawDrop = jaw,
-      smileWeight = smile,
-      browRaise = (0.12f + rms * 0.55f).coerceIn(0f, 1f),
-      headYawDeg = sin(timeSeconds * 0.85f) * 5.2f,
-      headPitchDeg = sin(timeSeconds * 1.35f) * 2.8f + rms * 1.8f,
-      blinkClosed = (timeSeconds % 4.2f) > 4.07f,
-      visemeLabel = visemeCodeFor(phonemeHint, rms),
-      inferenceTimeMs = elapsedMs,
-      usingLiteRtModel = false,
-      activeAccelerator = _selectedAccelerator.value,
-      melEnergy = melEnergy,
-      loadedModelName = loadedModelName,
-      fallbackReason = reason,
-    )
   }
 
   private fun decodeRgbTensorToMouthBitmap(tensor: FloatArray): Bitmap {
@@ -341,51 +313,6 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
       }
     }
     bmp.setPixels(pixels, 0, MOUTH_PATCH_W, 0, 0, MOUTH_PATCH_W, MOUTH_PATCH_H)
-    return bmp
-  }
-
-  private fun renderMouthRegionBitmap(
-    mouthOpen: Float,
-    jawDrop: Float,
-    smileWeight: Float,
-    isLiteRt: Boolean,
-  ): Bitmap {
-    val bmp = Bitmap.createBitmap(MOUTH_PATCH_W, MOUTH_PATCH_H, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val cx = MOUTH_PATCH_W / 2f
-    val cy = MOUTH_PATCH_H / 2f + jawDrop * 3f
-
-    // Soft feathered skin backdrop matching mouth region
-    val skinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.argb(215, 224, 182, 154)
-    }
-    canvas.drawOval(RectF(6f, 6f, MOUTH_PATCH_W - 6f, MOUTH_PATCH_H - 6f), skinPaint)
-
-    val halfW = 16f + smileWeight * 12f
-    val halfH = 3f + mouthOpen * 16f
-
-    // Inner oral cavity
-    val cavityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(66, 25, 28) }
-    canvas.drawOval(RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH), cavityPaint)
-
-    // Upper teeth hint when open
-    if (mouthOpen > 0.28f) {
-      val teethPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(245, 242, 236) }
-      canvas.drawRoundRect(
-        RectF(cx - halfW * 0.65f, cy - halfH + 1.5f, cx + halfW * 0.65f, cy - halfH + 6f),
-        3f,
-        3f,
-        teethPaint,
-      )
-    }
-
-    // Lip border
-    val lipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isLiteRt) Color.rgb(186, 92, 90) else Color.rgb(176, 90, 88)
-      style = Paint.Style.STROKE
-      strokeWidth = 3.2f
-    }
-    canvas.drawOval(RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH), lipPaint)
     return bmp
   }
 
@@ -436,12 +363,5 @@ class LiteRtAvatarLipSyncPipeline @Inject constructor(
     const val MEL_FEATURE_DIM = 20
     const val MOUTH_PATCH_W = 96
     const val MOUTH_PATCH_H = 64
-
-    fun synthesizeMelBands(rms: Float, timeSec: Float, phonemeHint: Char): FloatArray =
-      FloatArray(16) { band ->
-        val harmonic = 0.5f + 0.5f * cos((timeSec * (4f + band * 0.9f)) + phonemeHint.code * 0.1f)
-        val bandWeight = 1f - (band / 20f)
-        (rms * harmonic * bandWeight).coerceIn(0f, 1f)
-      }
   }
 }
