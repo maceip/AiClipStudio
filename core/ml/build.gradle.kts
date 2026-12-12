@@ -21,6 +21,8 @@ dependencies {
   implementation(libs.litertlm.android)
   implementation(libs.litert)
   implementation(libs.litert.gpu)
+  implementation(libs.litert.npu.runtime.google.tensor)
+  implementation(libs.litert.npu.runtime.mediatek)
   implementation(libs.okhttp)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.hilt.work)

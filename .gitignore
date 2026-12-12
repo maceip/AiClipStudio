@@ -35,3 +35,6 @@ ai_pack_*/src/main/assets/*
 *.jks
 *.keystore
 !debug.keystore
+tools/journey-review/state/
+docs/design-review/compose-previews/
+docs/design-review/roborazzi/

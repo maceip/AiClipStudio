@@ -1,0 +1,180 @@
+"""End-to-end Playwright UI & backend verification for the Compose Preview Journey & Antigravity Web App."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+STATE_FILE = REPO_ROOT / "tools" / "journey-review" / "state" / "review_state.json"
+TEST_PORT = int(os.environ.get("TEST_JOURNEY_PORT", "8791"))
+BASE_URL = f"http://127.0.0.1:{TEST_PORT}"
+
+
+def wait_for_server(url: str, timeout_s: float = 15.0) -> None:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{url}/api/journey", timeout=2) as resp:
+                if resp.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.3)
+    raise RuntimeError(f"Server at {url} did not start within {timeout_s}s")
+
+
+def test_full_journey_annotations_live_sse_and_antigravity_sdk() -> None:
+    env = os.environ.copy()
+    env["PORT"] = str(TEST_PORT)
+    proc = subprocess.Popen(
+        [sys.executable, str(REPO_ROOT / "tools" / "journey-review" / "server.py")],
+        cwd=str(REPO_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        wait_for_server(BASE_URL)
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1540, "height": 1020})
+            page = context.new_page()
+
+            page.goto(BASE_URL, wait_until="networkidle")
+
+            # 1. Verify live server & Antigravity SDK connection status banner
+            status_text = page.locator("#liveStatusText")
+            status_text.wait_for(state="visible")
+            assert "Antigravity SDK:" in status_text.inner_text()
+
+            # 2. Verify all 12 journey steps exist in horizontal strip & detail sections, and all Compose Preview PNGs loaded
+            strip_cards = page.locator(".journey-card")
+            assert strip_cards.count() == 12
+            detail_sections = page.locator("section.step-section")
+            assert detail_sections.count() == 12
+
+            loaded_counts = page.evaluate(
+                """() => {
+                    const imgs = Array.from(document.querySelectorAll('section.step-section img.preview-img'));
+                    return {
+                      total: imgs.length,
+                      loaded: imgs.filter(i => i.complete && i.naturalWidth > 200).length
+                    };
+                }"""
+            )
+            # 12 current + 6 proposed fixes = 18 real Compose @Preview renders
+            assert loaded_counts["total"] == 18, f"Expected 18 detail preview images, got {loaded_counts}"
+            assert loaded_counts["loaded"] == 18, f"All 18 Compose Previews must load cleanly: {loaded_counts}"
+
+            # 3. Exercise layout mode tabs + horizontal strip Current | Suggested Fix toggle
+            page.locator('#layoutModeTabs button[data-layout="strip"]').click()
+            assert not page.locator("#detailSectionsContainer").is_visible()
+            strip_toggle = page.locator('[data-strip-tabs="06_talking_avatar"] button[data-side="proposed"]')
+            strip_toggle.click()
+            strip_img_fqn = page.locator('[data-strip-card="06_talking_avatar"] img.preview-img').get_attribute("data-fqn")
+            assert "Proposed06AvatarBeatTabsEditorCtaPreview" in (strip_img_fqn or "")
+
+            page.locator('#layoutModeTabs button[data-layout="both"]').click()
+            assert page.locator("#detailSectionsContainer").is_visible()
+
+            # 4. Draw a vector arrow on Step 6 Current Compose view & assert backend state persistence + component-tree readout
+            stage06 = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="current"]')
+            stage06.scroll_into_view_if_needed()
+            box = stage06.bounding_box()
+            assert box is not None
+
+            page.mouse.move(box["x"] + box["width"] * 0.20, box["y"] + box["height"] * 0.65)
+            page.mouse.down()
+            page.mouse.move(box["x"] + box["width"] * 0.45, box["y"] + box["height"] * 0.72, steps=6)
+            page.mouse.up()
+
+            page.wait_for_timeout(400)
+            arrows_svg = stage06.locator("svg.anno-svg g[data-anno-id]")
+            assert arrows_svg.count() >= 1
+
+            persisted = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            anns_06 = persisted.get("annotations", {}).get("06_talking_avatar:current", [])
+            assert len(anns_06) >= 1 and anns_06[-1]["kind"] == "arrow"
+
+            # 5. Switch to Coral color + Text tool and place text overlay directly on rendered Compose view
+            page.locator('#colorPalette .color-dot[data-color="#FF5E5B"]').click()
+            page.locator('#annoToolTabs button[data-tool="text"]').click()
+            page.once("dialog", lambda dialog: dialog.accept("Remove per-clip Take Selfie"))
+            page.mouse.click(box["x"] + box["width"] * 0.30, box["y"] + box["height"] * 0.68)
+            page.wait_for_timeout(400)
+
+            persisted = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            anns_06 = persisted.get("annotations", {}).get("06_talking_avatar:current", [])
+            assert any(a["kind"] == "text" and "Remove per-clip Take Selfie" in a["text"] for a in anns_06)
+
+            # Switch back to arrow tool and test Undo removes the last annotation cleanly
+            page.locator('#annoToolTabs button[data-tool="arrow"]').click()
+
+            # 6. Exercise REAL Google Antigravity SDK comment turn & live SSE streaming response in web UI
+            comment_box = page.locator('section#step_06_talking_avatar textarea[name="comment"]')
+            comment_box.fill(
+                "Do NOT edit any files right now — simply inspect the arrow & text annotation on this Avatar Preview screen and reply in 1 short sentence confirming what button our annotation points at."
+            )
+            page.locator('section#step_06_talking_avatar button[type="submit"]').click()
+
+            # Wait for live Antigravity SDK turn to stream & finish in the UI
+            thread_card = page.locator('section#step_06_talking_avatar .thread-card').first
+            thread_card.wait_for(state="visible", timeout=10_000)
+
+            deadline = time.time() + 75.0
+            finished_status = ""
+            reply_text = ""
+            while time.time() < deadline:
+                finished_status = thread_card.locator("[data-agy-status]").inner_text()
+                reply_el = thread_card.locator(".agy-reply")
+                reply_text = reply_el.inner_text().strip() if reply_el.is_visible() else ""
+                err_el = thread_card.locator(".agy-error")
+                err_text = err_el.inner_text().strip() if err_el.is_visible() else ""
+                if err_text:
+                    raise AssertionError(f"Antigravity SDK turn returned error: {err_text}")
+                if "finished" in finished_status.lower() and reply_text:
+                    break
+                page.wait_for_timeout(500)
+
+            assert "finished" in finished_status.lower(), f"Expected Antigravity turn to finish, got status={finished_status}"
+            assert len(reply_text) > 10, f"Expected real Antigravity SDK response text, got {reply_text!r}"
+
+            # 7. Verify LIVE Compose Preview hot-reload without page refresh when underlying preview PNG updates
+            page.evaluate("window.__noReloadSentinel = 'alive_without_refresh';")
+            img_locator = page.locator('section#step_01_first_load .stage-wrap[data-side="current"] img.preview-img')
+            old_src = img_locator.get_attribute("src") or ""
+
+            # Touch the real Compose Preview PNG mtime so background watcher pushes SSE `preview_updated`
+            fqn_01 = "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey01FirstLoadHomePreview"
+            png_01 = next((REPO_ROOT / "docs" / "design-review" / "compose-previews" / fqn_01).glob("*.png"))
+            os.utime(png_01, None)
+
+            deadline = time.time() + 10.0
+            new_src = old_src
+            while time.time() < deadline:
+                new_src = img_locator.get_attribute("src") or ""
+                if new_src != old_src:
+                    break
+                page.wait_for_timeout(300)
+
+            assert new_src != old_src, f"Expected live SSE hot-swap of preview img src without page refresh ({old_src} -> {new_src})"
+            assert page.evaluate("window.__noReloadSentinel") == "alive_without_refresh"
+
+            # Clean up test state via API so review workspace starts clean
+            urllib.request.urlopen(urllib.request.Request(f"{BASE_URL}/api/annotations", method="DELETE"), timeout=5).read()
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()

@@ -88,7 +88,7 @@ class Accelerators private constructor(
       "libQnnHtpPrepare.so",
     )
 
-    private fun qualcommSoc(): Boolean {
+    internal fun qualcommSoc(): Boolean {
       val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else ""
       return soc.contains("qti", ignoreCase = true) || soc.contains("qualcomm", ignoreCase = true)
     }
@@ -320,7 +320,7 @@ class Graph(
           }
         }
       }
-      if (backend == Backend.NPU && acc.npu) {
+      if (backend == Backend.NPU && acc.npu && Accelerators.qualcommSoc()) {
         opts.qualcommOptions = CompiledModel.QualcommOptions(
           htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
         )

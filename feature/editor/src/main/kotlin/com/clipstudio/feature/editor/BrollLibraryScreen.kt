@@ -360,6 +360,75 @@ fun BrollLibraryScreen(
     viewModel.bind(clipId)
   }
 
+  BrollLibraryScreenContent(
+    uiState = uiState,
+    onBack = onBack,
+    onToggleCamera = {
+      if (uiState.cameraActive) {
+        cameraSession.unbind()
+        viewModel.setCameraActive(false)
+      } else if (hasCameraPermission) {
+        viewModel.setCameraActive(true)
+      } else {
+        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+      }
+    },
+    onPickMedia = {
+      photoPickerLauncher.launch(
+        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+      )
+    },
+    onToggleCapture = {
+      if (uiState.isCapturingVideo) {
+        cameraSession.stopVideoCapture()
+        viewModel.setCapturingVideo(false)
+      } else {
+        val hasAudio = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.setCapturingVideo(true)
+        cameraSession.startVideoCapture(
+          clipId = clipId,
+          withAudio = hasAudio,
+        ) { result ->
+          result
+            .onSuccess { viewModel.attachCapturedFile(it) }
+            .onFailure { viewModel.reportError(it.message ?: "Capture failed") }
+        }
+      }
+    },
+    onClearStatus = viewModel::clearStatusMessage,
+    onToggleAsset = viewModel::toggleAsset,
+    cameraPreviewContent = {
+      AndroidView(
+        factory = { ctx ->
+          PreviewView(ctx).also { previewView ->
+            cameraSession.bindToLifecycle(
+              lifecycleOwner = lifecycleOwner,
+              previewView = previewView,
+              onError = { viewModel.reportError(it) },
+            )
+          }
+        },
+        modifier = Modifier.fillMaxSize(),
+      )
+    },
+  )
+}
+
+@Composable
+fun BrollLibraryScreenContent(
+  uiState: BrollLibraryUiState,
+  onBack: () -> Unit,
+  onToggleCamera: () -> Unit = {},
+  onPickMedia: () -> Unit = {},
+  onToggleCapture: () -> Unit = {},
+  onClearStatus: () -> Unit = {},
+  onToggleAsset: (BrollAsset) -> Unit = {},
+  showReturnToTimelineCta: Boolean = false,
+  cameraPreviewContent: (@Composable () -> Unit)? = null,
+) {
   val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
   val semantic = studioSemanticColors()
 
@@ -407,16 +476,7 @@ fun BrollLibraryScreen(
           ExpressivePrimaryButton(
             text = if (uiState.cameraActive) "Close Camera" else "CameraX Capture",
             icon = Icons.Outlined.Videocam,
-            onClick = {
-              if (uiState.cameraActive) {
-                cameraSession.unbind()
-                viewModel.setCameraActive(false)
-              } else if (hasCameraPermission) {
-                viewModel.setCameraActive(true)
-              } else {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-              }
-            },
+            onClick = onToggleCamera,
             modifier = Modifier
               .weight(1f)
               .testTag("broll_camerax_button"),
@@ -424,11 +484,7 @@ fun BrollLibraryScreen(
           ExpressiveOutlinedPillButton(
             text = "Pick Media",
             icon = Icons.Outlined.PhotoLibrary,
-            onClick = {
-              photoPickerLauncher.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-              )
-            },
+            onClick = onPickMedia,
             modifier = Modifier
               .weight(1f)
               .testTag("broll_photo_picker_button"),
@@ -450,42 +506,12 @@ fun BrollLibraryScreen(
                   .clip(RoundedCornerShape(12.dp))
                   .background(Color.Black),
               ) {
-                AndroidView(
-                  factory = { ctx ->
-                    PreviewView(ctx).also { previewView ->
-                      cameraSession.bindToLifecycle(
-                        lifecycleOwner = lifecycleOwner,
-                        previewView = previewView,
-                        onError = { viewModel.reportError(it) },
-                      )
-                    }
-                  },
-                  modifier = Modifier.fillMaxSize(),
-                )
+                cameraPreviewContent?.invoke()
               }
               ExpressivePrimaryButton(
                 text = if (uiState.isCapturingVideo) "Stop & Attach B-Roll" else "Record B-Roll Video",
                 icon = if (uiState.isCapturingVideo) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
-                onClick = {
-                  if (uiState.isCapturingVideo) {
-                    cameraSession.stopVideoCapture()
-                    viewModel.setCapturingVideo(false)
-                  } else {
-                    val hasAudio = ContextCompat.checkSelfPermission(
-                      context,
-                      Manifest.permission.RECORD_AUDIO,
-                    ) == PackageManager.PERMISSION_GRANTED
-                    viewModel.setCapturingVideo(true)
-                    cameraSession.startVideoCapture(
-                      clipId = clipId,
-                      withAudio = hasAudio,
-                    ) { result ->
-                      result
-                        .onSuccess { viewModel.attachCapturedFile(it) }
-                        .onFailure { viewModel.reportError(it.message ?: "Capture failed") }
-                    }
-                  }
-                },
+                onClick = onToggleCapture,
                 modifier = Modifier.fillMaxWidth(),
               )
             }
@@ -529,7 +555,7 @@ fun BrollLibraryScreen(
                 modifier = Modifier.weight(1f),
               )
               IconButton(
-                onClick = viewModel::clearStatusMessage,
+                onClick = onClearStatus,
                 modifier = Modifier.size(48.dp),
               ) {
                 Icon(
@@ -588,9 +614,22 @@ fun BrollLibraryScreen(
             }
             Switch(
               checked = attached,
-              onCheckedChange = { viewModel.toggleAsset(asset) },
+              onCheckedChange = { onToggleAsset(asset) },
             )
           }
+        }
+      }
+
+      if (showReturnToTimelineCta && ownMedia.isNotEmpty()) {
+        item {
+          ExpressivePrimaryButton(
+            text = "Done · Return to Timeline",
+            onClick = onBack,
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = StudioSpacing.xs)
+              .testTag("broll_done_return_timeline"),
+          )
         }
       }
     }

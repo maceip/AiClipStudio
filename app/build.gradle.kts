@@ -88,7 +88,9 @@ android {
 
   packaging {
     jniLibs {
-      useLegacyPackaging = false
+      // Extract NPU dispatch libraries (libLiteRtDispatch_MediaTek.so / libLiteRtDispatch_GoogleTensor.so)
+      // to nativeLibraryDir on disk so LiteRT-LM Backend.NPU(nativeLibraryDir) and DispatchLibraryDir find them.
+      useLegacyPackaging = true
     }
   }
 

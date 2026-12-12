@@ -549,6 +549,7 @@ fun ClipStudioAppShell() {
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
                   onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
+                  onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
                   onNext = { id -> navController.replaceTop(StudioNavKey.Editor(id)) },
                 )
               }
@@ -560,6 +561,7 @@ fun ClipStudioAppShell() {
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
                   onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(1)) },
+                  onOpenEditor = { id -> navController.replaceTop(StudioNavKey.Editor(id)) },
                 )
               }
 

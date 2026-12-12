@@ -358,8 +358,14 @@ class ModelRepository @Inject constructor(
     if (seeded) return
     seedMutex.withLock {
       if (seeded) return
+      val defaults = StudioSeedCatalog.defaultModels()
       if (modelDao.countModels() == 0) {
-        modelDao.upsertModels(StudioSeedCatalog.defaultModels().map { it.toEntity() })
+        modelDao.upsertModels(defaults.map { it.toEntity() })
+      } else {
+        val missingDefaults = defaults.filter { modelDao.getModel(it.id) == null }
+        if (missingDefaults.isNotEmpty()) {
+          modelDao.upsertModels(missingDefaults.map { it.toEntity() })
+        }
       }
       seeded = true
     }

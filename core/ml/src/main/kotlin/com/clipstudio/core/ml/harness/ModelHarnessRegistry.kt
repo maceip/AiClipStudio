@@ -210,6 +210,7 @@ class ModelHarnessRegistry @Inject constructor(
           "Qwen3-0.6B.litertlm",
           "gemma-4-E2B-it.litertlm",
           "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+          "gemma-4-E2B-it_MediaTek_MT6991.litertlm",
         ).firstNotNullOfOrNull { resolveSingleFileModel(it) }
         if (textFile != null) {
           val src = sourceFromPath(textFile.absolutePath)
@@ -376,16 +377,48 @@ class ModelHarnessRegistry @Inject constructor(
     )
   }
 
-  fun resolveDittoSubgraphFile(slot: DittoSubgraphSlot): File? {
+  fun resolveDittoSubgraphFile(
+    slot: DittoSubgraphSlot,
+    socFamily: DeviceSocFamily = detectDeviceSocFamily(),
+    allowSocAot: Boolean = true,
+  ): File? {
     val playDir = playAiPackDeliveryManager.resolveDittoDirectoryFromPlayPack()
-    val dirs = listOfNotNull(
+    val baseDirs = listOfNotNull(
       resolveBundleDirectory(BUNDLE_DITTO_LITERT),
       File(appModelsRoot(), BUNDLE_DITTO_LITERT),
       playDir,
       File(context.filesDir, "avatar_models"),
       File(sideloadModelsRoot(), BUNDLE_DITTO_LITERT),
-    ).distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
-    return dirs.asSequence()
+    )
+    val socDirs = when {
+      !allowSocAot -> emptyList()
+      socFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 -> listOf(
+        resolveBundleDirectory(BUNDLE_DITTO_LITERT_MT6991),
+        File(appModelsRoot(), BUNDLE_DITTO_LITERT_MT6991),
+        File(sideloadModelsRoot(), BUNDLE_DITTO_LITERT_MT6991),
+      )
+      else -> emptyList()
+    }
+    val dirs = (socDirs + baseDirs)
+      .distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
+
+    if (allowSocAot && slot.defaultAccelerator != com.clipstudio.core.model.AvatarAccelerator.CPU) {
+      val baseName = slot.fileName.removeSuffix(".tflite")
+      val aotName = when (socFamily) {
+        DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 -> "${baseName}_MediaTek_MT6991.tflite"
+        DeviceSocFamily.TENSOR_G6 -> "${baseName}_Google_Tensor_G6.tflite"
+        DeviceSocFamily.GENERIC_ARM64 -> null
+      }
+      if (aotName != null) {
+        val aotHit = dirs.asSequence()
+          .map { File(it, aotName) }
+          .firstOrNull { it.isFile && it.length() > 0L && hasValidTfliteHeader(it) }
+        if (aotHit != null) return aotHit
+      }
+    }
+
+    return baseDirs.distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
+      .asSequence()
       .map { File(it, slot.fileName) }
       .firstOrNull { it.isFile && it.length() > 0L && hasValidTfliteHeader(it) }
   }
@@ -395,17 +428,21 @@ class ModelHarnessRegistry @Inject constructor(
     const val BUNDLE_QWEN3_0_6B = "qwen3-0.6b-litertlm"
     const val BUNDLE_GEMMA_4_E2B = "gemma-4-e2b-it-litertlm"
     const val BUNDLE_GEMMA_4_E2B_G6 = "gemma-4-e2b-it-tensor-g6-litertlm"
+    const val BUNDLE_GEMMA_4_E2B_MT6991 = "gemma-4-e2b-it-mediatek-mt6991-litertlm"
     const val BUNDLE_MING_TTS = "audio-tts-ming"
+    const val BUNDLE_MING_TTS_MT6991 = "audio-tts-ming-mt6991"
     const val BUNDLE_QWEN3_TTS_0_6B = "audio-tts-qwen3-0.6b"
     const val BUNDLE_QWEN3_TTS_1_7B_SOURCE = "audio-tts-qwen3-1.7b"
     const val BUNDLE_QWEN3_TTS_1_7B_LITERT = "qwen3-tts-1.7b-litert"
     const val BUNDLE_DITTO_SOURCE = "video-avatar-ditto"
     const val BUNDLE_DITTO_LITERT = "ditto-talkinghead-litert"
+    const val BUNDLE_DITTO_LITERT_MT6991 = "ditto-talkinghead-litert-mt6991"
 
     private val SIDELOAD_ALIASES = mapOf(
       BUNDLE_QWEN3_0_6B to "text-llm",
       BUNDLE_GEMMA_4_E2B to "text-llm",
       BUNDLE_GEMMA_4_E2B_G6 to "text-llm",
+      BUNDLE_GEMMA_4_E2B_MT6991 to "text-llm",
     )
 
     val QWEN3_TTS_1_7B_LITERT_FILES = listOf(
@@ -477,6 +514,23 @@ class ModelHarnessRegistry @Inject constructor(
             url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
             sizeBytes = 3_453_960_202L,
             sha256 = "d6cbe8d625f4965a8c32565f65ae774d19598d0d967a4c2101a7e04988daaf58",
+          ),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_GEMMA_4_E2B_MT6991,
+        displayName = "Gemma 4 E2B IT (Dimensity MT6991 AOT)",
+        modality = ModelModality.TEXT_LLM,
+        repoId = "tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/text-llm",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.NPU,
+        files = listOf(
+          ModelArtifactFile(
+            id = "gemma-4-e2b-it-mediatek-mt6991-litertlm",
+            localRelPath = "gemma-4-E2B-it_MediaTek_MT6991.litertlm",
+            url = "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/text-llm/gemma-4-E2B-it_MediaTek_MT6991.litertlm",
+            sizeBytes = 3_365_391_477L,
+            sha256 = "3724bbf549413e67c53bc4bdf2a6789ab17b25b19799c711f6d1410eab95a7da",
           ),
         ),
       ),
@@ -591,6 +645,38 @@ class ModelHarnessRegistry @Inject constructor(
           ModelArtifactFile("ditto-litert-lmdm", "lmdm_step.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/lmdm_step.tflite", 192_888_848L, "9dfb570330e89937180e9a7a504177b425c0e9b88e1c09e10e5ce27ada9ecc55", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
           ModelArtifactFile("ditto-litert-warp", "warp_network_2d_sliced.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/warp_network_2d_sliced.tflite", 192_244_452L, "c287e47eaa956c4162ed8988fc430c67dbf7c51df759b4afcab16b2b40db1ec4", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
           ModelArtifactFile("ditto-litert-decoder", "decoder_stitch.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch.tflite", 221_686_096L, "0d6408f2ebdf7f1dcba3a0211e5c8cb945a29f45eae88ce29bca788e4f06a64d", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.GPU),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_MING_TTS_MT6991,
+        displayName = "Ming-3.0-tts-0.5B (Dimensity MT6991 NeuroPilot AOT)",
+        modality = ModelModality.AUDIO_TTS,
+        repoId = "tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming",
+        license = "MIT",
+        preferredBackend = LlmBackend.NPU,
+        runnableOnDevice = false,
+        files = listOf(
+          ModelArtifactFile("ming-mt6991-lm2", "lm2_wfp16_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/lm2_wfp16_MediaTek_MT6991.tflite", 1_434_751_524L, "5b6f395ba4225bd54c7177036ced9269bcfcdab4b2c395db4aeaa635017285cd", preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ming-mt6991-agg", "agg_r4b_wfp16_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/agg_r4b_wfp16_MediaTek_MT6991.tflite", 204_006_512L, "18ee93cd6fb197ea5bed1895174a48bd29246961395fa9f65b3d4920c85722f2", preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ming-mt6991-flow", "flow_r4b_s10_wfp16_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/flow_r4b_s10_wfp16_MediaTek_MT6991.tflite", 209_255_744L, "fc8aba386905f87b83bf7729b829e3d55c9afb246ac222fff4571befff7d5e87", preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ming-mt6991-dec", "dec_c16_wfp16_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/dec_c16_wfp16_MediaTek_MT6991.tflite", 723_890_588L, "ed3d074aa34740bec02b734614427d1a41bb8d685aa97266ce9e2026e302b72a", preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ming-mt6991-enc-ref", "enc_ref_wfp16_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/enc_ref_wfp16_MediaTek_MT6991.tflite", 863_311_012L, "d1a747e6178cf5b8807bbe3ccb5d839e75970816c991e8f2d0ec981319c5ab33", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ming-mt6991-spk-wav44k", "spk_wav44k_fp32_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/audio-tts-ming/spk_wav44k_fp32_MediaTek_MT6991.tflite", 17_094_992L, "5805f5a65bf95dfa41e34c748b14edf1e8425515b27a3a346bbe347329c44ce7", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+        ),
+      ),
+      ModelBundleSpec(
+        id = BUNDLE_DITTO_LITERT_MT6991,
+        displayName = "Ditto TalkingHead LiteRT (Dimensity MT6991 NeuroPilot AOT)",
+        modality = ModelModality.VIDEO_AVATAR,
+        repoId = "tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert",
+        license = "Apache-2.0",
+        preferredBackend = LlmBackend.NPU,
+        runnableOnDevice = false,
+        files = listOf(
+          ModelArtifactFile("ditto-mt6991-appearance", "appearance_extractor_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/appearance_extractor_MediaTek_MT6991.tflite", 2_173_788L, "54dd0efa3f84d69edecfc69b409d08f0d8c671ad2a1f089eea372697a78d1d6f", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ditto-mt6991-motion", "motion_extractor_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/motion_extractor_MediaTek_MT6991.tflite", 57_986_080L, "9dd4d041528a17403f0c3a72e2604d3ac56b6f0f1a99c3c8e2209d739d4b67a1", stage = ModelLifecycleStage.ENROLLMENT, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ditto-mt6991-lmdm", "lmdm_step_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/lmdm_step_MediaTek_MT6991.tflite", 178_468_408L, "d70b94ba070dfab2874467b9387d27d04a11988806d80f9e1f9f0fc25326e1cf", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
+          ModelArtifactFile("ditto-mt6991-decoder", "decoder_stitch_MediaTek_MT6991.tflite", "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch_MediaTek_MT6991.tflite", 111_701_108L, "3213b7623a6e43410c75ad22eff5ea24f5c59869cd3ac6f5d2a9e808c63eaa2a", stage = ModelLifecycleStage.RUNTIME, preferredBackend = LlmBackend.NPU, downloadByDefault = false),
         ),
       ),
     )

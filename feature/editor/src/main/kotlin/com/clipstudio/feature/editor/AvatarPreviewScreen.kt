@@ -759,6 +759,7 @@ fun AvatarPreviewScreen(
   clipId: String,
   onBack: () -> Unit,
   onOpenCloneStudio: () -> Unit = {},
+  onOpenEditor: (String) -> Unit = {},
   viewModel: AvatarPreviewViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -856,6 +857,7 @@ fun AvatarPreviewScreen(
     },
     onLoadTfliteModel = { modelPicker.launch(arrayOf("*/*")) },
     onToggleLipSyncPreview = viewModel::toggleLipSyncPreview,
+    onOpenEditor = { onOpenEditor(clipId) },
     portraitPlayerViewContent = {
       AndroidView(
         factory = { ctx ->

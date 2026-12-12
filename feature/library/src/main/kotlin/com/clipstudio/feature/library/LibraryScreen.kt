@@ -106,8 +106,11 @@ fun LibraryScreenContent(
   onDeleteClip: (String) -> Unit,
   onOpenCloneStudio: () -> Unit = {},
   onOpenSettings: () -> Unit = {},
+  initialSparkPrompt: String = "",
+  showPersonaAndWatchActions: Boolean = false,
 ) {
-  var sparkPrompt by rememberSaveable { mutableStateOf("") }
+  var sparkPrompt by rememberSaveable(initialSparkPrompt) { mutableStateOf(initialSparkPrompt) }
+  val shareContext = androidx.compose.ui.platform.LocalContext.current
   val filterOptions = listOf<ClipStatus?>(null, ClipStatus.SCRIPTED, ClipStatus.VOICED, ClipStatus.RENDERED)
 
   Scaffold(
@@ -185,6 +188,13 @@ fun LibraryScreenContent(
                 .fillMaxWidth()
                 .testTag("header_new_spark_button"),
             )
+            if (showPersonaAndWatchActions) {
+              Text(
+                text = "Auto-applies your saved Voice & Avatar from Clones",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -261,7 +271,22 @@ fun LibraryScreenContent(
           var confirmDelete by remember(clip.id) { mutableStateOf(false) }
           ClipGridCard(
             clip = clip,
+            showWatchShareOnReady = showPersonaAndWatchActions,
             onOpen = { onOpenClip(clip.id) },
+            onShare = {
+              val body = buildString {
+                appendLine(clip.title)
+                clip.beats.forEachIndexed { i, b -> appendLine("${i + 1}. ${b.narration}") }
+              }.trim()
+              val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_SUBJECT, clip.title)
+                putExtra(android.content.Intent.EXTRA_TEXT, body)
+              }
+              runCatching {
+                shareContext.startActivity(android.content.Intent.createChooser(sendIntent, clip.title))
+              }
+            },
             onDelete = { confirmDelete = true },
           )
           if (confirmDelete) {
@@ -293,7 +318,9 @@ fun LibraryScreenContent(
 @Composable
 private fun ClipGridCard(
   clip: ClipProject,
+  showWatchShareOnReady: Boolean = false,
   onOpen: () -> Unit,
+  onShare: () -> Unit = {},
   onDelete: () -> Unit,
 ) {
   val sharedTransitionScope = LocalSharedTransitionScope.current
@@ -386,11 +413,21 @@ private fun ClipGridCard(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Open",
+              text = if (showWatchShareOnReady && (clip.status == ClipStatus.READY || clip.status == ClipStatus.RENDERED)) "Watch" else "Open",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.SemiBold,
               color = MaterialTheme.colorScheme.primary,
             )
+            if (showWatchShareOnReady && (clip.status == ClipStatus.READY || clip.status == ClipStatus.RENDERED)) {
+              Spacer(Modifier.size(12.dp))
+              Text(
+                text = "Share",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.clickable(onClick = onShare),
+              )
+            }
           }
           IconButton(
             onClick = onDelete,

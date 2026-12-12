@@ -132,10 +132,19 @@ class ModelManagerViewModel @Inject constructor(
     val visibleModels = models.filter { spec ->
       val isTensorG6Only = spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
         spec.fileName.contains("Tensor_G6", ignoreCase = true)
-      !isTensorG6Only ||
-        deviceSocFamily == DeviceSocFamily.TENSOR_G6 ||
-        spec.status == LlmModelStatus.INSTALLED ||
-        spec.status == LlmModelStatus.LOADED
+      val isMediaTekMt6991Only = spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_MT6991 ||
+        spec.fileName.contains("MediaTek_MT6991", ignoreCase = true)
+      when {
+        isTensorG6Only ->
+          deviceSocFamily == DeviceSocFamily.TENSOR_G6 ||
+            spec.status == LlmModelStatus.INSTALLED ||
+            spec.status == LlmModelStatus.LOADED
+        isMediaTekMt6991Only ->
+          deviceSocFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 ||
+            spec.status == LlmModelStatus.INSTALLED ||
+            spec.status == LlmModelStatus.LOADED
+        else -> true
+      }
     }
     ModelManagerUiState(
       models = visibleModels,
@@ -397,7 +406,9 @@ class ModelManagerViewModel @Inject constructor(
     val path = spec.localPath ?: harnessRegistry.resolveSingleFileModel(spec.fileName)?.absolutePath ?: return
     val effectiveBackend = if (
       spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
-      spec.fileName.contains("Tensor_G6", ignoreCase = true)
+      spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_MT6991 ||
+      spec.fileName.contains("Tensor_G6", ignoreCase = true) ||
+      spec.fileName.contains("MediaTek_MT6991", ignoreCase = true)
     ) {
       LlmBackend.NPU
     } else {
@@ -490,6 +501,46 @@ fun ModelManagerScreen(
     if (uri != null) viewModel.importLocalWeights(uri)
   }
 
+  ModelManagerScreenContent(
+    uiState = uiState,
+    onBack = onBack,
+    onScriptModelClick = { spec ->
+      when (spec.status) {
+        LlmModelStatus.INSTALLED, LlmModelStatus.LOADED -> viewModel.loadModel(spec)
+        LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> Unit
+        else -> viewModel.startDownload(spec)
+      }
+    },
+    onScriptModelTrailingClick = { spec ->
+      when (spec.status) {
+        LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> viewModel.cancelDownload(spec.id)
+        else -> viewModel.startDownload(spec)
+      }
+    },
+    onVoiceBundleClick = { spec, status, canDownload ->
+      if (status.ready) {
+        viewModel.selectVoiceBundle(spec)
+      } else if (canDownload) {
+        viewModel.downloadBundle(spec)
+      }
+    },
+    onDownloadBundle = viewModel::downloadBundle,
+    onImportFile = { openDocLauncher.launch(arrayOf("*/*")) },
+  )
+}
+
+@Composable
+fun ModelManagerScreenContent(
+  uiState: ModelManagerUiState,
+  onBack: (() -> Unit)? = null,
+  onScriptModelClick: (LlmModelSpec) -> Unit = {},
+  onScriptModelTrailingClick: (LlmModelSpec) -> Unit = {},
+  onVoiceBundleClick: (ModelBundleSpec, BundleDiskStatus, Boolean) -> Unit = { _, _, _ -> },
+  onDownloadBundle: (ModelBundleSpec) -> Unit = {},
+  onImportFile: () -> Unit = {},
+  cleanFriendlyLabels: Boolean = false,
+) {
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -553,8 +604,16 @@ fun ModelManagerScreen(
               val isLoaded = uiState.engineState.activeModelId == spec.id && uiState.engineState.isReady
               val isSelected = isLoaded || uiState.engineState.activeModelId == spec.id
               val stageLabel = uiState.downloadStages[spec.id]
+              val friendlyTitle = if (cleanFriendlyLabels) {
+                spec.displayName.substringBefore(" (")
+              } else {
+                spec.displayName
+              }
               val subtitle = when {
+                isLoaded && cleanFriendlyLabels -> "Fast & light · Active"
                 isLoaded -> "Active · ${spec.sizeMb} MB"
+                (spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED) && cleanFriendlyLabels ->
+                  "Higher quality · Ready"
                 spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED ->
                   "Downloaded · ${spec.sizeMb} MB"
                 spec.status == LlmModelStatus.DOWNLOADING || spec.status == LlmModelStatus.VERIFYING ->
@@ -574,24 +633,13 @@ fun ModelManagerScreen(
                 "download_model_${spec.id}"
               }
               StudioRadioOptionRow(
-                title = spec.displayName,
+                title = friendlyTitle,
                 subtitle = subtitle,
                 selected = isSelected,
-                onClick = {
-                  when (spec.status) {
-                    LlmModelStatus.INSTALLED, LlmModelStatus.LOADED -> viewModel.loadModel(spec)
-                    LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> Unit
-                    else -> viewModel.startDownload(spec)
-                  }
-                },
+                onClick = { onScriptModelClick(spec) },
                 trailingActionText = trailingText,
                 trailingActionColor = if (spec.status == LlmModelStatus.ERROR) StudioDanger else MaterialTheme.colorScheme.primary,
-                onTrailingActionClick = {
-                  when (spec.status) {
-                    LlmModelStatus.DOWNLOADING, LlmModelStatus.VERIFYING -> viewModel.cancelDownload(spec.id)
-                    else -> viewModel.startDownload(spec)
-                  }
-                },
+                onTrailingActionClick = { onScriptModelTrailingClick(spec) },
                 modifier = Modifier.testTag(rowTag),
               )
               if (spec.status == LlmModelStatus.DOWNLOADING || spec.status == LlmModelStatus.VERIFYING) {
@@ -623,22 +671,19 @@ fun ModelManagerScreen(
                 val isDownloading = progressFrac != null
                 val canDownload = !status.ready && !isDownloading && spec.files.any { it.url.startsWith("https://") }
                 StudioRadioOptionRow(
-                  title = spec.displayName,
+                  title = if (cleanFriendlyLabels) spec.displayName.substringBefore(" (") else spec.displayName,
                   subtitle = when {
                     stageLabel != null -> stageLabel
+                    status.ready && cleanFriendlyLabels ->
+                      if (spec.id == ModelHarnessRegistry.BUNDLE_MING_TTS) "Natural cloned voice · Ready"
+                      else "Built-in studio voice · Ready"
                     status.ready -> "Downloaded · ${status.presentFiles}/${status.totalFiles} files"
                     else -> "Not yet downloaded"
                   },
                   selected = uiState.selectedVoiceBundleId == spec.id,
-                  onClick = {
-                    if (status.ready) {
-                      viewModel.selectVoiceBundle(spec)
-                    } else if (canDownload) {
-                      viewModel.downloadBundle(spec)
-                    }
-                  },
+                  onClick = { onVoiceBundleClick(spec, status, canDownload) },
                   trailingActionText = if (canDownload) "Retry" else null,
-                  onTrailingActionClick = if (canDownload) ({ viewModel.downloadBundle(spec) }) else null,
+                  onTrailingActionClick = if (canDownload) ({ onDownloadBundle(spec) }) else null,
                   modifier = Modifier.testTag("voice_model_option_${spec.id}"),
                 )
                 if (progressFrac != null) {
@@ -671,18 +716,19 @@ fun ModelManagerScreen(
                 val isDownloading = progressFrac != null
                 val canDownload = !status.ready && !isDownloading && spec.files.any { it.url.startsWith("https://") }
                 StudioRadioOptionRow(
-                  title = spec.displayName,
+                  title = if (cleanFriendlyLabels) spec.displayName.substringBefore(" (") else spec.displayName,
                   subtitle = when {
                     stageLabel != null -> stageLabel
+                    status.ready && cleanFriendlyLabels -> "25 fps talking-head · Ready"
                     status.ready -> "Downloaded · ${status.presentFiles}/${status.totalFiles} subgraphs"
                     else -> "Waiting for launch sync (${status.presentFiles}/${status.totalFiles})"
                   },
                   selected = status.ready,
                   onClick = {
-                    if (canDownload) viewModel.downloadBundle(spec)
+                    if (canDownload) onDownloadBundle(spec)
                   },
                   trailingActionText = if (canDownload) "Retry" else null,
-                  onTrailingActionClick = if (canDownload) ({ viewModel.downloadBundle(spec) }) else null,
+                  onTrailingActionClick = if (canDownload) ({ onDownloadBundle(spec) }) else null,
                 )
                 if (progressFrac != null) {
                   ExpressiveWavyProgressBar(
@@ -706,13 +752,19 @@ fun ModelManagerScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = "${uiState.storageQuota.availableMb} MB free · ${uiState.storageQuota.modelsUsedMb} MB used",
+            text = if (cleanFriendlyLabels) {
+              val usedGb = java.lang.String.format(java.util.Locale.US, "%.1f", uiState.storageQuota.modelsUsedMb / 1024.0)
+              val freeGb = java.lang.String.format(java.util.Locale.US, "%.1f", uiState.storageQuota.availableMb / 1024.0)
+              "$usedGb GB used · $freeGb GB free"
+            } else {
+              "${uiState.storageQuota.availableMb} MB free · ${uiState.storageQuota.modelsUsedMb} MB used"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Row(
             modifier = Modifier
-              .clickable { openDocLauncher.launch(arrayOf("*/*")) }
+              .clickable { onImportFile() }
               .padding(vertical = 6.dp, horizontal = 4.dp)
               .testTag("import_litertlm_button"),
             verticalAlignment = Alignment.CenterVertically,

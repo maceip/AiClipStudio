@@ -178,8 +178,10 @@ class ModelDownloadQuotaAndManifestTest {
       pipelineText,
       assetsText,
     )
-    assertFalse(pipelineText.contains("MT6991", ignoreCase = true))
-    assertFalse(pipelineText.contains("klimt", ignoreCase = true))
+    assertTrue(pipelineText.contains("gemma-4-E2B-it_Google_Tensor_G6.litertlm"))
+    assertTrue(pipelineText.contains("gemma-4-E2B-it_MediaTek_MT6991.litertlm"))
+    assertTrue(pipelineText.contains("audio-tts-ming-mt6991"))
+    assertTrue(pipelineText.contains("ditto-talkinghead-litert-mt6991"))
 
     val root = Json.parseToJsonElement(pipelineText).jsonObject
     val groups = root["groups"]!!.jsonArray
@@ -329,7 +331,26 @@ class ModelDownloadQuotaAndManifestTest {
     )
     assertFalse(mtPlan.allRequiredReady)
     assertTrue(mtPlan.missingArtifactUrls.all { it.startsWith("https://") })
-    assertFalse(mtPlan.missingArtifactUrls.any { it.contains("mt6991", ignoreCase = true) || it.contains("klimt", ignoreCase = true) })
+    assertEquals(
+      com.clipstudio.core.model.LlmBackend.NPU,
+      com.clipstudio.core.ml.llm.LiteRtLlmEngine.sanitizeBackendForFile(
+        "gemma-4-E2B-it_MediaTek_MT6991.litertlm",
+        com.clipstudio.core.model.LlmBackend.GPU,
+      ),
+    )
+    assertEquals(
+      com.clipstudio.core.model.LlmBackend.NPU,
+      com.clipstudio.core.ml.llm.LiteRtLlmEngine.sanitizeBackendForFile(
+        "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+        com.clipstudio.core.model.LlmBackend.GPU,
+      ),
+    )
+    assertTrue(
+      StudioSeedCatalog.defaultModels().any {
+        it.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_MT6991 &&
+          it.fileName == "gemma-4-E2B-it_MediaTek_MT6991.litertlm"
+      },
+    )
     assertTrue(mtPlan.missingArtifactUrls.any { it.contains("tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/") })
 
     val models = StudioSeedCatalog.defaultModels()

@@ -575,6 +575,7 @@ fun VoiceRecordScreen(
   clipId: String,
   onBack: () -> Unit,
   onOpenCloneStudio: () -> Unit = {},
+  onOpenAvatar: (String) -> Unit = {},
   onNext: (String) -> Unit = {},
   viewModel: VoiceRecordViewModel = hiltViewModel(),
 ) {
@@ -594,6 +595,7 @@ fun VoiceRecordScreen(
     onToggleBeatPlayback = viewModel::toggleBeatPlayback,
     onUpdateBeatNarration = viewModel::updateBeatNarration,
     onNext = { onNext(clipId) },
+    onOpenAvatar = { onOpenAvatar(clipId) },
   )
 }
 

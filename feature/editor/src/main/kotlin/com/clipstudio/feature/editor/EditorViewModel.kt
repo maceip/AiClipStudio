@@ -115,6 +115,7 @@ sealed interface EditorIntent {
   data class SetExportSheetVisible(val visible: Boolean) : EditorIntent
   data class SelectResolution(val resolution: ExportResolution) : EditorIntent
   data class SelectFrameRate(val frameRate: ExportFrameRate) : EditorIntent
+  data class SetBurnInLowerThird(val enabled: Boolean) : EditorIntent
   data class UpdateBeats(val beats: List<StoryBeat>) : EditorIntent
   data object EnqueueRender : EditorIntent
   data object ClearMessage : EditorIntent
@@ -258,6 +259,12 @@ class EditorViewModel @Inject constructor(
         savedStateHandle[KEY_FPS_OVERRIDDEN] = true
         _uiState.update { it.copy(selectedFrameRate = intent.frameRate) }
         refreshCompositionMetadata()
+      }
+      is EditorIntent.SetBurnInLowerThird -> {
+        _uiState.update { it.copy(burnInLowerThird = intent.enabled) }
+        viewModelScope.launch {
+          settingsRepository.setBurnInLowerThird(intent.enabled)
+        }
       }
       is EditorIntent.UpdateBeats -> updateBeats(intent.beats)
       EditorIntent.EnqueueRender -> enqueueRender()

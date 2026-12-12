@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -306,6 +307,51 @@ fun RenderQueueScreen(
     }
   }
 
+  RenderQueueScreenContent(
+    uiState = uiState,
+    notificationsGranted = notificationsGranted,
+    onOpenClip = onOpenClip,
+    onOpenSettings = onOpenSettings,
+    onRenderLatest = {
+      if (notificationsGranted) {
+        viewModel.enqueueLatestClip()
+      } else {
+        pendingEnqueueAfterPermission = true
+        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    },
+    onAllowNotifications = {
+      pendingEnqueueAfterPermission = false
+      notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    },
+    onClearFeedback = viewModel::clearActionFeedback,
+    onWatchJob = { job -> viewModel.watchExport(context, job) },
+    onSaveJob = { job -> viewModel.saveExportToGallery(context, job) },
+    onShareJob = { job -> viewModel.shareExport(context, job) },
+    onCancelJob = viewModel::cancelJob,
+    onRetryJob = viewModel::retryJob,
+    onDeleteJob = viewModel::deleteJob,
+  )
+}
+
+@Composable
+fun RenderQueueScreenContent(
+  uiState: RenderQueueUiState,
+  notificationsGranted: Boolean = true,
+  onOpenClip: (String) -> Unit = {},
+  onOpenSettings: () -> Unit = {},
+  onRenderLatest: () -> Unit = {},
+  onAllowNotifications: () -> Unit = {},
+  onClearFeedback: () -> Unit = {},
+  onWatchJob: (RenderJob) -> Unit = {},
+  onSaveJob: (RenderJob) -> Unit = {},
+  onShareJob: (RenderJob) -> Unit = {},
+  onCancelJob: (RenderJob) -> Unit = {},
+  onRetryJob: (RenderJob) -> Unit = {},
+  onDeleteJob: (String) -> Unit = {},
+  compactHeaderAndActions: Boolean = false,
+) {
+
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
@@ -338,18 +384,11 @@ fun RenderQueueScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            if (uiState.latestClip != null) {
+            if (uiState.latestClip != null && !compactHeaderAndActions) {
               ExpressivePrimaryButton(
                 text = "Render Latest",
                 icon = Icons.Outlined.MovieCreation,
-                onClick = {
-                  if (notificationsGranted) {
-                    viewModel.enqueueLatestClip()
-                  } else {
-                    pendingEnqueueAfterPermission = true
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                  }
-                },
+                onClick = onRenderLatest,
                 modifier = Modifier.testTag("render_latest_button"),
               )
             }
@@ -389,7 +428,7 @@ fun RenderQueueScreen(
                 modifier = Modifier.weight(1f),
               )
               IconButton(
-                onClick = viewModel::clearActionFeedback,
+                onClick = onClearFeedback,
                 modifier = Modifier.size(48.dp),
               ) {
                 Icon(
@@ -430,11 +469,20 @@ fun RenderQueueScreen(
                   style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.weight(1f),
                 )
-                Text(
-                  text = if (hasVideo) "Video MP4" else "Studio Canvas MP4",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = if (hasVideo) StudioSuccess else StudioInfo,
-                )
+                if (compactHeaderAndActions) {
+                  Text(
+                    text = "Export →",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable(onClick = onRenderLatest),
+                  )
+                } else {
+                  Text(
+                    text = if (hasVideo) "Video MP4" else "Studio Canvas MP4",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (hasVideo) StudioSuccess else StudioInfo,
+                  )
+                }
               }
               Text(
                 text = buildString {
@@ -490,10 +538,7 @@ fun RenderQueueScreen(
               }
               ExpressiveOutlinedPillButton(
                 text = "Allow",
-                onClick = {
-                  pendingEnqueueAfterPermission = false
-                  notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                },
+                onClick = onAllowNotifications,
                 modifier = Modifier.testTag("render_allow_notif_button"),
               )
             }
@@ -534,13 +579,14 @@ fun RenderQueueScreen(
             hasAvatarEnrollment = job.clipId in uiState.avatarEnrolledClipIds,
             isAnimatedDittoReady = uiState.isAnimatedDittoReady,
             liveProgress = uiState.workProgressByJobId[job.id],
+            compactActionLabels = compactHeaderAndActions,
             onOpenClip = { onOpenClip(job.clipId) },
-            onWatch = { viewModel.watchExport(context, job) },
-            onSaveToGallery = { viewModel.saveExportToGallery(context, job) },
-            onShare = { viewModel.shareExport(context, job) },
-            onCancel = { viewModel.cancelJob(job) },
-            onRetry = { viewModel.retryJob(job) },
-            onDelete = { viewModel.deleteJob(job.id) },
+            onWatch = { onWatchJob(job) },
+            onSaveToGallery = { onSaveJob(job) },
+            onShare = { onShareJob(job) },
+            onCancel = { onCancelJob(job) },
+            onRetry = { onRetryJob(job) },
+            onDelete = { onDeleteJob(job.id) },
           )
         }
       }
@@ -556,6 +602,7 @@ private fun RenderJobCard(
   hasAvatarEnrollment: Boolean,
   isAnimatedDittoReady: Boolean,
   liveProgress: WorkRenderProgress?,
+  compactActionLabels: Boolean = false,
   onOpenClip: () -> Unit,
   onWatch: () -> Unit,
   onSaveToGallery: () -> Unit,
@@ -690,13 +737,13 @@ private fun RenderJobCard(
           }
           RenderStatus.COMPLETED -> {
             ExpressivePrimaryButton(
-              text = "Watch MP4",
+              text = if (compactActionLabels) "Watch" else "Watch MP4",
               icon = Icons.Rounded.PlayArrow,
               onClick = onWatch,
               modifier = Modifier.testTag("render_play_mp4_${job.id}"),
             )
             ExpressiveOutlinedPillButton(
-              text = "Save to Gallery",
+              text = if (compactActionLabels) "Save" else "Save to Gallery",
               icon = Icons.Outlined.SaveAlt,
               onClick = onSaveToGallery,
               modifier = Modifier.testTag("render_save_gallery_${job.id}"),

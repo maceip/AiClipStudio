@@ -144,7 +144,9 @@ fun EditorScreenContent(
   @Suppress("UNUSED_PARAMETER") onOpenCloneStudio: (Int) -> Unit = {},
   singleExportPlacement: Boolean = false,
   showSheetCaptionSwitch: Boolean = false,
-  onToggleBurnInLowerThird: (Boolean) -> Unit = {},
+  onToggleBurnInLowerThird: (Boolean) -> Unit = { enabled ->
+    onIntent(EditorIntent.SetBurnInLowerThird(enabled))
+  },
 ) {
   val context = LocalContext.current
 
@@ -617,9 +619,8 @@ fun EditorScreenContent(
         confirmButton = {
           TextButton(
             onClick = {
-              onIntent(EditorIntent.CommitTrimRange)
               showDiscardPrompt = false
-              onNavigateBack()
+              onIntent(EditorIntent.CommitTrimAndExit)
             },
           ) {
             Text("Save & Exit")

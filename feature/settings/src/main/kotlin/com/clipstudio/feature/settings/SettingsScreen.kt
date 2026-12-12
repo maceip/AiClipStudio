@@ -1,5 +1,7 @@
 package com.clipstudio.feature.settings
 
+import android.media.MediaPlayer
+import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -23,10 +25,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,7 +116,45 @@ fun SettingsScreen(
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
   val context = LocalContext.current
-  var autoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
+  var autoLaunchedApkPath by rememberSaveable { mutableStateOf<String?>(null) }
+  var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
+  var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      runCatching { previewPlayer?.release() }
+      runCatching { ttsInstance?.shutdown() }
+    }
+  }
+
+  val auditionSelectedSpeechEngine: () -> Unit = {
+    val cloneWav = File(context.filesDir, "enrollments/voice/creator_default/voice_ref.wav")
+    if (settings.speechEngine != SpeechEnginePreference.SYSTEM_TTS && cloneWav.isFile) {
+      runCatching {
+        previewPlayer?.release()
+        previewPlayer = MediaPlayer().apply {
+          setDataSource(cloneWav.absolutePath)
+          prepare()
+          start()
+        }
+      }
+    } else {
+      val phrase = "Clip Studio speech engine ${settings.speechEngine.label} ready."
+      val existing = ttsInstance
+      if (existing != null) {
+        existing.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "settings_audition")
+      } else {
+        var created: TextToSpeech? = null
+        created = TextToSpeech(context) { status ->
+          if (status == TextToSpeech.SUCCESS) {
+            created?.language = Locale.US
+            created?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "settings_audition")
+          }
+        }
+        ttsInstance = created
+      }
+    }
+  }
 
   val launchApkInstaller: (File) -> Unit = { apkFile ->
     viewModel.buildInstallIntentResult(apkFile).onSuccess { intent ->
@@ -146,6 +188,42 @@ fun SettingsScreen(
       launchApkInstaller(ready.apkFile)
     }
   }
+
+  SettingsScreenContent(
+    settings = settings,
+    updateState = updateState,
+    installedBuildLabel = viewModel.installedBuildLabel,
+    onOpenModelManager = onOpenModelManager,
+    onBack = onBack,
+    onUpdateAction = {
+      when (val st = updateState) {
+        is AppUpdateState.UpdateAvailable -> viewModel.downloadUpdate(st.release)
+        is AppUpdateState.PermissionRequired -> {
+          unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
+        }
+        is AppUpdateState.ReadyToInstall -> launchApkInstaller(st.apkFile)
+        else -> viewModel.checkForUpdates()
+      }
+    },
+    onSelectSpeechEngine = viewModel::setSpeechEngine,
+    onSelectDefaultResolution = viewModel::setDefaultResolution,
+    onTestSelectedSpeechEngine = auditionSelectedSpeechEngine,
+  )
+}
+
+@Composable
+fun SettingsScreenContent(
+  settings: StudioSettings,
+  updateState: AppUpdateState = AppUpdateState.Idle,
+  installedBuildLabel: String = "v1.0.0",
+  onOpenModelManager: () -> Unit = {},
+  onBack: (() -> Unit)? = null,
+  onUpdateAction: () -> Unit = {},
+  onSelectSpeechEngine: (SpeechEnginePreference) -> Unit = {},
+  onSelectDefaultResolution: (ExportResolution) -> Unit = {},
+  showSpeechTestAction: Boolean = false,
+  onTestSelectedSpeechEngine: () -> Unit = {},
+) {
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -186,7 +264,7 @@ fun SettingsScreen(
       // Card 1: App Updates matching 11_settings_after.png
       item {
         val subtitle = when (val st = updateState) {
-          AppUpdateState.Idle -> viewModel.installedBuildLabel
+          AppUpdateState.Idle -> installedBuildLabel
           AppUpdateState.Checking -> "Checking for new build…"
           is AppUpdateState.UpToDate -> "Up to date · ${st.release.commitSha}"
           is AppUpdateState.DevAhead -> "Local build ahead · ${st.installedCommit}"
@@ -249,16 +327,7 @@ fun SettingsScreen(
               ExpressivePrimaryButton(
                 text = buttonLabel,
                 enabled = buttonEnabled,
-                onClick = {
-                  when (val st = updateState) {
-                    is AppUpdateState.UpdateAvailable -> viewModel.downloadUpdate(st.release)
-                    is AppUpdateState.PermissionRequired -> {
-                      unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
-                    }
-                    is AppUpdateState.ReadyToInstall -> launchApkInstaller(st.apkFile)
-                    else -> viewModel.checkForUpdates()
-                  }
-                },
+                onClick = onUpdateAction,
                 modifier = Modifier.testTag("settings_update_action_button"),
               )
             }
@@ -336,9 +405,26 @@ fun SettingsScreen(
               options = SpeechEnginePreference.entries,
               selectedOption = settings.speechEngine,
               labelProvider = { it.label },
-              onSelect = viewModel::setSpeechEngine,
+              onSelect = onSelectSpeechEngine,
               testTagPrefix = "settings_speech_engine",
             )
+            if (showSpeechTestAction) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Audition active engine with your cloned voice",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.TextButton(onClick = onTestSelectedSpeechEngine) {
+                  Text("Test Voice")
+                }
+              }
+            }
           }
         }
       }
@@ -367,7 +453,7 @@ fun SettingsScreen(
                   ExportResolution.SQUARE_1080 -> "1:1"
                 }
               },
-              onSelect = viewModel::setDefaultResolution,
+              onSelect = onSelectDefaultResolution,
               testTagPrefix = "settings_export_aspect",
             )
           }

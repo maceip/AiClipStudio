@@ -130,7 +130,9 @@ class VideoAvatarDittoLiveTest {
         val activeAccel = loadedStatuses.getValue(gpuSlot).activeAccelerator
         assertTrue(
           "${gpuSlot.fileName} resolved to unexpected accelerator $activeAccel",
-          activeAccel == AvatarAccelerator.GPU || activeAccel == AvatarAccelerator.CPU,
+          activeAccel == AvatarAccelerator.NPU ||
+            activeAccel == AvatarAccelerator.GPU ||
+            activeAccel == AvatarAccelerator.CPU,
         )
       }
 
