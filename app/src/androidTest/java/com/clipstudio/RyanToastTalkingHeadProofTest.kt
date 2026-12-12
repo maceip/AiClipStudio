@@ -191,34 +191,39 @@ class RyanToastTalkingHeadProofTest {
     var fps = 25
     var overallMaxMouthMad = 0.0
 
-    stretches.forEachIndexed { idx, seg ->
-      val frameDir = File(workDir, "frames_beat_${idx + 1}")
-      val t0 = System.currentTimeMillis()
-      val head = renderer.render(
-        profileDir = creatorAvatarDir,
-        speechWav = File(seg.sourceAudioPath!!),
-        outDir = frameDir,
-        samplingSteps = 20,
-        frameFormat = TalkingHeadFrameFormat.JPEG,
-        seed = 42L + idx,
-        onProgress = { done, total ->
-          if (done == total || done % 50 == 0) {
-            Log.i(TAG, "Beat ${idx + 1} face frames: $done/$total")
-          }
-        },
-      ).getOrThrow()
-      fps = head.fps
-      val beatMad = measureFaceMouthMad(head.frameFiles)
-      overallMaxMouthMad = maxOf(overallMaxMouthMad, beatMad)
-      Log.i(
-        TAG,
-        "Beat ${idx + 1} talking-head rendered ${head.frameFiles.size} frames in ${System.currentTimeMillis() - t0}ms (mouthMAD=${"%.2f".format(beatMad)}, accel=${head.graphAccelerators})",
-      )
-      assertTrue("Beat ${idx + 1} lips did not move enough (mouthMAD=$beatMad)", beatMad > 3.5)
+    app.memoryOrchestrator.enterPhase(com.clipstudio.core.model.ActivePipelinePhase.VIDEO_AVATAR_RENDER)
+    try {
+      stretches.forEachIndexed { idx, seg ->
+        val frameDir = File(workDir, "frames_beat_${idx + 1}")
+        val t0 = System.currentTimeMillis()
+        val head = renderer.render(
+          profileDir = creatorAvatarDir,
+          speechWav = File(seg.sourceAudioPath!!),
+          outDir = frameDir,
+          samplingSteps = 20,
+          frameFormat = TalkingHeadFrameFormat.JPEG,
+          seed = 42L + idx,
+          onProgress = { done, total ->
+            if (done == total || done % 50 == 0) {
+              Log.i(TAG, "Beat ${idx + 1} face frames: $done/$total")
+            }
+          },
+        ).getOrThrow()
+        fps = head.fps
+        val beatMad = measureFaceMouthMad(head.frameFiles)
+        overallMaxMouthMad = maxOf(overallMaxMouthMad, beatMad)
+        Log.i(
+          TAG,
+          "Beat ${idx + 1} talking-head rendered ${head.frameFiles.size} frames in ${System.currentTimeMillis() - t0}ms (mouthMAD=${"%.2f".format(beatMad)}, accel=${head.graphAccelerators})",
+        )
+        assertTrue("Beat ${idx + 1} lips did not move enough (mouthMAD=$beatMad)", beatMad > 3.5)
 
-      val from = (seg.clipStartOffsetMs * head.fps / 1000L).toInt().coerceIn(0, head.frameFiles.size)
-      val to = ((seg.clipEndOffsetMs * head.fps + 999L) / 1000L).toInt().coerceIn(from, head.frameFiles.size)
-      segments += AvatarFrameSegment(startMs = seg.startMs, frameFiles = head.frameFiles.subList(from, to))
+        val from = (seg.clipStartOffsetMs * head.fps / 1000L).toInt().coerceIn(0, head.frameFiles.size)
+        val to = ((seg.clipEndOffsetMs * head.fps + 999L) / 1000L).toInt().coerceIn(from, head.frameFiles.size)
+        segments += AvatarFrameSegment(startMs = seg.startMs, frameFiles = head.frameFiles.subList(from, to))
+      }
+    } finally {
+      app.memoryOrchestrator.finishPhase(com.clipstudio.core.model.ActivePipelinePhase.VIDEO_AVATAR_RENDER)
     }
 
     val track = AvatarFrameTrack(fps = fps, segments = segments)
@@ -308,7 +313,17 @@ class RyanToastTalkingHeadProofTest {
     // Copy finished MP4 to external files dir so host `adb pull` can inspect & deliver directly
     val externalMp4 = File(outExtDir, "buttered_toast_talking_head.mp4")
     outputMp4.copyTo(externalMp4, overwrite = true)
-    // Also save concatenated audio/individual beat WAVs for verification
+    // Also save to Android MediaStore Gallery (Movies/AiClipStudio) so Ryan can play it directly on Pixel
+    runCatching {
+      com.clipstudio.core.media.export.ExportMediaActions.saveExportToGallery(
+        context = context,
+        file = outputMp4,
+        displayName = "Buttered_Toast_Talking_Head.mp4",
+      )
+    }.onSuccess { res ->
+      Log.i(TAG, "Saved to Pixel Gallery: ${res.getOrNull()}")
+    }
+    // Also save individual beat WAVs for verification
     voicedBeats.forEachIndexed { idx, beat ->
       beat.voiceoverPath?.let { File(it).copyTo(File(outExtDir, "beat_${idx + 1}.wav"), overwrite = true) }
     }

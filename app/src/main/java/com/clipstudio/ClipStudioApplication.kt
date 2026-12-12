@@ -157,7 +157,7 @@ class ClipStudioApplication : Application(), Configuration.Provider {
       }
       if (targetBundle != null) {
         val voiceStartMs = System.currentTimeMillis()
-        val voiceResult = audioGenEngine.loadBundle(targetBundle, preferredBackend)
+        val voiceResult = audioGenEngine.preloadBundleIfUnloaded(targetBundle, preferredBackend)
         Log.i(
           TAG,
           "Startup voice model ($targetBundle) preload ${if (voiceResult.isSuccess) "ready" else "failed: ${voiceResult.exceptionOrNull()?.message}"} in ${System.currentTimeMillis() - voiceStartMs}ms",

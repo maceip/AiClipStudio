@@ -189,11 +189,31 @@ class LiteRtAudioGenHarness @Inject constructor(
   override suspend fun loadBundle(
     bundleId: String,
     accelerator: LlmBackend,
+  ): Result<Unit> = loadBundleInternal(bundleId, accelerator, skipIfAnyLoaded = false)
+
+  override suspend fun preloadBundleIfUnloaded(
+    bundleId: String,
+    accelerator: LlmBackend,
   ): Result<Unit> {
+    if (_state.value.isReady || _state.value.isLoading) return Result.success(Unit)
+    return loadBundleInternal(bundleId, accelerator, skipIfAnyLoaded = true)
+  }
+
+  private suspend fun loadBundleInternal(
+    bundleId: String,
+    accelerator: LlmBackend,
+    skipIfAnyLoaded: Boolean,
+  ): Result<Unit> {
+    if (skipIfAnyLoaded && (_state.value.isReady || _state.value.isLoading)) {
+      return Result.success(Unit)
+    }
     memoryOrchestrator.enterPhase(ActivePipelinePhase.AUDIO_TTS_SYNTH)
     val result = try {
       withContext(dispatcher) {
         mutex.withLock {
+          if (skipIfAnyLoaded && _state.value.isReady && activeBundleDir != null) {
+            return@withLock Result.success(Unit)
+          }
           if (
             _state.value.isReady &&
             _state.value.activeBundleId == bundleId &&

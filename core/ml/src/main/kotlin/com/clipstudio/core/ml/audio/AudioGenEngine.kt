@@ -22,6 +22,13 @@ interface AudioGenEngine {
     accelerator: LlmBackend = LlmBackend.GPU,
   ): Result<Unit>
 
+  /** Background warmup helper: loads [bundleId] only if no voice bundle is already loaded. */
+  suspend fun preloadBundleIfUnloaded(
+    bundleId: String,
+    accelerator: LlmBackend = LlmBackend.GPU,
+  ): Result<Unit> =
+    if (state.value.isReady || state.value.isLoading) Result.success(Unit) else loadBundle(bundleId, accelerator)
+
   suspend fun enrollVoiceReference(
     referenceWavPath: String,
     referenceTranscript: String = "",
