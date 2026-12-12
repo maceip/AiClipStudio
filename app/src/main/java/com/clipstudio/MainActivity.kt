@@ -1,14 +1,18 @@
 package com.clipstudio
 
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
@@ -24,6 +28,7 @@ import com.clipstudio.core.model.ActivePipelinePhase
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.PlayAiPackStatus
 import com.clipstudio.core.model.StudioSettings
+import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.navigation.ClipStudioAppShell
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -97,7 +102,10 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     _windowConfig.value = StudioWindowConfiguration.from(resources.configuration)
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+    )
 
     playAiPackDeliveryManager.startMonitoringAndFetchFastFollowPacks()
     lifecycleScope.launch {
@@ -136,6 +144,24 @@ class MainActivity : ComponentActivity() {
         initialValue = StudioSettings(),
       )
       val activeConfig by windowConfig.collectAsStateWithLifecycle()
+      val systemDark = isSystemInDarkTheme()
+      val isDark = when (settings.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
+      }
+
+      SideEffect {
+        val barStyle = if (isDark) {
+          SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+          SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        enableEdgeToEdge(
+          statusBarStyle = barStyle,
+          navigationBarStyle = barStyle,
+        )
+      }
 
       CompositionLocalProvider(LocalStudioWindowConfiguration provides activeConfig) {
         ClipStudioTheme(
@@ -157,6 +183,5 @@ class MainActivity : ComponentActivity() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     _windowConfig.value = StudioWindowConfiguration.from(newConfig)
-    enableEdgeToEdge()
   }
 }

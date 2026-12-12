@@ -44,6 +44,7 @@ import com.clipstudio.core.designsystem.components.StudioRadioOptionRow
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.ml.audio.AudioGenEngine
+import com.clipstudio.core.ml.harness.DeviceSocFamily
 import com.clipstudio.core.ml.harness.EffectivePackReadiness
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
@@ -78,6 +79,7 @@ data class ModelManagerUiState(
   val engineState: LlmEngineState = LlmEngineState(),
   val storageQuota: StorageQuotaInfo = StorageQuotaInfo(0L, 0L),
   val downloadStages: Map<String, String> = emptyMap(),
+  val bundleDownloadProgress: Map<String, Float> = emptyMap(),
   val modalityBundles: List<Pair<ModelBundleSpec, BundleDiskStatus>> = emptyList(),
   val playPacks: List<PlayAiPackState> = emptyList(),
   val effectivePacks: List<EffectivePackReadiness> = emptyList(),
@@ -98,7 +100,9 @@ class ModelManagerViewModel @Inject constructor(
   private val messageFlow = MutableStateFlow<String?>(null)
   private val quotaFlow = MutableStateFlow(downloadManager.getStorageQuota())
   private val stageMapFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+  private val bundleProgressFlow = MutableStateFlow<Map<String, Float>>(emptyMap())
   private val bundlesFlow = MutableStateFlow<List<Pair<ModelBundleSpec, BundleDiskStatus>>>(emptyList())
+  private val deviceSocFamily: DeviceSocFamily = harnessRegistry.detectDeviceSocFamily()
 
   val uiState: StateFlow<ModelManagerUiState> = combine(
     modelRepository.observeModels(),
@@ -107,28 +111,40 @@ class ModelManagerViewModel @Inject constructor(
     quotaFlow,
     combine(
       stageMapFlow,
+      bundleProgressFlow,
       messageFlow,
       bundlesFlow,
       playAiPackDeliveryManager.packStates,
-    ) { stages, msg, bundles, packs ->
-      listOf(stages, msg, bundles, packs.values.toList())
+    ) { stages, bundleProgress, msg, bundles, packs ->
+      listOf(stages, bundleProgress, msg, bundles, packs.values.toList())
     },
   ) { models, settings, engineState, quota, meta ->
     @Suppress("UNCHECKED_CAST")
     val stages = meta[0] as Map<String, String>
-    val message = meta[1] as String?
     @Suppress("UNCHECKED_CAST")
-    val bundles = meta[2] as List<Pair<ModelBundleSpec, BundleDiskStatus>>
+    val bundleProgress = meta[1] as Map<String, Float>
+    val message = meta[2] as String?
     @Suppress("UNCHECKED_CAST")
-    val packs = meta[3] as List<PlayAiPackState>
+    val bundles = meta[3] as List<Pair<ModelBundleSpec, BundleDiskStatus>>
+    @Suppress("UNCHECKED_CAST")
+    val packs = meta[4] as List<PlayAiPackState>
     val effective = packs.map { harnessRegistry.inspectEffectivePackReadiness(it) }
+    val visibleModels = models.filter { spec ->
+      val isTensorG6Only = spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
+        spec.fileName.contains("Tensor_G6", ignoreCase = true)
+      !isTensorG6Only ||
+        deviceSocFamily == DeviceSocFamily.TENSOR_G6 ||
+        spec.status == LlmModelStatus.INSTALLED ||
+        spec.status == LlmModelStatus.LOADED
+    }
     ModelManagerUiState(
-      models = models,
+      models = visibleModels,
       selectedBackend = settings.preferredBackend,
       selectedVoiceBundleId = settings.selectedVoiceBundleId,
       engineState = engineState,
       storageQuota = quota,
       downloadStages = stages,
+      bundleDownloadProgress = bundleProgress,
       modalityBundles = bundles,
       playPacks = packs,
       effectivePacks = effective,
@@ -149,6 +165,8 @@ class ModelManagerViewModel @Inject constructor(
   init {
     viewModelScope.launch {
       modelRepository.ensureSeeded()
+      runCatching { downloadManager.syncInstalledSingleModelsFromDisk() }
+      runCatching { downloadManager.enqueueRequiredDeviceModelsOnLaunch() }
       playAiPackDeliveryManager.refreshPackStates()
       refreshStorageQuota()
       refreshBundleStatuses()
@@ -159,6 +177,71 @@ class ModelManagerViewModel @Inject constructor(
         refreshStorageQuota()
       }
     }
+    observeActiveBundleWork()
+  }
+
+  private fun observeActiveBundleWork() {
+    harnessRegistry.bundles()
+      .filter { it.modality != ModelModality.TEXT_LLM && it.runnableOnDevice }
+      .forEach { spec ->
+        if (spec.defaultFiles.none { it.url.startsWith("https://") }) return@forEach
+        viewModelScope.launch {
+          runCatching {
+            downloadManager.observeBundleDownloadStates(spec).collect { states ->
+              applyBundleDownloadStates(spec, states, emitCompletionBanner = false)
+            }
+          }
+        }
+      }
+  }
+
+  private fun applyBundleDownloadStates(
+    spec: ModelBundleSpec,
+    states: Map<String, ModelDownloadState>,
+    emitCompletionBanner: Boolean,
+  ) {
+    if (states.isEmpty()) return
+    val completedCount = states.values.count { it is ModelDownloadState.Completed }
+    val active = states.values.filterIsInstance<ModelDownloadState.Progress>()
+    val error = states.values.filterIsInstance<ModelDownloadState.Error>().firstOrNull()
+    when {
+      active.isNotEmpty() -> {
+        val totalBytes = spec.defaultTotalBytes.coerceAtLeast(1L)
+        val completedBytes = spec.defaultFiles
+          .filter { states[it.id] is ModelDownloadState.Completed }
+          .sumOf { it.sizeBytes }
+        val activeBytes = active.sumOf { it.downloadedBytes }
+        val frac = ((completedBytes + activeBytes).toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+        val pct = (frac * 100f).toInt()
+        val label = if (pct > 0) {
+          "Downloading $completedCount/${states.size} · $pct%"
+        } else {
+          "Downloading $completedCount/${states.size}…"
+        }
+        stageMapFlow.value = stageMapFlow.value + (spec.id to label)
+        bundleProgressFlow.value = bundleProgressFlow.value + (spec.id to frac)
+      }
+      error != null -> {
+        stageMapFlow.value = stageMapFlow.value - spec.id
+        bundleProgressFlow.value = bundleProgressFlow.value - spec.id
+        if (emitCompletionBanner) {
+          messageFlow.value = error.message
+        }
+      }
+      completedCount == states.size -> {
+        stageMapFlow.value = stageMapFlow.value - spec.id
+        bundleProgressFlow.value = bundleProgressFlow.value - spec.id
+        if (emitCompletionBanner) {
+          messageFlow.value = "Verified ${spec.displayName} ($completedCount files)"
+        }
+      }
+      else -> {
+        stageMapFlow.value = stageMapFlow.value - spec.id
+        bundleProgressFlow.value = bundleProgressFlow.value - spec.id
+      }
+    }
+    refreshBundleStatuses()
+    refreshStorageQuota()
   }
 
   private fun refreshStorageQuota() {
@@ -235,19 +318,7 @@ class ModelManagerViewModel @Inject constructor(
     viewModelScope.launch {
       messageFlow.value = "Enqueuing ${spec.displayName} via LiteRT WorkManager downloader…"
       downloadManager.enqueueBundleDownload(spec).collect { states ->
-        val completedCount = states.values.count { it is ModelDownloadState.Completed }
-        val error = states.values.filterIsInstance<ModelDownloadState.Error>().firstOrNull()
-        if (error != null) {
-          stageMapFlow.value = stageMapFlow.value - spec.id
-          messageFlow.value = error.message
-        } else if (states.isNotEmpty()) {
-          stageMapFlow.value = stageMapFlow.value + (spec.id to "$completedCount/${states.size} verified")
-          if (completedCount == states.size) {
-            messageFlow.value = "Verified ${spec.displayName} ($completedCount files)"
-          }
-        }
-        refreshBundleStatuses()
-        refreshStorageQuota()
+        applyBundleDownloadStates(spec, states, emitCompletionBanner = true)
       }
     }
   }
@@ -323,15 +394,23 @@ class ModelManagerViewModel @Inject constructor(
   }
 
   fun loadModel(spec: LlmModelSpec) {
-    val path = spec.localPath ?: return
+    val path = spec.localPath ?: harnessRegistry.resolveSingleFileModel(spec.fileName)?.absolutePath ?: return
+    val effectiveBackend = if (
+      spec.id == ModelHarnessRegistry.BUNDLE_GEMMA_4_E2B_G6 ||
+      spec.fileName.contains("Tensor_G6", ignoreCase = true)
+    ) {
+      LlmBackend.NPU
+    } else {
+      uiState.value.selectedBackend
+    }
     viewModelScope.launch {
       modelRepository.selectModel(spec.id)
-      messageFlow.value = "Initializing ${spec.displayName} on ${uiState.value.selectedBackend.label}…"
+      messageFlow.value = "Initializing ${spec.displayName} on ${effectiveBackend.label}…"
       llmEngine.loadModel(
         modelId = spec.id,
         displayName = spec.displayName,
         modelPath = path,
-        backend = uiState.value.selectedBackend,
+        backend = effectiveBackend,
       ).onSuccess {
         modelRepository.updateModelDownload(
           modelId = spec.id,
@@ -540,7 +619,9 @@ fun ModelManagerScreen(
               Text("Voice Model", style = MaterialTheme.typography.titleMedium)
               voiceBundles.forEach { (spec, status) ->
                 val stageLabel = uiState.downloadStages[spec.id]
-                val canDownload = !status.ready && spec.files.any { it.url.startsWith("https://") }
+                val progressFrac = uiState.bundleDownloadProgress[spec.id]
+                val isDownloading = progressFrac != null
+                val canDownload = !status.ready && !isDownloading && spec.files.any { it.url.startsWith("https://") }
                 StudioRadioOptionRow(
                   title = spec.displayName,
                   subtitle = when {
@@ -560,6 +641,12 @@ fun ModelManagerScreen(
                   onTrailingActionClick = if (canDownload) ({ viewModel.downloadBundle(spec) }) else null,
                   modifier = Modifier.testTag("voice_model_option_${spec.id}"),
                 )
+                if (progressFrac != null) {
+                  ExpressiveWavyProgressBar(
+                    progress = if (progressFrac > 0f) progressFrac else null,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                }
               }
             }
           }
@@ -580,7 +667,9 @@ fun ModelManagerScreen(
               Text("Avatar Model", style = MaterialTheme.typography.titleMedium)
               avatarBundles.forEach { (spec, status) ->
                 val stageLabel = uiState.downloadStages[spec.id]
-                val canDownload = !status.ready && spec.files.any { it.url.startsWith("https://") }
+                val progressFrac = uiState.bundleDownloadProgress[spec.id]
+                val isDownloading = progressFrac != null
+                val canDownload = !status.ready && !isDownloading && spec.files.any { it.url.startsWith("https://") }
                 StudioRadioOptionRow(
                   title = spec.displayName,
                   subtitle = when {
@@ -595,6 +684,12 @@ fun ModelManagerScreen(
                   trailingActionText = if (canDownload) "Retry" else null,
                   onTrailingActionClick = if (canDownload) ({ viewModel.downloadBundle(spec) }) else null,
                 )
+                if (progressFrac != null) {
+                  ExpressiveWavyProgressBar(
+                    progress = if (progressFrac > 0f) progressFrac else null,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                }
               }
             }
           }

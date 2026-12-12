@@ -1054,7 +1054,9 @@ fun CloneStudioScreenContent(
         item {
           val rec = uiState.recorderState
           val stagedPath = uiState.activeVoiceSamplePath
-          val hasNewTake = !rec.isRecording && !stagedPath.isNullOrBlank()
+          val hasNewTake = !rec.isRecording &&
+            !uiState.stagedVoiceWavPath.isNullOrBlank() &&
+            (!clone.hasVoiceClone || uiState.stagedVoiceWavPath != clone.voiceRefWavPath)
           val canSave = !uiState.isEnrollingVoice && hasNewTake
           val isPlayingSample = rec.isPlayingPreview && rec.playingPath == stagedPath
 

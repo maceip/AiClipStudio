@@ -354,6 +354,10 @@ class AppUpdateManager @Inject constructor(
         }
 
         promoteApkPart(partFile, targetFile)
+        val certMismatch = checkSigningCertificateCompatibility(targetFile, release)
+        if (certMismatch != null) {
+          error(certMismatch)
+        }
         emitReadyOrPermissionState(targetFile, release)
         Result.success(targetFile)
       } catch (c: CancellationException) {
@@ -383,6 +387,36 @@ class AppUpdateManager @Inject constructor(
       partFile.delete()
     }
   }
+
+  private fun checkSigningCertificateCompatibility(
+    apkFile: File,
+    release: AppUpdateReleaseInfo,
+  ): String? = runCatching {
+    val pm = context.packageManager
+    val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+    val installedSigs = pm.getPackageInfo(context.packageName, flags)
+      .signingInfo
+      ?.apkContentsSigners
+      ?.map { sha256Hex(it.toByteArray()) }
+      ?.toSet()
+      .orEmpty()
+    val archiveSigs = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+      ?.signingInfo
+      ?.apkContentsSigners
+      ?.map { sha256Hex(it.toByteArray()) }
+      ?.toSet()
+      .orEmpty()
+    if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() && installedSigs.intersect(archiveSigs).isEmpty()) {
+      val installedFp = installedSigs.first().take(12)
+      val remoteFp = archiveSigs.first().take(12)
+      "Signing certificate mismatch: published APK (${release.commitSha}, key $remoteFp…) was signed with a different keystore than this installed build (key $installedFp…). Republish with the same keystore or uninstall before installing."
+    } else {
+      null
+    }
+  }.getOrNull()
+
+  private fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
   private fun emitReadyOrPermissionState(targetFile: File, release: AppUpdateReleaseInfo) {
     _state.value = if (canInstallPackages()) {

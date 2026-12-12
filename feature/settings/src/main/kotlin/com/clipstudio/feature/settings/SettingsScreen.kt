@@ -109,6 +109,8 @@ class SettingsViewModel @Inject constructor(
   fun refreshInstallPermission() = appUpdateManager.refreshInstallPermissionState()
   fun canInstallPackages(): Boolean = appUpdateManager.canInstallPackages()
   fun buildInstallIntent(apkFile: File) = appUpdateManager.buildInstallIntent(apkFile)
+  fun buildInstallIntentResult(apkFile: File) = appUpdateManager.buildInstallIntentResult(apkFile)
+  fun reportInstallError(message: String) = appUpdateManager.reportInstallError(message)
   fun buildUnknownSourcesSettingsIntent() = appUpdateManager.buildUnknownSourcesSettingsIntent()
 }
 
@@ -123,6 +125,14 @@ fun SettingsScreen(
   val context = LocalContext.current
   var autoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
 
+  val launchApkInstaller: (File) -> Unit = { apkFile ->
+    viewModel.buildInstallIntentResult(apkFile).onSuccess { intent ->
+      runCatching { context.startActivity(intent) }.onFailure { err ->
+        viewModel.reportInstallError(err.message ?: "Unable to launch Android APK installer.")
+      }
+    }
+  }
+
   val unknownSourcesLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartActivityForResult(),
   ) {
@@ -130,7 +140,7 @@ fun SettingsScreen(
     val current = viewModel.updateState.value
     if (current is AppUpdateState.ReadyToInstall) {
       autoLaunchedApkPath = current.apkFile.absolutePath
-      runCatching { context.startActivity(viewModel.buildInstallIntent(current.apkFile)) }
+      launchApkInstaller(current.apkFile)
     }
   }
 
@@ -138,7 +148,7 @@ fun SettingsScreen(
     val ready = updateState as? AppUpdateState.ReadyToInstall ?: return@LaunchedEffect
     if (autoLaunchedApkPath != ready.apkFile.absolutePath) {
       autoLaunchedApkPath = ready.apkFile.absolutePath
-      runCatching { context.startActivity(viewModel.buildInstallIntent(ready.apkFile)) }
+      launchApkInstaller(ready.apkFile)
     }
   }
 
@@ -360,7 +370,7 @@ fun SettingsScreen(
                     onClick = {
                       viewModel.refreshInstallPermission()
                       if (viewModel.canInstallPackages()) {
-                        runCatching { context.startActivity(viewModel.buildInstallIntent(st.apkFile)) }
+                        launchApkInstaller(st.apkFile)
                       }
                     },
                   )
@@ -385,7 +395,7 @@ fun SettingsScreen(
                     text = "Install Update Now",
                     icon = Icons.Outlined.Download,
                     onClick = {
-                      runCatching { context.startActivity(viewModel.buildInstallIntent(st.apkFile)) }
+                      launchApkInstaller(st.apkFile)
                     },
                     modifier = Modifier.weight(1f),
                   )

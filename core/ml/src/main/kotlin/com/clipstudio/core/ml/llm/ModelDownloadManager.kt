@@ -148,6 +148,71 @@ class ModelDownloadManager @Inject constructor(
   }
 
   /**
+   * Reconciles Room [LlmModelSpec] rows against real `.litertlm` files already present in
+   * app storage, Play AI Packs, or `/data/local/tmp/clipstudio/models/text-llm/`, so sideloaded
+   * or pre-installed weights immediately appear as Downloaded/Installed instead of empty.
+   */
+  suspend fun syncInstalledSingleModelsFromDisk(): List<LlmModelSpec> = withContext(Dispatchers.IO) {
+    modelRepository.ensureSeeded()
+    val current = modelRepository.observeModels().first()
+    current.map { spec ->
+      if (spec.status == LlmModelStatus.DOWNLOADING || spec.status == LlmModelStatus.VERIFYING) {
+        return@map spec
+      }
+      val resolved = spec.localPath
+        ?.let { File(it) }
+        ?.takeIf { it.isFile && it.length() > 0L }
+        ?: harnessRegistry.resolveSingleFileModel(spec.fileName)
+      val validOnDisk = resolved != null &&
+        resolved.isFile &&
+        resolved.length() > 0L &&
+        (spec.sizeBytes <= 0L || resolved.length() == spec.sizeBytes)
+      when {
+        validOnDisk && (
+          spec.status == LlmModelStatus.NOT_DOWNLOADED ||
+            spec.status == LlmModelStatus.ERROR ||
+            spec.localPath != resolved!!.absolutePath
+          ) -> {
+          val file = resolved!!
+          val nextStatus = if (spec.status == LlmModelStatus.LOADED) {
+            LlmModelStatus.LOADED
+          } else {
+            LlmModelStatus.INSTALLED
+          }
+          modelRepository.updateModelDownload(
+            modelId = spec.id,
+            status = nextStatus,
+            downloadedBytes = file.length(),
+            localPath = file.absolutePath,
+            verifiedSha256 = spec.verifiedSha256,
+          )
+          spec.copy(
+            status = nextStatus,
+            downloadedBytes = file.length(),
+            localPath = file.absolutePath,
+          )
+        }
+        !validOnDisk && (spec.status == LlmModelStatus.INSTALLED || spec.status == LlmModelStatus.LOADED) -> {
+          modelRepository.updateModelDownload(
+            modelId = spec.id,
+            status = LlmModelStatus.NOT_DOWNLOADED,
+            downloadedBytes = 0L,
+            localPath = null,
+            verifiedSha256 = null,
+          )
+          spec.copy(
+            status = LlmModelStatus.NOT_DOWNLOADED,
+            downloadedBytes = 0L,
+            localPath = null,
+            verifiedSha256 = null,
+          )
+        }
+        else -> spec
+      }
+    }
+  }
+
+  /**
    * Silently validates aggregate `StatFs` quota and enqueues all missing required on-device
    * models (`Qwen3-0.6B`, `Ming-3.0 TTS`, `Ditto 6-subgraph LiteRT`) for the device's SoC family
    * using `ExistingWorkPolicy.KEEP` so repeated launches never duplicate WorkManager jobs.
@@ -159,8 +224,7 @@ class ModelDownloadManager @Inject constructor(
     val currentModels = if (models != null) {
       models
     } else {
-      modelRepository.ensureSeeded()
-      modelRepository.observeModels().first()
+      syncInstalledSingleModelsFromDisk()
     }
     val plan = harnessRegistry.resolveDeviceModelRequirementPlan(socFamily)
     val singleSet = plan.requiredSingleModelIds.toSet()

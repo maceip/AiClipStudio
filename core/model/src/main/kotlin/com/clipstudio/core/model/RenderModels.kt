@@ -63,7 +63,7 @@ enum class SpeechEnginePreference(val label: String) {
 
 @Serializable
 data class StudioSettings(
-  val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val themeMode: ThemeMode = ThemeMode.DARK,
   val dynamicColorEnabled: Boolean = false,
   val motionPreference: MotionPreference = MotionPreference.EXPRESSIVE,
   val preferredBackend: LlmBackend = LlmBackend.GPU,

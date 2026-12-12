@@ -27,7 +27,7 @@ val LocalStudioDarkTheme = staticCompositionLocalOf<Boolean?> { null }
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ClipStudioTheme(
-  themeMode: ThemeMode = ThemeMode.SYSTEM,
+  themeMode: ThemeMode = ThemeMode.DARK,
   dynamicColor: Boolean = false,
   motionPreference: MotionPreference = MotionPreference.EXPRESSIVE,
   content: @Composable () -> Unit,

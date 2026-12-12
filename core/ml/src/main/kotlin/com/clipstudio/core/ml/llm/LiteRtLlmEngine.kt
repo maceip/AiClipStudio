@@ -91,8 +91,11 @@ class LiteRtLlmEngine @Inject constructor(
   private fun isTensorG6AotModel(file: File): Boolean =
     file.name.contains("Tensor_G6", ignoreCase = true) || file.name.contains("_G6", ignoreCase = true)
 
-  private fun sanitizeBackendForFile(requested: LlmBackend, file: File): LlmBackend =
-    if (requested == LlmBackend.NPU && !isTensorG6AotModel(file)) LlmBackend.GPU else requested
+  private fun sanitizeBackendForFile(requested: LlmBackend, file: File): LlmBackend = when {
+    isTensorG6AotModel(file) -> LlmBackend.NPU
+    requested == LlmBackend.NPU -> LlmBackend.GPU
+    else -> requested
+  }
 
   override suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend): Result<Unit> =
     autoLoadMutex.withLock {
@@ -182,11 +185,13 @@ class LiteRtLlmEngine @Inject constructor(
             )
           }
 
-          // Attempt preferred backend, falling back safely to GPU -> CPU if hardware delegate unavailable
-          val candidateBackends = when (effectiveBackend) {
-            LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
-            LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
-            LlmBackend.CPU -> listOf(LlmBackend.CPU)
+          // Tensor G6 AOT containers hold compiled NPU graphs and do not expose GPU/CPU `decode`
+          // signatures; run them strictly on NPU so failures report the true NPU dispatch reason.
+          val candidateBackends = when {
+            isTensorG6AotModel(file) -> listOf(LlmBackend.NPU)
+            effectiveBackend == LlmBackend.NPU -> listOf(LlmBackend.NPU, LlmBackend.GPU, LlmBackend.CPU)
+            effectiveBackend == LlmBackend.GPU -> listOf(LlmBackend.GPU, LlmBackend.CPU)
+            else -> listOf(LlmBackend.CPU)
           }
 
           var lastThrowable: Throwable? = null

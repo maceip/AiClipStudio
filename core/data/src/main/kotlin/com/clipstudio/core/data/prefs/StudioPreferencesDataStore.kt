@@ -64,7 +64,7 @@ class StudioPreferencesDataStore @Inject constructor(
   val settingsFlow: Flow<StudioSettings> = context.studioDataStore.data.map { prefs ->
     StudioSettings(
       themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-        ?: ThemeMode.SYSTEM,
+        ?: ThemeMode.DARK,
       dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
       motionPreference = prefs[Keys.MOTION_PREFERENCE]?.let {
         runCatching { MotionPreference.valueOf(it) }.getOrNull()
