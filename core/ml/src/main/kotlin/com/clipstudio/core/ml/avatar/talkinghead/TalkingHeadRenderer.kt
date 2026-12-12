@@ -247,11 +247,13 @@ class TalkingHeadRenderer(
             warp.writeInput(0, portrait.fS)
             warp.writeInput(2, src.xS)
 
-            // Pipeline: warp (CPU XNNPACK) on this render thread, decoder (GPU) + frame encode/IO
-            // on a dedicated worker. Bounded queue gives backpressure at depth 2.
-            // ArrayBlockingQueue forbids null elements (offer(null) throws NPE), so use a non-null sentinel.
+            // CRITICAL Tensor G6 / OpenCL thread affinity: BOTH warp and decoder MUST execute on
+            // the same thread that created `env` and `decoder` (`clipstudio-talkinghead`). Calling
+            // TensorBuffer.writeFloat on a GPU CompiledModel from a different thread triggers a
+            // native SIGSEGV inside liblitert_jni.so (litert_tensor_buffer.h:624).
+            // Pipeline ONLY pure-CPU RGB->ARGB + JPEG/PNG encode + disk I/O on the worker thread.
             val pipeExec = Executors.newSingleThreadExecutor { r ->
-              Thread(r, "clipstudio-talkinghead-decode").apply { isDaemon = true }
+              Thread(r, "clipstudio-talkinghead-io").apply { isDaemon = true }
             }
             val queue = java.util.concurrent.ArrayBlockingQueue<FloatArray>(2)
             val workerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
@@ -262,14 +264,13 @@ class TalkingHeadRenderer(
               Runnable {
                 var frameIndex = 0
                 while (!workerCancelled.get()) {
-                  val feat = try {
+                  val rgb = try {
                     queue.take()
                   } catch (_: InterruptedException) {
                     break
                   }
-                  if (feat === END_OF_STREAM || workerCancelled.get()) break
+                  if (rgb === END_OF_STREAM || workerCancelled.get()) break
                   try {
-                    val rgb = decoder.execute(feat)[0]
                     val argb = DittoHostMath.renderToArgb(rgb, size, size)
                     workerBitmap.setPixels(argb, 0, size, 0, 0, size, size)
                     synchronized(written) { written += writeFrame(workerBitmap, frameIndex) }
@@ -291,8 +292,10 @@ class TalkingHeadRenderer(
                 val xD = DittoHostMath.driveFrame(src, DittoHostMath.splitMotion(motion, i), d0, deltaEye, scaleRatio)
                 for (v in xD) check(v.isFinite()) { "Frame $i has invalid face keypoints." }
                 val feat = warp.executeSingleInput(1, xD)[0]
-                // Bounded queue: if the decoder worker died, never block forever on a full queue.
-                while (!queue.offer(feat, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                ctx.ensureActive()
+                val rgb = decoder.execute(feat)[0]
+                // Bounded queue: if the I/O encoder worker died, never block forever on a full queue.
+                while (!queue.offer(rgb, 250, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                   workerError.get()?.let { throw it }
                   ctx.ensureActive()
                 }
