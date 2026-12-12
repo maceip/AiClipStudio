@@ -228,6 +228,14 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             # 1. Sidecar mode automatically forces antigravity side-panel layout without browser UA hacks
             assert page.evaluate("document.documentElement.dataset.browserHost") == "antigravity"
 
+            # 1b. Cold load dynamically reads live customThemeSeeds from ~/.gemini/config/config.json (zero hardcoded theme!)
+            api_theme = json.loads(urllib.request.urlopen(f"{url}/api/theme", timeout=3).read().decode("utf-8"))
+            if api_theme.get("source") == "antigravity_config_json" and api_theme.get("cssVariables", {}).get("--background"):
+                expected_hex = api_theme["cssVariables"]["--background"].lstrip("#")
+                exp_rgb = f"rgb({int(expected_hex[0:2], 16)}, {int(expected_hex[2:4], 16)}, {int(expected_hex[4:6], 16)})"
+                actual_cold_bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
+                assert actual_cold_bg == exp_rgb, f"Expected live ~/.gemini/config/config.json theme {exp_rgb}, got {actual_cold_bg}"
+
             # 2. Live Antigravity host theme-change postMessage updates colors & light/dark polarity immediately
             page.evaluate(
                 """() => {
