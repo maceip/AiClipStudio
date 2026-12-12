@@ -2172,11 +2172,11 @@ object XiaomiPipelineRunner {
         Shader.TileMode.CLAMP,
       )
     }
-    val portraitSide = 880f
+    val portraitSide = 920f
     val portraitLeft = (width - portraitSide) / 2f
-    val portraitTop = 210f
+    val portraitTop = 196f
     val portraitRect = RectF(portraitLeft, portraitTop, portraitLeft + portraitSide, portraitTop + portraitSide)
-    val clipPath = Path().apply { addRoundRect(portraitRect, 54f, 54f, Path.Direction.CW) }
+    val clipPath = Path().apply { addRoundRect(portraitRect, 56f, 56f, Path.Direction.CW) }
     val ambientGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       shader = RadialGradient(
         portraitRect.centerX(),
@@ -2209,22 +2209,29 @@ object XiaomiPipelineRunner {
     val (regularTf, boldTf) = loadStudioTypefaces()
     val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#C4F82A")
-      textSize = 44f
+      textSize = 50f
       typeface = boldTf
     }
     val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#E3E9E5")
-      textSize = 44f
+      color = Color.parseColor("#E8EFEA")
+      textSize = 48f
       typeface = regularTf
     }
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#8F99A0")
-      textSize = 28f
+      textSize = 30f
       letterSpacing = 0.08f
       typeface = boldTf
     }
+    val timecodePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#8F99A0")
+      textSize = 30f
+      letterSpacing = 0.06f
+      textAlign = Paint.Align.RIGHT
+      typeface = boldTf
+    }
 
-    val dstSide = 880
+    val dstSide = 920
     val enhancedBmp = Bitmap.createBitmap(dstSide, dstSide, Bitmap.Config.ARGB_8888)
     val src256 = IntArray(256 * 256)
     val prev256 = IntArray(256 * 256)
@@ -2280,8 +2287,16 @@ object XiaomiPipelineRunner {
           }
 
           canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
-          canvas.drawRect(0f, 120f, width.toFloat(), portraitRect.bottom + 140f, ambientGlowPaint)
-          canvas.drawText("KITCHEN FLOOR DESK · 8:14 PM", 100f, 162f, titlePaint)
+          canvas.drawRect(0f, 110f, width.toFloat(), portraitRect.bottom + 140f, ambientGlowPaint)
+          canvas.drawText("KITCHEN FLOOR DESK · 8:14 PM", 80f, 152f, titlePaint)
+          val curSec = i / fps
+          val totSec = (frameFiles.size / fps).coerceAtLeast(1)
+          canvas.drawText(
+            String.format(Locale.US, "%02d:%02d / %02d:%02d", curSec / 60, curSec % 60, totSec / 60, totSec % 60),
+            width - 80f,
+            152f,
+            timecodePaint,
+          )
 
           canvas.save()
           canvas.clipPath(clipPath)
@@ -2289,13 +2304,13 @@ object XiaomiPipelineRunner {
           canvas.drawBitmap(drawTarget, null, portraitRect, bmpPaint)
           canvas.drawRect(portraitRect, portraitVignettePaint)
           canvas.restore()
-          canvas.drawRoundRect(portraitRect, 54f, 54f, borderPaint)
+          canvas.drawRoundRect(portraitRect, 56f, 56f, borderPaint)
 
           // Real 48-bar audio-reactive studio waveform ribbon driven by frame i's actual 40ms PCM audio
-          val waveCenterY = portraitRect.bottom + 54f
+          val waveCenterY = portraitRect.bottom + 56f
           val sStart = (i * samplesPerFrame).coerceIn(0, pcm44k.size)
           val subLen = (samplesPerFrame / nWaveBars).coerceAtLeast(1)
-          val barStep = 880f / nWaveBars
+          val barStep = 920f / nWaveBars
           val barW = barStep * 0.56f
           for (b in 0 until nWaveBars) {
             val a0 = (sStart + b * subLen).coerceIn(0, pcm44k.size)
@@ -2306,17 +2321,17 @@ object XiaomiPipelineRunner {
               sq += v * v
             }
             val barRms = if (a1 > a0) sqrt(sq / (a1 - a0)).toFloat() else 0f
-            val targetH = (barRms * 155f).coerceIn(2f, 32f)
+            val targetH = (barRms * 165f).coerceIn(2f, 34f)
             smoothBars[b] = if (targetH > smoothBars[b]) targetH else smoothBars[b] * 0.58f + targetH * 0.42f
-            val bx = 100f + b * barStep
+            val bx = 80f + b * barStep
             val hh = smoothBars[b]
             val paintToUse = if (hh > 7f) accentPaint else waveDimPaint
             canvas.drawRoundRect(bx, waveCenterY - hh, bx + barW, waveCenterY + hh, barW / 2f, barW / 2f, paintToUse)
           }
 
           // Clean broadcast lower-third headline + envelope-synced kinetic word-highlighted caption
-          val textTop = portraitRect.bottom + 114f
-          canvas.drawText(beat.headline, 100f, textTop + 42f, headlinePaint)
+          val textTop = portraitRect.bottom + 118f
+          canvas.drawText(beat.headline, 80f, textTop + 46f, headlinePaint)
 
           val bStart = beatStartFrames[activeBeatIdx]
           val words = beat.narration.split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -2340,20 +2355,20 @@ object XiaomiPipelineRunner {
               ssb.setSpan(TypefaceSpan(boldTf), wStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
           }
-          val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, captionPaint, width - 200)
+          val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, captionPaint, width - 160)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(14f, 1f)
+            .setLineSpacing(16f, 1f)
             .setMaxLines(4)
             .build()
           canvas.save()
-          canvas.translate(100f, textTop + 88f)
+          canvas.translate(80f, textTop + 98f)
           layout.draw(canvas)
           canvas.restore()
 
           val overallFrac = (i.toFloat() / (frameFiles.size - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
           val barY = height - 88f
-          canvas.drawRect(100f, barY, 980f, barY + 4f, progressTrackPaint)
-          canvas.drawRect(100f, barY, 100f + 880f * overallFrac, barY + 4f, accentPaint)
+          canvas.drawRect(80f, barY, width - 80f, barY + 4f, progressTrackPaint)
+          canvas.drawRect(80f, barY, 80f + 920f * overallFrac, barY + 4f, accentPaint)
         } finally {
           faceBmp.recycle()
         }
