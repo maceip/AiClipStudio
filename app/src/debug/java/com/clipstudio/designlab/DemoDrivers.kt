@@ -264,3 +264,216 @@ private fun altScriptFor(index: Int, tone: String): String? {
   )
   return table[index to tone]
 }
+
+/**
+ * Real local state machine behind every Cutaway Studio variant. This is the detailed
+ * b-roll editing contract: seams snap to spoken-word boundaries, transitions cycle
+ * real blend durations, reservations render live, and playback shows exactly what
+ * the viewer sees — full-frame talking head, or b-roll full-bleed with the head
+ * minimized to a draggable corner PiP. Production wiring swaps these mutations for
+ * EditorViewModel / RenderClipWorker intents; the composable contract is unchanged.
+ */
+class CutawayDemoState(private val scope: CoroutineScope) {
+  var beats by mutableStateOf(sampleBeats())
+  var cutaways by mutableStateOf(sampleCutaways())
+  var selectedCutawayId by mutableStateOf<String?>(null)
+  var selectedBeatIndex by mutableStateOf<Int?>(null)
+  var playing by mutableStateOf(false)
+  var playheadMs by mutableLongStateOf(0L)
+  /** false = PiP anchored bottom-start (the default answer), true = bottom-end. */
+  var pipAtEnd by mutableStateOf(false)
+
+  val totalMs: Long get() = (beats.sumOf { it.seconds.toDouble() } * 1000).toLong()
+
+  /** Absolute start of a beat on the master timeline. */
+  fun beatStartMs(index: Int): Long =
+    (beats.take(index).sumOf { it.seconds.toDouble() } * 1000).toLong()
+
+  fun beatMs(index: Int): Long = (beats[index].seconds * 1000).toLong()
+
+  /** Absolute master-timeline window a cutaway covers. */
+  fun cutawayWindowMs(c: ConceptCutaway): LongRange {
+    val base = beatStartMs(c.beatIndex)
+    return (base + c.cutInMs)..(base + c.cutOutMs)
+  }
+
+  /** What the camera shows at a playhead position: null = talking head full-frame. */
+  fun activeCutawayAt(ms: Long): ConceptCutaway? =
+    cutaways.firstOrNull { it.progress == null && ms in cutawayWindowMs(it) }
+
+  /** Seam positions snap to the nearest spoken-word boundary inside the beat. */
+  private fun wordBoundariesMs(beatIndex: Int): List<Long> {
+    val b = beats[beatIndex]
+    return beatWordTimesMs(b.script, b.seconds).map { it.second } + beatMs(beatIndex)
+  }
+
+  private fun snapToWord(beatIndex: Int, ms: Long): Long {
+    val bounds = wordBoundariesMs(beatIndex)
+    return bounds.minByOrNull { kotlin.math.abs(it - ms) } ?: ms
+  }
+
+  /** Drag-equivalent nudge: moves a seam by deltaMs, snapped to word boundaries,
+   *  clamped so in < out with a 500 ms minimum window inside the beat. */
+  fun nudgeCut(id: String, atIn: Boolean, deltaMs: Long) {
+    cutaways = cutaways.map { c ->
+      if (c.id != id) return@map c
+      val maxEnd = beatMs(c.beatIndex)
+      val raw = (if (atIn) c.cutInMs else c.cutOutMs) + deltaMs
+      val snapped = snapToWord(c.beatIndex, raw)
+      if (atIn) c.copy(cutInMs = snapped.coerceIn(0L, c.cutOutMs - 500))
+      else c.copy(cutOutMs = snapped.coerceIn(c.cutInMs + 500, maxEnd))
+    }
+  }
+
+  /** Tap a seam glyph to walk CUT → WHIP → RAMP → MATCH with real durations. */
+  fun cycleTransition(id: String, atIn: Boolean) {
+    val order = ConceptTransition.entries
+    cutaways = cutaways.map { c ->
+      if (c.id != id) return@map c
+      val next = order[((if (atIn) c.inTransition else c.outTransition).ordinal + 1) % order.size]
+      if (atIn) c.copy(inTransition = next) else c.copy(outTransition = next)
+    }
+  }
+
+  fun selectCutaway(id: String) {
+    selectedCutawayId = if (selectedCutawayId == id) null else id
+    if (selectedCutawayId != null) selectedBeatIndex = null
+    // Scrub the preview to the seam so the editor sees exactly what will cut.
+    selectedCutawayId?.let { cid ->
+      cutaways.firstOrNull { it.id == cid }?.let { c ->
+        playheadMs = beatStartMs(c.beatIndex) + c.cutInMs
+      }
+    }
+  }
+
+  fun selectBeat(index: Int) {
+    selectedBeatIndex = if (selectedBeatIndex == index) null else index
+    if (selectedBeatIndex != null) selectedCutawayId = null
+  }
+
+  /** Queue a new b-roll reservation on a beat: it renders live from 0f. */
+  fun addCutaway(beatIndex: Int) {
+    val id = "cw${(0..99).random()}_${cutaways.size}"
+    val span = beatMs(beatIndex)
+    val cin = snapToWord(beatIndex, span / 4)
+    val cout = snapToWord(beatIndex, (span * 3) / 4)
+    cutaways = cutaways + ConceptCutaway(
+      id, beatIndex, "Night platform wide", "Commuters boarding under platform lights",
+      cin, (cout - cin).coerceAtLeast(1500) + cin, ConceptTransition.CUT, ConceptTransition.CUT, 0.02f,
+    )
+    selectedCutawayId = id
+    pumpRendering()
+  }
+
+  private var renderingJobActive = false
+  /** Real render ticker: every unrendered reservation advances until finished. */
+  fun pumpRendering() {
+    if (renderingJobActive) return
+    if (cutaways.none { it.progress != null }) return
+    renderingJobActive = true
+    scope.launch {
+      while (true) {
+        delay(140)
+        var anyActive = false
+        cutaways = cutaways.map { c ->
+          val p = c.progress
+          if (p == null) c else {
+            val next = (p + 0.018f)
+            if (next >= 1f) c.copy(progress = null) else { anyActive = true; c.copy(progress = next) }
+          }
+        }
+        if (!anyActive && cutaways.none { it.progress != null }) break
+      }
+      renderingJobActive = false
+    }
+  }
+
+  // ----- beat editing -----
+
+  fun editBeatScript(index: Int, text: String) {
+    beats = beats.mapIndexed { i, b -> if (i == index) b.copy(script = text) else b }
+  }
+
+  /** ±0.5 s re-time; cutaways clamp inside the new beat length. */
+  fun retimeBeat(index: Int, deltaSeconds: Float) {
+    beats = beats.mapIndexed { i, b ->
+      if (i == index) b.copy(seconds = (b.seconds + deltaSeconds).coerceIn(2f, 12f)) else b
+    }
+    val maxEnd = beatMs(index)
+    cutaways = cutaways.map { c ->
+      if (c.beatIndex != index) c
+      else c.copy(cutOutMs = c.cutOutMs.coerceAtMost(maxEnd), cutInMs = c.cutInMs.coerceAtMost(maxEnd - 500).coerceAtLeast(0))
+    }
+  }
+
+  /** Split a beat at its midpoint word; the second half inherits the remainder. */
+  fun splitBeat(index: Int) {
+    val b = beats[index]
+    val words = b.script.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.size < 4) return
+    val mid = words.size / 2
+    val first = words.take(mid).joinToString(" ")
+    val second = words.drop(mid).joinToString(" ")
+    val secA = b.seconds / 2f
+    val secB = b.seconds - secA
+    val newBeats = beats.toMutableList()
+    newBeats[index] = b.copy(script = first, seconds = secA, role = b.role + " · A")
+    newBeats.add(index + 1, b.copy(script = second, seconds = secB, role = b.role + " · B"))
+    beats = newBeats
+    // Cutaways: drop ones that no longer fit their beat; keep indices consistent.
+    cutaways = cutaways.mapNotNull { c ->
+      when {
+        c.beatIndex < index -> c
+        c.beatIndex == index -> if (c.cutOutMs <= (secA * 1000).toLong()) c else null
+        else -> c.copy(beatIndex = c.beatIndex + 1)
+      }
+    }
+    if (selectedBeatIndex == index) selectedBeatIndex = null
+  }
+
+  /** Re-render a finished cutaway from scratch: back to a live reservation. */
+  fun regenerateCutaway(id: String) {
+    cutaways = cutaways.map { c -> if (c.id == id) c.copy(progress = 0.02f) else c }
+    pumpRendering()
+  }
+
+  /** Remove the insertion entirely; camera stays on the talking head for the beat. */
+  fun detachCutaway(id: String) {
+    cutaways = cutaways.filterNot { it.id == id }
+    if (selectedCutawayId == id) selectedCutawayId = null
+  }
+
+  /** The spoken word a seam lands on — the real answer to "when does it cut". */
+  fun seamWord(id: String, atIn: Boolean): String {
+    val c = cutaways.firstOrNull { it.id == id } ?: return ""
+    val times = beatWordTimesMs(beats[c.beatIndex].script, beats[c.beatIndex].seconds)
+    if (times.isEmpty()) return ""
+    val at = if (atIn) c.cutInMs else c.cutOutMs
+    val idx = times.indices.minByOrNull { kotlin.math.abs(times[it].second - at) } ?: 0
+    return times[idx].first
+  }
+
+  fun togglePipCorner() { pipAtEnd = !pipAtEnd }
+
+  fun togglePlaying() {
+    playing = !playing
+    if (playing) {
+      if (playheadMs >= totalMs) playheadMs = 0L
+      scope.launch {
+        while (playing && playheadMs < totalMs) {
+          delay(120)
+          playheadMs += 120
+        }
+        playing = false
+      }
+    }
+  }
+
+  init { pumpRendering() }
+}
+
+@Composable
+fun rememberCutawayDemoState(): CutawayDemoState {
+  val scope = rememberCoroutineScope()
+  return remember { CutawayDemoState(scope) }
+}

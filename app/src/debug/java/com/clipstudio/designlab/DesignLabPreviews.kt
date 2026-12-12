@@ -1,5 +1,9 @@
 package com.clipstudio.designlab
 
+import com.clipstudio.designlab.cutaway.AtelierCutawayDemo
+import com.clipstudio.designlab.cutaway.AuroraCutawayDemo
+import com.clipstudio.designlab.cutaway.KineticCutawayDemo
+import com.clipstudio.designlab.cutaway.ObsidianCutawayDemo
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import com.clipstudio.designlab.assets.AtelierAssetGenDemo
@@ -66,3 +70,15 @@ import com.clipstudio.designlab.spark.ObsidianIdeaBeatsDemo
 
 @Preview(name = "D4 · Atelier Assets", device = "spec:width=412dp,height=892dp,dpi=420", backgroundColor = 0xFFF6F1E8, showBackground = true)
 @Composable fun ConceptD4AtelierAssetsPreview() = AtelierAssetGenDemo()
+
+@Preview(name = "A5 · Obsidian Cutaway", showBackground = true, backgroundColor = 0xFF0B0D0F, widthDp = 412, heightDp = 915)
+@Composable fun ConceptA5ObsidianCutawayPreview() = ObsidianCutawayDemo()
+
+@Preview(name = "B5 · Kinetic Cutaway", showBackground = true, backgroundColor = 0xFF0A0A0A, widthDp = 412, heightDp = 915)
+@Composable fun ConceptB5KineticCutawayPreview() = KineticCutawayDemo()
+
+@Preview(name = "C5 · Aurora Cutaway", showBackground = true, backgroundColor = 0xFF070B12, widthDp = 412, heightDp = 915)
+@Composable fun ConceptC5AuroraCutawayPreview() = AuroraCutawayDemo()
+
+@Preview(name = "D5 · Atelier Cutaway", showBackground = true, backgroundColor = 0xFFF4EEE2, widthDp = 412, heightDp = 915)
+@Composable fun ConceptD5AtelierCutawayPreview() = AtelierCutawayDemo()

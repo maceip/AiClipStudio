@@ -24,6 +24,7 @@ enum class ConceptKind(val title: String) {
   IDEA_BEATS("Idea → 4 Beats"),
   EDITOR("Multi-Step Editor"),
   ASSETS("B-Roll · Overlays · Outfits"),
+  CUTAWAY("Cutaway Studio"),
 }
 
 @Immutable
@@ -98,3 +99,57 @@ fun sampleOutfits(): List<ConceptAsset> = listOf(
 )
 
 const val CONCEPT_IDEA = "Evening commuter trains now run strictly on banked midday solar power."
+
+// ---------- Cutaway studio contracts (b-roll insert editing) ----------
+
+/**
+ * How the camera leaves or returns to the talking head at a cut seam.
+ * Glyph is drawn on the seam in timelines; duration is the real blend length.
+ */
+enum class ConceptTransition(val glyph: String, val label: String, val durationMs: Long) {
+  CUT("▏", "Hard cut", 0),
+  WHIP("≫", "Whip pan", 240),
+  RAMP("↯", "Speed ramp", 320),
+  MATCH("◐", "Match dissolve", 480),
+}
+
+/**
+ * One b-roll insertion over a beat. Positions are relative to the beat's own start
+ * so re-timing a beat keeps its cutaways aligned. `progress` is null once rendered;
+ * while non-null the cutaway is a reservation: the camera never leaves the talking
+ * head and the timeline shows the slot filling in live.
+ */
+@Immutable
+data class ConceptCutaway(
+  val id: String,
+  val beatIndex: Int,
+  val title: String,
+  val prompt: String,
+  /** ms offset from the beat's start where the camera cuts away */
+  val cutInMs: Long,
+  /** ms offset from the beat's start where the camera returns */
+  val cutOutMs: Long,
+  val inTransition: ConceptTransition,
+  val outTransition: ConceptTransition,
+  val progress: Float?,
+)
+
+fun sampleCutaways(): List<ConceptCutaway> = listOf(
+  ConceptCutaway(
+    "cw0", 1, "Depot canopy sweep", "Drone-style sweep across solar canopies at golden hour",
+    1200, 6700, ConceptTransition.WHIP, ConceptTransition.CUT, null,
+  ),
+  ConceptCutaway(
+    "cw1", 2, "Battery hall interior", "Slow dolly past rows of megapack cabinets",
+    500, 6500, ConceptTransition.MATCH, ConceptTransition.RAMP, 0.62f,
+  ),
+)
+
+/** Word timing helper: words of a script evenly spaced across the beat duration. */
+fun beatWordTimesMs(script: String, seconds: Float): List<Pair<String, Long>> {
+  val words = script.split(Regex("\\s+")).filter { it.isNotBlank() }
+  if (words.isEmpty()) return emptyList()
+  val total = (seconds * 1000).toLong()
+  val step = total / words.size
+  return words.mapIndexed { i, w -> w to i * step }
+}

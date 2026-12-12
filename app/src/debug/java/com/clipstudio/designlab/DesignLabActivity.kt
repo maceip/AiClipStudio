@@ -31,6 +31,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clipstudio.designlab.assets.AtelierAssetGenDemo
+import com.clipstudio.designlab.cutaway.AtelierCutawayDemo
+import com.clipstudio.designlab.cutaway.AuroraCutawayDemo
+import com.clipstudio.designlab.cutaway.KineticCutawayDemo
+import com.clipstudio.designlab.cutaway.ObsidianCutawayDemo
 import com.clipstudio.designlab.assets.AuroraAssetGenDemo
 import com.clipstudio.designlab.assets.KineticAssetGenDemo
 import com.clipstudio.designlab.assets.ObsidianAssetGenDemo
@@ -94,24 +98,28 @@ private fun ConceptContent(direction: ConceptDirection, kind: ConceptKind) {
       ConceptKind.IDEA_BEATS -> ObsidianIdeaBeatsDemo()
       ConceptKind.EDITOR -> ObsidianEditorDemo()
       ConceptKind.ASSETS -> ObsidianAssetGenDemo()
+      ConceptKind.CUTAWAY -> ObsidianCutawayDemo()
     }
     ConceptDirection.KINETIC -> when (kind) {
       ConceptKind.LOADER -> KineticLoaderDemo()
       ConceptKind.IDEA_BEATS -> KineticIdeaBeatsDemo()
       ConceptKind.EDITOR -> KineticEditorDemo()
       ConceptKind.ASSETS -> KineticAssetGenDemo()
+      ConceptKind.CUTAWAY -> KineticCutawayDemo()
     }
     ConceptDirection.AURORA -> when (kind) {
       ConceptKind.LOADER -> AuroraLoaderDemo()
       ConceptKind.IDEA_BEATS -> AuroraIdeaBeatsDemo()
       ConceptKind.EDITOR -> AuroraEditorDemo()
       ConceptKind.ASSETS -> AuroraAssetGenDemo()
+      ConceptKind.CUTAWAY -> AuroraCutawayDemo()
     }
     ConceptDirection.ATELIER -> when (kind) {
       ConceptKind.LOADER -> AtelierLoaderDemo()
       ConceptKind.IDEA_BEATS -> AtelierIdeaBeatsDemo()
       ConceptKind.EDITOR -> AtelierEditorDemo()
       ConceptKind.ASSETS -> AtelierAssetGenDemo()
+      ConceptKind.CUTAWAY -> AtelierCutawayDemo()
     }
   }
 }
