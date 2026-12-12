@@ -343,7 +343,11 @@ class TalkingHeadRenderer(
                       val globalFrame = item.frameOffset + i
                       val row = fullBlink[globalFrame % fullBlink.size]
                       val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
-                      val xD = DittoHostMath.driveFrameExpressive(
+                      // Reference drive_frame: audio articulates only the 6 lip keypoints; eyes
+                      // follow the blink schedule alone and all other keypoints stay anchored.
+                      // (driveFrameExpressive leaked audio-driven expression into the eyes and
+                      // amplified pose, producing squint/grimace artifacts during speech.)
+                      val xD = DittoHostMath.driveFrame(
                         src = src,
                         d = DittoHostMath.splitMotion(fullMotion, globalFrame),
                         d0 = globalD0,

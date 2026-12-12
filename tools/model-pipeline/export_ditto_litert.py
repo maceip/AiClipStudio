@@ -51,6 +51,41 @@ def _tanh_gelu_fn(x):
     return 0.5 * x * (1.0 + torch.tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)))
 
 
+def _mish_gpu_safe_fn(x):
+    import torch
+    import torch.nn.functional as F
+
+    softplus = F.relu(x) + torch.log(torch.exp(-torch.abs(x)) + 1.0)
+    return x * torch.tanh(softplus)
+
+
+def _replace_mish_with_gpu_safe(root) -> int:
+    import torch.nn as nn
+
+    class GpuSafeMish(nn.Module):
+        def forward(self, x):
+            return _mish_gpu_safe_fn(x)
+
+    replaced = 0
+    for parent in root.modules():
+        for name, child in list(parent.named_children()):
+            if isinstance(child, nn.Mish):
+                setattr(parent, name, GpuSafeMish())
+                replaced += 1
+    return replaced
+
+
+def _stitching_network_gpu_safe(stitch_net, kp_source, kp_driving):
+    import torch
+
+    bs, num_kp = kp_source.shape[:2]
+    delta = stitch_net._forward(torch.cat([kp_source.view(bs, -1), kp_driving.view(bs, -1)], dim=1))
+    delta_exp = delta[..., : 3 * num_kp].reshape(bs, num_kp, 3)
+    delta_tx_ty = delta[..., 3 * num_kp : 3 * num_kp + 2].reshape(bs, 1, 2)
+    delta_xyz = torch.cat([delta_tx_ty, torch.zeros_like(delta_tx_ty[..., :1])], dim=-1)
+    return kp_driving + delta_exp + delta_xyz
+
+
 def _make_conv3d_as_4d(conv3d, depth: int = 16):
     import torch
     import torch.nn as nn
@@ -479,6 +514,8 @@ def export_lmdm_step(ditto_repo_dir: Path, checkpoint_dir: Path, output_dir: Pat
         layer.activation = _tanh_gelu_fn
     for layer in lmdm.model.seqTransDecoder.stack:
         layer.activation = _tanh_gelu_fn
+    mish_count = _replace_mish_with_gpu_safe(lmdm.model)
+    print(f"      Replaced {mish_count} Mish activations with SELECT-free stable softplus form")
 
     class LmdmStepWrapper(nn.Module):
         def __init__(self, mod: LMDM):
@@ -567,6 +604,15 @@ def export_warp_network(ditto_repo_dir: Path, checkpoint_dir: Path, output_dir: 
     stitch_ckpt = checkpoint_dir / "ditto_pytorch" / "models" / "stitch_network.pth"
     orig_warp = WarpingNetwork().load_model(str(warp_ckpt))
     stitch = StitchingNetwork().load_model(str(stitch_ckpt)) if stitch_ckpt.is_file() else None
+    if stitch is not None:
+        test_src = torch.randn(1, 21, 3) * 0.2
+        test_drv = torch.randn(1, 21, 3) * 0.2
+        with torch.no_grad():
+            stitch_ref = stitch(test_src.clone(), test_drv.clone())
+            stitch_got = _stitching_network_gpu_safe(stitch, test_src, test_drv)
+            stitch_diff = float((stitch_ref - stitch_got).abs().max())
+        print(f"      StitchingNetwork SELECT-free parity max_diff={stitch_diff:.3e}")
+        assert stitch_diff <= 1e-6, f"StitchingNetwork rewrite mismatch: {stitch_diff}"
 
     class DownBlock3dAs4D(nn.Module):
         def __init__(self, db3d, depth: int = 16):
@@ -638,7 +684,7 @@ def export_warp_network(ditto_repo_dir: Path, checkpoint_dir: Path, output_dir: 
             kp_driving = kp_driving_4d.reshape(1, self.num_kp, 3)
             kp_source = kp_source_4d.reshape(1, self.num_kp, 3)
             if self.stitch is not None:
-                kp_driving = self.stitch(kp_source, kp_driving)
+                kp_driving = _stitching_network_gpu_safe(self.stitch, kp_source, kp_driving)
 
             f_ref_d_c = f_ref_4d.reshape(32, self.depth, self.h, self.w).permute(1, 0, 2, 3)
             feat = F.relu(self.norm(self.compress(f_ref_d_c)))

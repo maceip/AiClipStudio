@@ -2,6 +2,10 @@
 
 Maya wants to explain how a train can run on sunlight after dark. She has one sentence in mind, a portrait and a 45-second video. She wants to publish a vertical clip in her own voice. On first playback she hears a phrase she would never say. The test is whether she can fix it, illustrate it and leave with a playable file without losing any earlier work.
 
+[Open the visual style guide](Style-guide.html) · [Review a Compose preview](Style-guide.html#review) · [Token values](system/tokens.json)
+
+The style guide governs visual requirements. Storyboard illustrations describe behavior and are not pixel references.
+
 ## Read this first
 
 This is a proposed Android interaction contract. The 94 entries below include optional sheets, selections, errors, system handoffs and alternate entry points. They are not a 94-step funnel. The HTML is a guided, simulated review. Follow Next scene for the extended story, or use All views to jump. The named screen keys in this document give the default path. **The actual caller always overrides a default return route.**

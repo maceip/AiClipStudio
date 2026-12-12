@@ -7,19 +7,21 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Goldman:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="preload.js"></script>
   <style>
     :root {
-      --bg: #0b0d0f;
-      --bg-elev: #111518;
-      --surface: #151a1e;
-      --surface-2: #1c2329;
-      --border: #28313a;
-      --accent: #c4f82a;
-      --accent-ink: #101800;
-      --text: #eef2f5;
-      --muted: #93a0ad;
-      --danger: #ff6464;
-      --info: #38bdf8;
+      color-scheme: dark light;
+      --bg: var(--background, var(--vscode-sideBar-background, var(--vscode-editor-background, var(--color-background-primary, #0b0d0f))));
+      --bg-elev: var(--vscode-editor-background, var(--color-background-secondary, color-mix(in srgb, var(--text) 3%, var(--bg))));
+      --surface: var(--card, var(--vscode-editorWidget-background, var(--color-background-secondary, color-mix(in srgb, var(--text) 5.5%, var(--bg)))));
+      --surface-2: var(--vscode-input-background, var(--vscode-toolbar-hoverBackground, var(--color-background-tertiary, color-mix(in srgb, var(--text) 9%, var(--bg)))));
+      --border: var(--vscode-widget-border, var(--vscode-panel-border, var(--color-border-primary, color-mix(in srgb, var(--text) 14%, var(--bg)))));
+      --accent: var(--primary, var(--vscode-button-background, var(--vscode-focusBorder, var(--color-ring-primary, #c4f82a))));
+      --accent-ink: var(--primary-foreground, var(--vscode-button-foreground, #101800));
+      --text: var(--foreground, var(--vscode-foreground, var(--vscode-editor-foreground, var(--color-text-primary, #eef2f5))));
+      --muted: var(--muted-foreground, var(--vscode-descriptionForeground, var(--vscode-disabledForeground, var(--color-text-secondary, color-mix(in srgb, var(--text) 62%, var(--bg))))));
+      --danger: var(--error, var(--vscode-errorForeground, var(--color-text-danger, #ff6464)));
+      --info: var(--link, var(--vscode-textLink-foreground, var(--color-text-info, #38bdf8)));
       --title-font: "Goldman", sans-serif;
       --sans: "Inter", sans-serif;
       --mono: "Inter", sans-serif;
@@ -27,11 +29,11 @@
 
     * { box-sizing: border-box; }
     html, body {
-      margin: 0;
-      padding: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
+      margin: 0 !important;
+      padding: 0 !important;
+      background: var(--bg) !important;
+      color: var(--text) !important;
+      font-family: var(--sans) !important;
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
@@ -43,8 +45,9 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: rgba(11, 13, 15, 0.95);
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
       backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border);
     }
 
@@ -303,11 +306,11 @@
       gap: 7px;
       padding: 6px 9px;
       border-radius: 999px;
-      background: rgba(21, 26, 30, 0.96);
+      background: color-mix(in srgb, var(--surface) 96%, var(--bg));
       border: 1px solid var(--border);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
       opacity: 0;
       pointer-events: none;
       transition: opacity 140ms ease, transform 140ms ease;
@@ -778,12 +781,12 @@
       width: min(380px, 88vw);
       max-height: 320px;
       overflow-y: auto;
-      background: rgba(18, 23, 28, 0.96);
+      background: color-mix(in srgb, var(--surface) 96%, var(--bg));
       backdrop-filter: blur(22px) saturate(150%);
       -webkit-backdrop-filter: blur(22px) saturate(150%);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      border: 1px solid var(--border);
       border-radius: 14px;
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
       padding: 10px;
       display: none;
       flex-direction: column;
@@ -832,7 +835,7 @@
     .icon-action-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
     .icon-action-btn svg { width: 16px; height: 16px; }
 
-    /* Horizontal Sliding 2-Tab Viewport (Tab 1: VIEWS, Tab 2: DRAW) */
+    /* Horizontal Sliding 3-Tab Viewport (Tab 1: VIEWS, Tab 2: DRAW, Tab 3: REMOTE) */
     .viewport-slider {
       width: 100%;
       overflow-x: clip;
@@ -840,17 +843,20 @@
     }
     .viewport-track {
       display: flex;
-      width: 200%;
+      width: 300%;
       align-items: flex-start;
       transform: translate3d(0%, 0, 0);
       transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
       will-change: transform;
     }
     .viewport-track.tab-draw {
-      transform: translate3d(-50%, 0, 0);
+      transform: translate3d(-33.333333%, 0, 0);
+    }
+    .viewport-track.tab-remote {
+      transform: translate3d(-66.666667%, 0, 0);
     }
     .tab-pane {
-      width: 50%;
+      width: 33.333333%;
       flex-shrink: 0;
     }
     .pane-inner {
@@ -877,11 +883,11 @@
       gap: 4px;
       padding: 5px;
       border-radius: 12px;
-      background: rgba(21, 26, 30, 0.96);
+      background: color-mix(in srgb, var(--surface) 96%, var(--bg));
       border: 1px solid var(--border);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
       opacity: 0;
       pointer-events: none;
       transition: opacity 140ms ease, transform 140ms ease;
@@ -916,7 +922,7 @@
       position: relative;
       width: 100%;
       height: clamp(440px, 66vh, 740px);
-      background: #0d1115;
+      background: var(--bg-elev);
       border: 1px solid var(--border);
       border-radius: 16px;
       overflow: hidden;
@@ -941,6 +947,7 @@
     }
     .draw-note-bar input {
       flex: 1;
+      min-width: 0;
       height: 36px;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -953,7 +960,87 @@
     }
     .draw-note-bar input:focus { border-color: var(--accent); }
 
-    /* Thin Floating Liquid Glass Pill Tab Bar */
+    /* REMOTE Tab: Live 60 FPS USB Physical ADB & LimRun Cloud Android Streaming */
+    .remote-top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .remote-sources {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .remote-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .remote-stage-shell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+    }
+    .remote-stage {
+      position: relative;
+      width: min(100%, 380px);
+      aspect-ratio: 9 / 19.8;
+      max-height: clamp(360px, 64vh, 720px);
+      background: #050709;
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .remote-stage canvas,
+    .remote-stage video,
+    .remote-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+    .remote-stage canvas.visible,
+    .remote-stage video.visible,
+    .remote-stage img.visible {
+      display: block;
+    }
+    .remote-overlay-msg {
+      position: absolute;
+      inset: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+    #remoteToolbar {
+      justify-content: center;
+      margin-top: 10px;
+      margin-bottom: 8px;
+      padding-bottom: 4px;
+      border-bottom: none;
+    }
+
+    /* Thin Floating Liquid Glass 3-Tab Pill Tab Bar */
     .liquid-glass-dock {
       position: fixed;
       bottom: 14px;
@@ -961,30 +1048,29 @@
       transform: translateX(-50%);
       z-index: 90;
       height: 36px;
-      min-width: 188px;
+      min-width: 248px;
       padding: 3px;
       border-radius: 999px;
       display: inline-grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: 1fr 1fr 1fr;
       align-items: center;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.045) 100%);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 14%, transparent) 0%, color-mix(in srgb, var(--text) 5%, transparent) 100%);
       backdrop-filter: blur(26px) saturate(180%);
       -webkit-backdrop-filter: blur(26px) saturate(180%);
-      border: 1px solid rgba(255, 255, 255, 0.2);
+      border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.28),
-        inset 0 -1px 0 rgba(255, 255, 255, 0.05),
-        0 10px 28px rgba(0, 0, 0, 0.55);
+        inset 0 1px 0 color-mix(in srgb, var(--text) 24%, transparent),
+        0 10px 28px rgba(0, 0, 0, 0.36);
     }
     .liquid-glass-thumb {
       position: absolute;
       top: 3px;
       bottom: 3px;
       left: 3px;
-      width: calc(50% - 3px);
+      width: calc((100% - 6px) / 3);
       border-radius: 999px;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.08) 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 20%, transparent) 0%, color-mix(in srgb, var(--text) 9%, transparent) 100%);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 26%, transparent);
       transform: translate3d(0%, 0, 0);
       transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
       pointer-events: none;
@@ -992,24 +1078,31 @@
     .liquid-glass-dock[data-active-tab="draw"] .liquid-glass-thumb {
       transform: translate3d(100%, 0, 0);
     }
+    .liquid-glass-dock[data-active-tab="remote"] .liquid-glass-thumb {
+      transform: translate3d(200%, 0, 0);
+    }
     .liquid-glass-dock button {
       position: relative;
       z-index: 1;
       height: 100%;
       border: none;
       background: transparent;
-      color: rgba(238, 242, 245, 0.68);
+      color: var(--muted);
       font: inherit;
       font-size: 11.5px;
       font-weight: 700;
-      letter-spacing: 0.06em;
-      padding: 0 18px;
+      letter-spacing: 0.055em;
+      padding: 0 14px;
       cursor: pointer;
       border-radius: 999px;
       transition: color 160ms ease;
     }
     .liquid-glass-dock button.active {
-      color: #ffffff;
+      color: var(--text);
+    }
+    html[data-theme="light"] .fix-box-bottom-band {
+      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 7%, transparent) 0%, color-mix(in srgb, var(--text) 3.5%, transparent) 100%);
+      border-top-color: var(--border);
     }
 
     /* =====================================================================
@@ -1144,12 +1237,17 @@
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock {
       height: 32px;
-      min-width: 164px;
+      min-width: 214px;
       bottom: 10px;
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock button {
-      font-size: 11px;
-      padding: 0 14px;
+      font-size: 10.5px;
+      padding: 0 11px;
+    }
+    html[data-browser-host="antigravity"] .remote-stage {
+      width: min(100%, 296px);
+      max-height: clamp(300px, 56vh, 540px);
+      border-radius: 18px;
     }
 
     /* Fallback narrow external window protection */
@@ -1370,14 +1468,81 @@
           <div class="thread-list" data-thread-list="_draw"></div>
         </div>
       </div>
+
+      <!-- TAB 3: LIVE REMOTE DEVICE SCREEN (USB PHYSICAL ADB + LIMRUN CLOUD ANDROID) -->
+      <div class="tab-pane" id="remotePane">
+        <div class="pane-inner">
+          <div class="remote-top-bar">
+            <div class="remote-sources">
+              <nav class="underline-tabs" id="remoteDeviceTabs"></nav>
+            </div>
+            <div class="remote-actions">
+              <button type="button" id="createLimrunBtn" class="btn" style="display:none;">+ Cloud</button>
+              <button type="button" id="deleteLimrunBtn" class="btn btn-danger" style="display:none;">Stop Cloud</button>
+              <button type="button" id="refreshRemoteBtn" class="icon-action-btn" aria-label="Refresh devices" title="Refresh devices">
+                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14.8 9A5.8 5.8 0 1 1 13.1 4.9" />
+                  <path d="M14.8 3.2V6.4H11.6" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="remote-stage-shell">
+            <div class="remote-stage" id="remoteStage">
+              <canvas id="usbMirrorCanvas"></canvas>
+              <img id="usbFallbackImg" alt="USB device screen" />
+              <video id="limrunVideo" autoplay playsinline muted></video>
+              <audio id="limrunAudio" autoplay></audio>
+              <div class="remote-overlay-msg" id="remoteOverlayMsg">Select a connected USB phone or launch LimRun Cloud</div>
+            </div>
+          </div>
+
+          <div class="anno-toolbar" id="remoteToolbar">
+            <div class="icon-tool-tabs" id="remoteHwTabs">
+              <!-- Back -->
+              <button type="button" data-hw-key="back" aria-label="Back" title="Back">
+                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M11.5 4.2L5.8 9L11.5 13.8V4.2Z" />
+                </svg>
+              </button>
+              <!-- Home -->
+              <button type="button" data-hw-key="home" aria-label="Home" title="Home">
+                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
+                  <circle cx="9" cy="9" r="4.6" />
+                </svg>
+              </button>
+              <!-- Recents -->
+              <button type="button" data-hw-key="recents" aria-label="Recents" title="Recents">
+                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
+                  <rect x="4.5" y="4.5" width="9" height="9" rx="1.8" />
+                </svg>
+              </button>
+              <!-- Wake / Power -->
+              <button type="button" data-hw-key="power" aria-label="Power / Wake" title="Power / Wake">
+                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
+                  <path d="M9 3.2V8.8" />
+                  <path d="M5.4 5.3A5.4 5.4 0 1 0 12.6 5.3" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <form class="draw-note-bar" id="remoteTextForm">
+            <input type="text" name="text" placeholder="Type text onto remote device…" autocomplete="off" />
+            <button type="submit" class="btn btn-primary">Type</button>
+          </form>
+        </div>
+      </div>
     </div>
   </div>
 
-  <!-- Thin Floating Liquid Glass Pill Tab Bar -->
+  <!-- Thin Floating Liquid Glass 3-Tab Pill Tab Bar -->
   <nav class="liquid-glass-dock" id="bottomGlassDock" data-active-tab="views" aria-label="View mode">
     <div class="liquid-glass-thumb"></div>
     <button type="button" data-main-tab="views" class="active">VIEWS</button>
     <button type="button" data-main-tab="draw">DRAW</button>
+    <button type="button" data-main-tab="remote">REMOTE</button>
   </nav>
 
   <div id="toast" class="toast"></div>
@@ -1734,6 +1899,8 @@
     const LOCAL_STORAGE_KEY = "aiclipstudio_journey_review_v2";
     const appState = {
       liveServer: false,
+      serverPort: 8787,
+      isSidecar: false,
       browserHost: "external",
       serverHostHint: "auto",
       userPaneMode: null,
@@ -1756,6 +1923,10 @@
       drawItems: [],
       drawUndoStack: [],
       selectedDrawId: null,
+      usbDevices: [],
+      limrunInstances: [],
+      limrunConfigured: false,
+      selectedRemoteKey: null,
       cognizance: [],
       steps: FALLBACK_STEPS,
       versions: {},
@@ -1805,11 +1976,19 @@
       return side === "proposed" && step.proposedFqn ? step.proposedFqn : step.currentFqn;
     }
 
+    function apiFetch(relPath, options = {}) {
+      const cleanPath = String(relPath).replace(/^\/+/, "");
+      if (window.sidecar && typeof window.sidecar.fetch === "function") {
+        return window.sidecar.fetch(cleanPath, options);
+      }
+      return fetch(cleanPath, options);
+    }
+
     function imageSrcFor(step, side) {
       const fqn = fqnFor(step, side);
       if (appState.liveServer) {
         const v = appState.versions[fqn] || Date.now();
-        return `/api/preview-image/${encodeURIComponent(fqn)}?v=${v}`;
+        return `api/preview-image/${encodeURIComponent(fqn)}?v=${v}`;
       }
       const suffix = side === "proposed" && step.proposedFqn ? "proposed" : "current";
       return `screens/${step.id}_${suffix}.png`;
@@ -1824,20 +2003,21 @@
       saveLocalFallback();
       if (appState.liveServer) {
         try {
-          await fetch("/api/annotations", {
+          await apiFetch("api/annotations", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ stepId, side, items })
           });
         } catch (_) {}
       }
+      syncSidecarComposerPin(stepId, side, items);
       refreshAnnotationViews(stepId);
     }
 
     async function ensureBoundsLoaded(fqn) {
       if (!appState.liveServer || !fqn || appState.boundsCache[fqn]) return appState.boundsCache[fqn] || null;
       try {
-        const res = await fetch(`/api/bounds/${encodeURIComponent(fqn)}`);
+        const res = await apiFetch(`api/bounds/${encodeURIComponent(fqn)}`);
         if (res.ok) {
           const data = await res.json();
           appState.boundsCache[fqn] = data;
@@ -2433,7 +2613,7 @@
       }
 
       try {
-        const res = await fetch(`/api/screens/${encodeURIComponent(step.id)}/comments`, {
+        const res = await apiFetch(`api/screens/${encodeURIComponent(step.id)}/comments`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2508,7 +2688,7 @@
           appState.comments[stepId] = (appState.comments[stepId] || []).filter(item => item.id !== c.id);
           saveLocalFallback();
           if (appState.liveServer) {
-            await fetch(`/api/screens/${encodeURIComponent(stepId)}/comments/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+            await apiFetch(`api/screens/${encodeURIComponent(stepId)}/comments/${encodeURIComponent(c.id)}`, { method: "DELETE" });
           }
           renderThreadForStep(stepId);
         });
@@ -2611,7 +2791,7 @@
         if (prev && prev === ver) continue;
         delete appState.boundsCache[fqn];
 
-        const nextUrl = `/api/preview-image/${encodeURIComponent(fqn)}?v=${ver}`;
+        const nextUrl = `api/preview-image/${encodeURIComponent(fqn)}?v=${ver}`;
         const imgs = document.querySelectorAll(`img.preview-img[data-fqn="${CSS.escape(fqn)}"]`);
         if (imgs.length > 0) changedCount += imgs.length;
         imgs.forEach((img) => {
@@ -2626,8 +2806,26 @@
       }
     }
 
+    function resolveEventSourceUrl() {
+      const proto = window.location.protocol;
+      if (proto === "http:" || proto === "https:") {
+        return new URL("api/events", window.location.href).toString();
+      }
+      return `http://127.0.0.1:${appState.serverPort || 8787}/api/events`;
+    }
+
+    function resolveUsbMirrorWsUrl() {
+      const proto = window.location.protocol;
+      if (proto === "http:" || proto === "https:") {
+        const u = new URL("api/remote/usb-ws", window.location.href);
+        u.protocol = proto === "https:" ? "wss:" : "ws:";
+        return u.toString();
+      }
+      return `ws://127.0.0.1:${appState.serverPort || 8787}/api/remote/usb-ws`;
+    }
+
     function connectLiveSse() {
-      const es = new EventSource("/api/events");
+      const es = new EventSource(resolveEventSourceUrl());
       es.onmessage = (msg) => {
         try {
           const data = JSON.parse(msg.data);
@@ -2668,6 +2866,10 @@
             }
             renderCognizanceUI();
             showToast(`Loaded ${appState.projectName || "Android project"}`);
+          } else if (data.type === "theme_updated" && data.cssVariables) {
+            applyThemeVariablesMap(data.cssVariables, data.theme, false);
+          } else if (data.type === "remote_devices_changed") {
+            refreshRemoteDevices();
           }
         } catch (_) {}
       };
@@ -2773,7 +2975,7 @@
         showToast("Start live server to switch Android projects");
         return;
       }
-      const res = await fetch("/api/project", {
+      const res = await apiFetch("api/project", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectDir: nextDir.trim() })
@@ -2799,17 +3001,23 @@
     // ========================================================================
 
     function setMainTab(tab) {
-      appState.mainTab = tab === "draw" ? "draw" : "views";
+      appState.mainTab = (tab === "draw" || tab === "remote") ? tab : "views";
       const track = document.getElementById("viewportTrack");
       const dock = document.getElementById("bottomGlassDock");
       const navRow = document.getElementById("viewsNavRow");
       track.classList.toggle("tab-draw", appState.mainTab === "draw");
+      track.classList.toggle("tab-remote", appState.mainTab === "remote");
       dock.dataset.activeTab = appState.mainTab;
       dock.querySelectorAll("button[data-main-tab]").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.mainTab === appState.mainTab);
       });
-      navRow.style.display = appState.mainTab === "draw" ? "none" : "flex";
+      navRow.style.display = appState.mainTab === "views" ? "flex" : "none";
       window.scrollTo({ top: 0, behavior: "instant" });
+      if (appState.mainTab === "remote") {
+        refreshRemoteDevices(true);
+      } else {
+        stopActiveRemoteStreams();
+      }
     }
 
     document.getElementById("bottomGlassDock").querySelectorAll("button[data-main-tab]").forEach(btn => {
@@ -2827,7 +3035,7 @@
       saveLocalFallback();
       if (appState.liveServer) {
         try {
-          await fetch("/api/draw", {
+          await apiFetch("api/draw", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ items: appState.drawItems })
@@ -3110,7 +3318,7 @@
         showToast("Saved sketch note locally");
         return;
       }
-      const res = await fetch("/api/screens/_draw/comments", {
+      const res = await apiFetch("api/screens/_draw/comments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -3169,9 +3377,686 @@
 
     document.getElementById("cancelAgentBtn").addEventListener("click", async () => {
       if (!appState.liveServer) return;
-      await fetch("/api/agent/cancel", { method: "POST" });
+      await apiFetch("api/agent/cancel", { method: "POST" });
       showToast("Stopping active Antigravity turn…");
     });
+
+    // ========================================================================
+    // Universal Host Bridge: Live Antigravity Theme Sync + Composer Pins
+    // ========================================================================
+
+    const THEME_SESSION_KEY = "human_review_host_theme_v1";
+
+    function detectComputedThemePolarity() {
+      const body = document.body;
+      if (body) {
+        if (body.classList.contains("vscode-light") || body.classList.contains("vscode-high-contrast-light")) return "light";
+        if (body.classList.contains("vscode-dark") || body.classList.contains("vscode-high-contrast")) return "dark";
+      }
+      const probe = document.createElement("div");
+      probe.style.cssText = "position:absolute;width:0;height:0;visibility:hidden;background-color:var(--bg)";
+      (document.body || document.documentElement).appendChild(probe);
+      let rgb = "";
+      try {
+        rgb = getComputedStyle(probe).backgroundColor || "";
+      } finally {
+        probe.remove();
+      }
+      const m = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/.exec(rgb);
+      if (m) {
+        const lin = (c) => {
+          const s = Number(c) / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        const lum = 0.2126 * lin(m[1]) + 0.7152 * lin(m[2]) + 0.0722 * lin(m[3]);
+        return lum > 0.179 ? "light" : "dark";
+      }
+      return "dark";
+    }
+
+    function applyThemeVariablesMap(varsObj, explicitTheme = null, pushToServer = false) {
+      const root = document.documentElement;
+      const clean = {};
+      if (varsObj && typeof varsObj === "object") {
+        for (const [k, v] of Object.entries(varsObj)) {
+          if (/^--[A-Za-z0-9_-]+$/.test(k) && typeof v === "string") {
+            root.style.setProperty(k, v);
+            clean[k] = v;
+          }
+        }
+      }
+      const polarity = explicitTheme === "light" || explicitTheme === "dark"
+        ? explicitTheme
+        : detectComputedThemePolarity();
+      root.dataset.theme = polarity;
+      root.style.colorScheme = polarity;
+      try {
+        if (Object.keys(clean).length) {
+          sessionStorage.setItem(THEME_SESSION_KEY, JSON.stringify({ theme: polarity, cssVariables: clean }));
+        }
+      } catch (_) {}
+      if (pushToServer && appState.liveServer && Object.keys(clean).length) {
+        apiFetch("api/theme", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ theme: polarity, cssVariables: clean })
+        }).catch(() => {});
+      }
+    }
+
+    function syncSidecarComposerPin(stepId, side, items) {
+      if (!window.sidecar || !window.sidecar.ui || typeof window.sidecar.ui.addArtifactComment !== "function") return;
+      const step = appState.steps.find(s => s.id === stepId);
+      if (!step) return;
+      const pinId = `hrp_${stepId}_${side}`;
+      if (!items || !items.length) {
+        window.sidecar.ui.removeArtifactComment(pinId);
+        return;
+      }
+      const summary = items.map((a, idx) =>
+        a.kind === "arrow"
+          ? `${idx + 1}. Arrow to (${a.x2}%,${a.y2}%)${a.hit ? ` [${a.hit}]` : ""}${a.text ? `: "${a.text}"` : ""}`
+          : `${idx + 1}. Text at (${a.x}%,${a.y}%)${a.hit ? ` [${a.hit}]` : ""}: "${a.text}"`
+      ).join("\n");
+      const fileUri = appState.projectDir && step.sourceFile
+        ? `file://${appState.projectDir}/${step.sourceFile}`
+        : `file://${step.sourceFile || step.id}`;
+      window.sidecar.ui.addArtifactComment({
+        id: pinId,
+        uri: fileUri,
+        pageTitle: `${step.step}. ${step.shortTitle} (${side})`,
+        selection: summary,
+        comment: `Annotations on ${step.title} (${side})`,
+        sidecarViewLink: "sidecar://human-review-panel/panel/"
+      });
+    }
+
+    (function initAntigravityHostBridge() {
+      try {
+        const cached = sessionStorage.getItem(THEME_SESSION_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          applyThemeVariablesMap(parsed.cssVariables || {}, parsed.theme || null, false);
+        }
+      } catch (_) {}
+
+      window.addEventListener("message", (ev) => {
+        const d = ev.data;
+        if (!d || typeof d !== "object") return;
+        // 1. Official Antigravity Sidecar theme-change message
+        if (d.type === "theme-change" && d.payload && d.payload.cssVariables) {
+          applyThemeVariablesMap(d.payload.cssVariables, null, true);
+        }
+        // 2. MCP Apps JSON-RPC ui/notifications/host-context-changed
+        if (d.jsonrpc === "2.0" && d.method === "ui/notifications/host-context-changed" && d.params) {
+          const vars = (d.params.styles && d.params.styles.variables) || {};
+          applyThemeVariablesMap(vars, d.params.theme || null, true);
+        }
+        // 3. Antigravity workspace-change auto-follow
+        if (d.type === "workspace-change" && d.payload && Array.isArray(d.payload.workspaceUris)) {
+          handleWorkspaceUrisChanged(d.payload.workspaceUris);
+        }
+      });
+
+      if (window.sidecar && typeof window.sidecar.onWorkspaceChange === "function") {
+        window.sidecar.onWorkspaceChange(handleWorkspaceUrisChanged);
+      }
+
+      // Observe preload.js direct inline style mutations on <html> / <body>
+      let themeRaf = 0;
+      const obs = new MutationObserver(() => {
+        if (themeRaf) return;
+        themeRaf = requestAnimationFrame(() => {
+          themeRaf = 0;
+          const polarity = detectComputedThemePolarity();
+          if (document.documentElement.dataset.theme !== polarity) {
+            document.documentElement.dataset.theme = polarity;
+            document.documentElement.style.colorScheme = polarity;
+          }
+        });
+      });
+      obs.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+    })();
+
+    async function handleWorkspaceUrisChanged(uris) {
+      if (!appState.liveServer || !Array.isArray(uris) || !uris.length) return;
+      const first = String(uris[0] || "");
+      if (!first.startsWith("file://")) return;
+      const dirPath = decodeURIComponent(first.replace(/^file:\/\//, ""));
+      if (!dirPath || dirPath === appState.projectDir) return;
+      try {
+        const res = await apiFetch("api/project", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectDir: dirPath })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          appState.projectName = data.projectName || "";
+          appState.projectDir = data.projectDir || "";
+          if (Array.isArray(data.steps) && data.steps.length) {
+            appState.steps = data.steps;
+            appState.selectedIndex = 0;
+            renderNavigationTabs();
+            renderDetailSections();
+          }
+          renderCognizanceUI();
+          if (window.sidecar?.ui?.setTabTitle) {
+            window.sidecar.ui.setTabTitle(`Human Review · ${appState.projectName}`);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // ========================================================================
+    // REMOTE Tab: 60 FPS WebCodecs USB Mirroring + LimRun Cloud Android WebRTC
+    // ========================================================================
+
+    let activeUsbWs = null;
+    let activeUsbDecoder = null;
+    let activeUsbFallbackTimer = null;
+    let activeUsbMeta = { width: 1080, height: 2400, displayOrientation: 0, displayOrientationCorrection: 0 };
+    let activeLimrunStream = null;
+    let limrunModulePromise = null;
+
+    function parseDeviceHubVideoPacket(buf) {
+      if (buf.byteLength < 44) return null;
+      const dv = new DataView(buf);
+      const pts = dv.getBigInt64(32, true);
+      const pktSize = dv.getInt32(40, true);
+      return {
+        header: {
+          displayId: dv.getInt32(0, true),
+          width: dv.getInt32(4, true),
+          height: dv.getInt32(8, true),
+          displayOrientation: dv.getUint8(12),
+          displayOrientationCorrection: dv.getUint8(13),
+          presentationTimestampUs: pts.toString(),
+        },
+        data: new Uint8Array(buf, 44, Math.min(pktSize, buf.byteLength - 44)),
+        isConfig: pts === 0n,
+      };
+    }
+
+    function createAvcWebCodecsPlayer(canvasEl, onFirstFrame, onDecodeError) {
+      if (typeof VideoDecoder === "undefined") {
+        onDecodeError(new Error("WebCodecs VideoDecoder unavailable"));
+        return null;
+      }
+      const ctx = canvasEl.getContext("2d");
+      let configured = false;
+      let gotFirst = false;
+
+      const extractNals = (arr) => {
+        const nals = [];
+        let start = -1;
+        for (let i = 2; i < arr.length; ) {
+          const idx = arr.indexOf(1, i);
+          if (idx === -1) break;
+          if (arr[idx - 1] === 0 && arr[idx - 2] === 0) {
+            const sc = (idx >= 3 && arr[idx - 3] === 0) ? idx - 3 : idx - 2;
+            if (start !== -1 && sc > start) {
+              const slice = arr.subarray(start, sc);
+              nals.push({ type: slice[0] & 31, data: slice });
+            }
+            start = idx + 1;
+            i = idx + 3;
+          } else {
+            i = idx + 1;
+          }
+        }
+        if (start !== -1 && start < arr.length) {
+          const slice = arr.subarray(start);
+          if (slice.length) nals.push({ type: slice[0] & 31, data: slice });
+        }
+        return nals;
+      };
+
+      const buildAvccConfig = (sps, pps) => {
+        const out = new Uint8Array(11 + sps.length + pps.length);
+        out[0] = 1; out[1] = sps[1]; out[2] = sps[2]; out[3] = sps[3];
+        out[4] = 0xff; out[5] = 0xe1;
+        out[6] = (sps.length >> 8) & 0xff; out[7] = sps.length & 0xff;
+        out.set(sps, 8);
+        let p = 8 + sps.length;
+        out[p++] = 1;
+        out[p++] = (pps.length >> 8) & 0xff; out[p++] = pps.length & 0xff;
+        out.set(pps, p);
+        return out;
+      };
+
+      const decoder = new VideoDecoder({
+        output: (frame) => {
+          if (canvasEl.width !== frame.displayWidth || canvasEl.height !== frame.displayHeight) {
+            canvasEl.width = frame.displayWidth;
+            canvasEl.height = frame.displayHeight;
+          }
+          ctx.drawImage(frame, 0, 0, canvasEl.width, canvasEl.height);
+          frame.close();
+          if (!gotFirst) {
+            gotFirst = true;
+            onFirstFrame();
+          }
+        },
+        error: (err) => onDecodeError(err),
+      });
+
+      return {
+        feed(pkt) {
+          if (pkt.isConfig) {
+            const nals = extractNals(pkt.data);
+            const sps = nals.find(n => n.type === 7)?.data;
+            const pps = nals.find(n => n.type === 8)?.data;
+            if (sps && pps) {
+              const hex = [sps[1], sps[2], sps[3]].map(b => b.toString(16).padStart(2, "0")).join("");
+              const desc = buildAvccConfig(sps, pps);
+              decoder.configure({ codec: `avc1.${hex}`, description: desc.buffer, optimizeForLatency: true });
+              configured = true;
+            }
+            return;
+          }
+          if (!configured) return;
+          activeUsbMeta = pkt.header;
+          const nals = extractNals(pkt.data);
+          let total = 0;
+          let isKey = false;
+          for (const n of nals) {
+            if (n.type === 5) isKey = true;
+            if (n.type !== 7 && n.type !== 8) total += 4 + n.data.length;
+          }
+          if (!total) return;
+          const avcc = new Uint8Array(total);
+          let off = 0;
+          for (const n of nals) {
+            if (n.type === 7 || n.type === 8) continue;
+            const len = n.data.length;
+            avcc[off] = (len >> 24) & 0xff;
+            avcc[off + 1] = (len >> 16) & 0xff;
+            avcc[off + 2] = (len >> 8) & 0xff;
+            avcc[off + 3] = len & 0xff;
+            avcc.set(n.data, off + 4);
+            off += 4 + len;
+          }
+          decoder.decode(new EncodedVideoChunk({
+            type: isKey ? "key" : "delta",
+            timestamp: Number(pkt.header.presentationTimestampUs) || 0,
+            data: avcc,
+          }));
+        },
+        destroy() {
+          try { decoder.close(); } catch (_) {}
+        }
+      };
+    }
+
+    function stopActiveRemoteStreams() {
+      if (activeUsbWs) {
+        try { activeUsbWs.close(); } catch (_) {}
+        activeUsbWs = null;
+      }
+      if (activeUsbDecoder) {
+        activeUsbDecoder.destroy();
+        activeUsbDecoder = null;
+      }
+      if (activeUsbFallbackTimer) {
+        clearInterval(activeUsbFallbackTimer);
+        activeUsbFallbackTimer = null;
+      }
+      if (activeLimrunStream) {
+        try { activeLimrunStream.dispose(); } catch (_) {}
+        activeLimrunStream = null;
+      }
+      document.getElementById("usbMirrorCanvas").classList.remove("visible");
+      document.getElementById("usbFallbackImg").classList.remove("visible");
+      document.getElementById("limrunVideo").classList.remove("visible");
+    }
+
+    function setRemoteOverlay(msg) {
+      const el = document.getElementById("remoteOverlayMsg");
+      el.textContent = msg || "";
+      el.style.display = msg ? "flex" : "none";
+    }
+
+    function allRemoteTargets() {
+      const list = [];
+      (appState.usbDevices || []).forEach(d => {
+        list.push({ key: `usb:${d.serial}`, kind: "usb", label: `${d.model}`, device: d });
+      });
+      (appState.limrunInstances || []).forEach(inst => {
+        list.push({ key: `limrun:${inst.id}`, kind: "limrun", label: inst.displayName || `Cloud (${inst.id.slice(-5)})`, instance: inst });
+      });
+      return list;
+    }
+
+    async function refreshRemoteDevices(autoConnect = false) {
+      if (!appState.liveServer) {
+        setRemoteOverlay("Open in Antigravity Side Panel or live server for USB & LimRun streaming");
+        return;
+      }
+      try {
+        const res = await apiFetch("api/remote/devices", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        appState.usbDevices = data.usbDevices || [];
+        appState.limrunInstances = data.limrunInstances || [];
+        appState.limrunConfigured = Boolean(data.limrunConfigured);
+      } catch (_) {}
+
+      const targets = allRemoteTargets();
+      if (!targets.find(t => t.key === appState.selectedRemoteKey)) {
+        appState.selectedRemoteKey = targets.length ? targets[0].key : null;
+      }
+      renderRemoteTabsAndControls(targets);
+      if (autoConnect && appState.mainTab === "remote" && appState.selectedRemoteKey) {
+        connectSelectedRemoteTarget();
+      } else if (!targets.length) {
+        stopActiveRemoteStreams();
+        setRemoteOverlay(appState.limrunConfigured
+          ? "Connect a USB phone or tap + Cloud to launch LimRun Android"
+          : "Connect an Android phone over USB (ADB)");
+      }
+    }
+
+    function renderRemoteTabsAndControls(targets) {
+      const nav = document.getElementById("remoteDeviceTabs");
+      nav.innerHTML = "";
+      targets.forEach(t => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.remoteKey = t.key;
+        btn.textContent = t.label;
+        if (t.key === appState.selectedRemoteKey) btn.classList.add("active");
+        btn.addEventListener("click", () => {
+          appState.selectedRemoteKey = t.key;
+          renderRemoteTabsAndControls(allRemoteTargets());
+          connectSelectedRemoteTarget();
+        });
+        nav.appendChild(btn);
+      });
+
+      const createBtn = document.getElementById("createLimrunBtn");
+      const deleteBtn = document.getElementById("deleteLimrunBtn");
+      const activeTarget = targets.find(t => t.key === appState.selectedRemoteKey);
+      createBtn.style.display = appState.limrunConfigured ? "inline-flex" : "none";
+      deleteBtn.style.display = (activeTarget && activeTarget.kind === "limrun") ? "inline-flex" : "none";
+    }
+
+    function startUsbFallbackPolling(serial) {
+      const img = document.getElementById("usbFallbackImg");
+      const tick = () => {
+        if (appState.mainTab !== "remote" || appState.selectedRemoteKey !== `usb:${serial}`) return;
+        const nextSrc = `api/remote/usb-screenshot/${encodeURIComponent(serial)}?t=${Date.now()}`;
+        const pre = new Image();
+        pre.onload = () => {
+          img.src = nextSrc;
+          img.classList.add("visible");
+          setRemoteOverlay("");
+        };
+        pre.src = nextSrc;
+      };
+      tick();
+      activeUsbFallbackTimer = setInterval(tick, 1300);
+    }
+
+    async function connectSelectedRemoteTarget() {
+      stopActiveRemoteStreams();
+      const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
+      if (!target) return;
+
+      if (target.kind === "usb") {
+        const serial = target.device.serial;
+        if (!target.device.online) {
+          setRemoteOverlay(`${target.label} is ${target.device.state} — unlock & authorize USB debugging`);
+          return;
+        }
+        setRemoteOverlay(`Connecting 60 FPS stream to ${target.label}…`);
+        const canvas = document.getElementById("usbMirrorCanvas");
+        let switchedToFallback = false;
+        const fallback = () => {
+          if (switchedToFallback) return;
+          switchedToFallback = true;
+          if (activeUsbDecoder) { activeUsbDecoder.destroy(); activeUsbDecoder = null; }
+          canvas.classList.remove("visible");
+          startUsbFallbackPolling(serial);
+        };
+
+        activeUsbDecoder = createAvcWebCodecsPlayer(
+          canvas,
+          () => {
+            canvas.classList.add("visible");
+            setRemoteOverlay("");
+          },
+          () => fallback()
+        );
+        if (!activeUsbDecoder) {
+          fallback();
+          return;
+        }
+
+        const ws = new WebSocket(resolveUsbMirrorWsUrl());
+        ws.binaryType = "arraybuffer";
+        activeUsbWs = ws;
+        ws.onopen = () => {
+          ws.send(JSON.stringify({ type: "connect", serial, codec: "avc" }));
+        };
+        ws.onmessage = (ev) => {
+          if (ev.data instanceof ArrayBuffer) {
+            const pkt = parseDeviceHubVideoPacket(ev.data);
+            if (pkt && activeUsbDecoder) activeUsbDecoder.feed(pkt);
+          } else if (typeof ev.data === "string") {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg.type === "error") fallback();
+            } catch (_) {}
+          }
+        };
+        ws.onerror = () => fallback();
+        ws.onclose = () => {
+          if (activeUsbWs === ws && !canvas.classList.contains("visible")) fallback();
+        };
+        return;
+      }
+
+      if (target.kind === "limrun") {
+        const inst = target.instance;
+        if (!inst.endpointWebSocketUrl || !inst.streamToken) {
+          setRemoteOverlay(`Waiting for LimRun stream endpoint (${inst.state})…`);
+          return;
+        }
+        setRemoteOverlay(`Connecting WebRTC stream to ${target.label}…`);
+        try {
+          if (!limrunModulePromise) {
+            limrunModulePromise = import("./vendor/limrun-core.mjs");
+          }
+          const { createDeviceStream } = await limrunModulePromise;
+          const videoEl = document.getElementById("limrunVideo");
+          const audioEl = document.getElementById("limrunAudio");
+          const stream = createDeviceStream({
+            url: inst.endpointWebSocketUrl,
+            token: inst.streamToken,
+            platform: "android",
+            speakerMuted: true,
+            onStateChange: (st) => {
+              if (st.videoReady) {
+                videoEl.classList.add("visible");
+                setRemoteOverlay("");
+              } else if (st.connection === "failed" || st.connection === "terminated") {
+                setRemoteOverlay(`LimRun stream ${st.connection}`);
+              }
+            }
+          });
+          activeLimrunStream = stream;
+          stream.attachVideo(videoEl, "primary");
+          stream.attachAudio(audioEl);
+          stream.start();
+        } catch (err) {
+          setRemoteOverlay(`LimRun stream error: ${err.message || err}`);
+        }
+      }
+    }
+
+    // Interactive pointer touch/drag forwarding on #remoteStage for BOTH USB & LimRun
+    (function wireRemoteTouchAndControls() {
+      const stage = document.getElementById("remoteStage");
+      let pointerDown = null;
+
+      function usbDeviceCoords(e) {
+        const canvas = document.getElementById("usbMirrorCanvas");
+        const img = document.getElementById("usbFallbackImg");
+        const el = canvas.classList.contains("visible") ? canvas : img;
+        const r = el.getBoundingClientRect();
+        const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+        const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+        const w = canvas.classList.contains("visible") ? (activeUsbMeta.width || canvas.width || 1080) : (img.naturalWidth || 1080);
+        const h = canvas.classList.contains("visible") ? (activeUsbMeta.height || canvas.height || 2400) : (img.naturalHeight || 2400);
+        return { x: Math.round(nx * w), y: Math.round(ny * h), nx, ny, rw: r.width, rh: r.height };
+      }
+
+      stage.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
+        if (!target) return;
+        stage.setPointerCapture(e.pointerId);
+        if (target.kind === "usb") {
+          const pt = usbDeviceCoords(e);
+          pointerDown = { kind: "usb", serial: target.device.serial, startX: pt.x, startY: pt.y, lastX: pt.x, lastY: pt.y, t0: Date.now() };
+          if (activeUsbWs && activeUsbWs.readyState === WebSocket.OPEN) {
+            activeUsbWs.send(JSON.stringify({ type: "motion", x: pt.x, y: pt.y, action: 0, displayId: 0, isMouse: false }));
+          }
+        } else if (target.kind === "limrun" && activeLimrunStream) {
+          const r = document.getElementById("limrunVideo").getBoundingClientRect();
+          pointerDown = { kind: "limrun" };
+          activeLimrunStream.sendTouch("begin", e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.pointerId);
+        }
+      });
+
+      stage.addEventListener("pointermove", (e) => {
+        if (!pointerDown) return;
+        if (pointerDown.kind === "usb") {
+          const pt = usbDeviceCoords(e);
+          pointerDown.lastX = pt.x;
+          pointerDown.lastY = pt.y;
+          if (activeUsbWs && activeUsbWs.readyState === WebSocket.OPEN) {
+            activeUsbWs.send(JSON.stringify({ type: "motion", x: pt.x, y: pt.y, action: 2, displayId: 0, isMouse: false }));
+          }
+        } else if (pointerDown.kind === "limrun" && activeLimrunStream) {
+          const r = document.getElementById("limrunVideo").getBoundingClientRect();
+          activeLimrunStream.sendTouch("move", e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.pointerId);
+        }
+      });
+
+      stage.addEventListener("pointerup", (e) => {
+        if (!pointerDown) return;
+        const finished = pointerDown;
+        pointerDown = null;
+        try { stage.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (finished.kind === "usb") {
+          if (activeUsbWs && activeUsbWs.readyState === WebSocket.OPEN) {
+            activeUsbWs.send(JSON.stringify({ type: "motion", x: finished.lastX, y: finished.lastY, action: 1, displayId: 0, isMouse: false }));
+          } else {
+            const dist = Math.hypot(finished.lastX - finished.startX, finished.lastY - finished.startY);
+            const payload = dist < 18
+              ? { kind: "tap", x1: finished.lastX, y1: finished.lastY }
+              : { kind: "swipe", x1: finished.startX, y1: finished.startY, x2: finished.lastX, y2: finished.lastY, durationMs: Math.max(80, Date.now() - finished.t0) };
+            apiFetch(`api/remote/usb-input/${encodeURIComponent(finished.serial)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            }).catch(() => {});
+          }
+        } else if (finished.kind === "limrun" && activeLimrunStream) {
+          const r = document.getElementById("limrunVideo").getBoundingClientRect();
+          activeLimrunStream.sendTouch("end", e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.pointerId);
+        }
+      });
+
+      document.getElementById("remoteHwTabs").querySelectorAll("button[data-hw-key]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const keyName = btn.dataset.hwKey;
+          const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
+          if (!target) return;
+          if (target.kind === "limrun" && activeLimrunStream) {
+            activeLimrunStream.pressButton(keyName);
+            return;
+          }
+          if (target.kind === "usb") {
+            const keyMap = { back: 4, home: 3, recents: 187, power: 26 };
+            const code = keyMap[keyName] || 4;
+            if (activeUsbWs && activeUsbWs.readyState === WebSocket.OPEN) {
+              activeUsbWs.send(JSON.stringify({ type: "key", keyCode: code, action: 0, metaState: 0, displayId: 0 }));
+              activeUsbWs.send(JSON.stringify({ type: "key", keyCode: code, action: 1, metaState: 0, displayId: 0 }));
+            } else {
+              apiFetch(`api/remote/usb-input/${encodeURIComponent(target.device.serial)}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ kind: "key", keyCode: code })
+              }).catch(() => {});
+            }
+          }
+        });
+      });
+
+      document.getElementById("remoteTextForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inp = e.target.querySelector('input[name="text"]');
+        const txt = inp.value;
+        if (!txt) return;
+        inp.value = "";
+        const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
+        if (!target) return;
+        if (target.kind === "limrun" && activeLimrunStream) {
+          activeLimrunStream.sendText(txt);
+        } else if (target.kind === "usb") {
+          if (activeUsbWs && activeUsbWs.readyState === WebSocket.OPEN) {
+            activeUsbWs.send(JSON.stringify({ type: "text", text: txt }));
+          } else {
+            await apiFetch(`api/remote/usb-input/${encodeURIComponent(target.device.serial)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ kind: "text", text: txt })
+            });
+          }
+        }
+      });
+
+      document.getElementById("refreshRemoteBtn").addEventListener("click", () => refreshRemoteDevices(true));
+
+      document.getElementById("createLimrunBtn").addEventListener("click", async () => {
+        const btn = document.getElementById("createLimrunBtn");
+        btn.disabled = true;
+        setRemoteOverlay("Provisioning LimRun Cloud Android 15…");
+        try {
+          const res = await apiFetch("api/remote/limrun/create", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ osVersion: "15", model: "phone" })
+          });
+          if (!res.ok) {
+            const errTxt = await res.text();
+            showToast(`LimRun failed: ${errTxt}`);
+            setRemoteOverlay(`LimRun error: ${errTxt}`);
+            return;
+          }
+          const data = await res.json();
+          if (data.instance && data.instance.id) {
+            appState.selectedRemoteKey = `limrun:${data.instance.id}`;
+          }
+          await refreshRemoteDevices(true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("deleteLimrunBtn").addEventListener("click", async () => {
+        const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
+        if (!target || target.kind !== "limrun") return;
+        stopActiveRemoteStreams();
+        setRemoteOverlay("Stopping LimRun Cloud Android…");
+        await apiFetch(`api/remote/limrun/${encodeURIComponent(target.instance.id)}`, { method: "DELETE" });
+        appState.selectedRemoteKey = null;
+        await refreshRemoteDevices(true);
+      });
+    })();
 
     // ========================================================================
     // Host Environment Detection: Antigravity Embedded Browser vs User Browser
@@ -3187,6 +4072,9 @@
         return "external";
       }
 
+      const proto = window.location.protocol;
+      if (proto !== "http:" && proto !== "https:") return "antigravity";
+      if (appState.isSidecar || typeof window.sidecar === "object") return "antigravity";
       const ua = navigator.userAgent || "";
       if (/\b(Antigravity|Electron|VSCode)\b/i.test(ua)) return "antigravity";
       if (window.acquireVsCodeApi || window.__ANTIGRAVITY__) return "antigravity";
@@ -3264,11 +4152,16 @@
     async function bootstrap() {
       loadLocalFallback();
       try {
-        const res = await fetch("/api/journey", { cache: "no-store" });
+        const res = await apiFetch("api/journey", { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
           appState.liveServer = Boolean(data.liveServer);
+          if (data.serverPort) appState.serverPort = Number(data.serverPort);
+          appState.isSidecar = Boolean(data.isSidecar);
           if (data.detectedHostHint) appState.serverHostHint = data.detectedHostHint;
+          if (data.syncedTheme && (!window.parent || window.parent === window)) {
+            applyThemeVariablesMap(data.syncedTheme.cssVariables || {}, data.syncedTheme.theme || null, false);
+          }
           appState.projectName = data.projectName || "";
           appState.projectDir = data.projectDir || "";
           appState.sidecarConnected = Boolean(data.sidecarConnected);

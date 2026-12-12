@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 import urllib.error
@@ -33,8 +34,10 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+import websockets
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from google.antigravity import Agent, Image, LiteRTAgentConfig, LocalAgentConfig, types
@@ -51,6 +54,14 @@ SCREENS_MIRROR_DIR = REVIEW_DIR / "screens"
 STATE_DIR = REPO_ROOT / "tools" / "journey-review" / "state"
 SNAPSHOTS_DIR = STATE_DIR / "snapshots"
 STATE_FILE = STATE_DIR / "review_state.json"
+VENDOR_DIR = REVIEW_DIR / "vendor"
+PLUGIN_RUNTIME_FILE = Path(
+    os.path.expanduser("~/.gemini/config/plugins/human-review-panel/runtime.json")
+)
+SERVER_LISTEN_PORT: int = int(
+    os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT") or os.environ.get("PORT") or "8787"
+)
+IS_SIDECAR_MODE: bool = bool(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT"))
 
 SIDECAR_CONVERSATION_ID = os.environ.get(
     "AGY_CONVERSATION_ID",
@@ -1829,11 +1840,378 @@ async def background_live_watcher() -> None:
 
 
 # ============================================================================
+# Antigravity Theme Sync + USB Physical ADB Mirror + LimRun Cloud Android API
+# ============================================================================
+
+def _load_env_key_from_files(var_name: str) -> str:
+    val = os.environ.get(var_name, "").strip()
+    if val:
+        return val
+    for candidate in (Path(os.path.expanduser("~/trap/.env")), REPO_ROOT / ".env"):
+        if not candidate.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            for raw in candidate.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == var_name:
+                    cleaned = v.strip().strip('"').strip("'")
+                    if cleaned:
+                        return cleaned
+    return ""
+
+
+def read_antigravity_ide_theme_fallback() -> dict[str, Any]:
+    """Reads persisted host CSS variables or detects light/dark from Antigravity's settings.json."""
+    saved = review_store.get("hostTheme")
+    if isinstance(saved, dict) and saved.get("cssVariables"):
+        return saved
+    settings_candidates = [
+        Path(os.path.expanduser("~/Library/Application Support/Antigravity/User/settings.json")),
+        Path(os.path.expanduser("~/.config/Antigravity/User/settings.json")),
+    ]
+    for sp in settings_candidates:
+        if sp.is_file():
+            with contextlib.suppress(Exception):
+                txt = sp.read_text(encoding="utf-8")
+                m = re.search(r'"workbench\.colorTheme"\s*:\s*"([^"]+)"', txt)
+                if m:
+                    theme_name = m.group(1)
+                    is_light = bool(re.search(r"\b(light|latte|day|dawn|alabaster)\b", theme_name, re.IGNORECASE))
+                    return {
+                        "theme": "light" if is_light else "dark",
+                        "themeName": theme_name,
+                        "cssVariables": {},
+                    }
+    return {"theme": "dark", "themeName": "Antigravity Dark", "cssVariables": {}}
+
+
+def list_physical_adb_devices() -> list[dict[str, Any]]:
+    """Lists real physical USB / Wi-Fi ADB Android devices (strictly excluding local emulators per Law 4)."""
+    adb_bin = shutil.which("adb") or "/opt/homebrew/bin/adb"
+    if not Path(adb_bin).is_file():
+        return []
+    try:
+        out = subprocess.check_output(
+            [adb_bin, "devices", "-l"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.5,
+        )
+    except Exception:
+        return []
+    devices: list[dict[str, Any]] = []
+    for raw in out.splitlines()[1:]:
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        serial, state = parts[0], parts[1]
+        if serial.startswith("emulator-"):
+            continue
+        meta: dict[str, str] = {}
+        for tok in parts[2:]:
+            if ":" in tok:
+                k, v = tok.split(":", 1)
+                meta[k] = v
+        model = meta.get("model", serial).replace("_", " ")
+        devices.append(
+            {
+                "kind": "usb",
+                "serial": serial,
+                "state": state,
+                "online": state == "device",
+                "model": model,
+                "product": meta.get("product", ""),
+                "transport": "usb" if "usb" in meta else "wifi",
+            }
+        )
+    return devices
+
+
+class DeviceHubMirrorBridge:
+    """Connects to or launches `android sidecar run device-hub` on loopback for 60 FPS WebCodecs USB mirroring."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._port: int | None = None
+
+    def _probe_port(self, port: int) -> bool:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=1.2) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    return data.get("status") == "ok"
+        except Exception:
+            return False
+        return False
+
+    def _discover_existing_port(self) -> int | None:
+        if self._port and self._probe_port(self._port):
+            return self._port
+        log_path = Path(
+            os.path.expanduser("~/.gemini/jetski/sidecar_data/android-cli/device-hub/logs/sidecar.log")
+        )
+        if log_path.is_file():
+            with contextlib.suppress(OSError):
+                tail = log_path.read_text(encoding="utf-8", errors="replace")[-8192:]
+                matches = re.findall(r"Device Hub listening on http://localhost:(\d+)", tail)
+                if matches:
+                    p = int(matches[-1])
+                    if self._probe_port(p):
+                        self._port = p
+                        return p
+        return None
+
+    def _find_android_cli(self) -> str | None:
+        found = shutil.which("android")
+        if found:
+            return found
+        fallback = Path(os.path.expanduser("~/.local/bin/android"))
+        return str(fallback) if fallback.is_file() else None
+
+    async def ensure_port(self) -> int:
+        existing = await asyncio.to_thread(self._discover_existing_port)
+        if existing:
+            return existing
+        async with self._lock:
+            existing = await asyncio.to_thread(self._discover_existing_port)
+            if existing:
+                return existing
+            android_bin = self._find_android_cli()
+            if not android_bin:
+                raise RuntimeError("Android CLI (`~/.local/bin/android`) is not installed for 60 FPS USB mirroring.")
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = int(s.getsockname()[1])
+            env = os.environ.copy()
+            env["ANTIGRAVITY_SIDECAR_WEB_PORT"] = str(port)
+            self._proc = subprocess.Popen(
+                [android_bin, "sidecar", "run", "device-hub"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                if await asyncio.to_thread(self._probe_port, port):
+                    self._port = port
+                    return port
+                await asyncio.sleep(0.25)
+            raise RuntimeError("Timed out starting Android Device Hub mirror sidecar.")
+
+    def shutdown(self) -> None:
+        if self._proc is not None:
+            with contextlib.suppress(Exception):
+                self._proc.terminate()
+                self._proc.wait(timeout=3)
+            self._proc = None
+            self._port = None
+
+
+device_hub_bridge = DeviceHubMirrorBridge()
+
+
+class LimrunCloudManager:
+    """Manages remote cloud Android instances via LimRun CLI/API without ever exposing LIM_API_KEY or admin token."""
+
+    def find_lim_cli(self) -> str | None:
+        found = shutil.which("lim")
+        if found:
+            return found
+        nvm_root = Path(os.path.expanduser("~/.nvm/versions/node"))
+        if nvm_root.is_dir():
+            candidates = sorted(nvm_root.glob("*/bin/lim"), reverse=True)
+            if candidates:
+                return str(candidates[0])
+        return None
+
+    def api_key(self) -> str:
+        return _load_env_key_from_files("LIM_API_KEY")
+
+    def is_configured(self) -> bool:
+        if not self.find_lim_cli():
+            return False
+        if self.api_key():
+            return True
+        cfg = Path(os.path.expanduser("~/.config/lim/config.json"))
+        return cfg.is_file()
+
+    def _env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        key = self.api_key()
+        if key:
+            env["LIM_API_KEY"] = key
+        lim_bin = self.find_lim_cli()
+        if lim_bin:
+            bin_dir = str(Path(lim_bin).parent)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        return env
+
+    def _sanitize_instance(self, inst: dict[str, Any]) -> dict[str, Any]:
+        meta = inst.get("metadata") or {}
+        spec = inst.get("spec") or {}
+        status = inst.get("status") or {}
+        inst_id = meta.get("id") or inst.get("id") or ""
+        api_url = status.get("apiUrl") or ""
+        ws_url = status.get("endpointWebSocketUrl") or ""
+        if not ws_url and api_url:
+            ws_url = re.sub(r"^http", "ws", api_url.rstrip("/")) + "/ws"
+        # Use restricted streamToken for browser WebRTC streaming; fall back to token only if streamToken omitted
+        stream_tok = status.get("streamToken") or status.get("token") or ""
+        return {
+            "kind": "limrun",
+            "id": inst_id,
+            "displayName": meta.get("displayName") or f"LimRun Android ({inst_id[-6:]})",
+            "state": status.get("state") or inst.get("state") or "unknown",
+            "region": spec.get("region") or "",
+            "endpointWebSocketUrl": ws_url,
+            "streamToken": stream_tok,
+            "signedStreamUrl": status.get("signedStreamUrl") or "",
+        }
+
+    def list_instances_sync(self) -> list[dict[str, Any]]:
+        lim_bin = self.find_lim_cli()
+        if not lim_bin or not self.is_configured():
+            return []
+        try:
+            out = subprocess.check_output(
+                [lim_bin, "android", "list", "--json", "--quiet"],
+                env=self._env(),
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=8.0,
+            ).strip()
+            if not out:
+                return []
+            raw_list = json.loads(out)
+            if not isinstance(raw_list, list):
+                return []
+            results: list[dict[str, Any]] = []
+            for item in raw_list:
+                if not isinstance(item, dict):
+                    continue
+                san = self._sanitize_instance(item)
+                if san["state"] in ("terminating", "terminated"):
+                    continue
+                # Fetch full get --json if list omitted streamToken/endpointWebSocketUrl
+                if san["id"] and (not san["endpointWebSocketUrl"] or not san["streamToken"]):
+                    full = self.get_instance_sync(san["id"])
+                    if full:
+                        san = full
+                results.append(san)
+            return results
+        except Exception as exc:
+            logger.warning("LimRun list failed: %s", exc)
+            return []
+
+    def get_instance_sync(self, instance_id: str) -> dict[str, Any] | None:
+        lim_bin = self.find_lim_cli()
+        if not lim_bin:
+            return None
+        try:
+            out = subprocess.check_output(
+                [lim_bin, "android", "get", instance_id, "--json", "--quiet", "--no-create"],
+                env=self._env(),
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=8.0,
+            ).strip()
+            return self._sanitize_instance(json.loads(out)) if out else None
+        except Exception:
+            return None
+
+    def create_instance_sync(self, os_version: str = "15", model: str = "phone") -> dict[str, Any]:
+        lim_bin = self.find_lim_cli()
+        if not lim_bin:
+            raise RuntimeError("`lim` CLI not found on this machine.")
+        if not self.is_configured():
+            raise RuntimeError("LIM_API_KEY is not configured in ~/trap/.env or environment.")
+        cmd = [
+            lim_bin,
+            "android",
+            "create",
+            "--no-open",
+            "--no-connect",
+            "--os-version",
+            os_version if os_version in ("14", "15") else "15",
+            "--model",
+            model if model in ("phone", "tablet") else "phone",
+            "--inactivity-timeout",
+            "15m",
+            "--display-name",
+            f"Human Review ({ACTIVE_PROJECT_DIR.name})",
+            "--label",
+            "app=human-review-panel",
+            "--reuse-if-exists",
+            "--json",
+            "--quiet",
+        ]
+        proc = subprocess.run(
+            cmd,
+            env=self._env(),
+            capture_output=True,
+            text=True,
+            timeout=90.0,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "lim android create failed").strip()
+            raise RuntimeError(err)
+        raw = json.loads(proc.stdout.strip())
+        return self._sanitize_instance(raw)
+
+    def delete_instance_sync(self, instance_id: str) -> None:
+        lim_bin = self.find_lim_cli()
+        if not lim_bin:
+            return
+        subprocess.run(
+            [lim_bin, "android", "delete", instance_id, "--quiet"],
+            env=self._env(),
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+
+
+limrun_manager = LimrunCloudManager()
+
+
+# ============================================================================
 # FastAPI Routes
 # ============================================================================
 
-app = FastAPI(title="AiClipStudio Compose Preview Journey & Antigravity Review")
+app = FastAPI(title="Universal Android Human Review Panel & Sidecar")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 _watcher_task: asyncio.Task[None] | None = None
+
+
+def _write_plugin_runtime_info() -> None:
+    with contextlib.suppress(OSError):
+        PLUGIN_RUNTIME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PLUGIN_RUNTIME_FILE.write_text(
+            json.dumps(
+                {
+                    "name": "human-review-panel",
+                    "url": f"http://127.0.0.1:{SERVER_LISTEN_PORT}",
+                    "port": SERVER_LISTEN_PORT,
+                    "pid": os.getpid(),
+                    "sidecar": IS_SIDECAR_MODE,
+                    "started_at": int(time.time() * 1000),
+                }
+            ),
+            encoding="utf-8",
+        )
 
 
 @app.on_event("startup")
@@ -1841,6 +2219,7 @@ async def _on_startup() -> None:
     global _watcher_task
     ensure_dirs()
     configure_active_project(ACTIVE_PROJECT_DIR)
+    _write_plugin_runtime_info()
     await asyncio.to_thread(mirror_static_screens)
     _watcher_task = asyncio.create_task(background_live_watcher())
 
@@ -1849,6 +2228,7 @@ async def _on_startup() -> None:
 async def _on_shutdown() -> None:
     if _watcher_task is not None:
         _watcher_task.cancel()
+    device_hub_bridge.shutdown()
     await agy_engine.shutdown()
 
 
@@ -1864,6 +2244,27 @@ class DrawCanvasPayload(BaseModel):
 
 class ProjectSwitchPayload(BaseModel):
     projectDir: str
+
+
+class HostThemeSyncPayload(BaseModel):
+    theme: str = "dark"
+    cssVariables: dict[str, str] = Field(default_factory=dict)
+
+
+class UsbAdbInputPayload(BaseModel):
+    kind: str  # "tap" | "swipe" | "key" | "text"
+    x1: int = 0
+    y1: int = 0
+    x2: int = 0
+    y2: int = 0
+    durationMs: int = 180
+    keyCode: int | str = 4
+    text: str = ""
+
+
+class LimrunCreatePayload(BaseModel):
+    osVersion: str = "15"
+    model: str = "phone"
 
 
 class CommentSubmitPayload(BaseModel):
@@ -1886,6 +2287,84 @@ async def serve_static_screen(filename: str) -> FileResponse:
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Screen image not found")
     return FileResponse(target, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/preload.js")
+async def serve_antigravity_sidecar_preload() -> Response:
+    """Serves Antigravity's official sidecar_sdk/preload.js when present (no-op outside Antigravity)."""
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or os.path.expanduser("~/.gemini/antigravity")
+    preload_path = Path(app_data) / "lib" / "node_modules" / "sidecar_sdk" / "preload.js"
+    if preload_path.is_file():
+        return Response(
+            content=preload_path.read_text(encoding="utf-8"),
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+    return Response(
+        content="/* standalone browser mode: sidecar_sdk preload not active */\n",
+        media_type="application/javascript; charset=utf-8",
+    )
+
+
+@app.post("/_sidecar/{action}")
+async def handle_antigravity_sidecar_agentapi(action: str, request: Request) -> JSONResponse:
+    """Implements official sidecar_sdk /_sidecar/* endpoints via ANTIGRAVITY_AGENTAPI_EXE."""
+    ui_tok = os.environ.get("ANTIGRAVITY_SIDECAR_UI_TOKEN")
+    if ui_tok:
+        provided = request.headers.get("x-sidecar-token") or request.query_params.get("token")
+        if provided != ui_tok:
+            raise HTTPException(status_code=401, detail="unauthorized")
+    body = await request.json() if await request.body() else {}
+    exe = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") or "agentapi"
+    prefix = ["agentapi"] if os.environ.get("ANTIGRAVITY_AGENTAPI_EXE") else []
+    env = os.environ.copy()
+    if body.get("projectId"):
+        env["ANTIGRAVITY_PROJECT_ID"] = str(body["projectId"])
+    if action == "send-message":
+        args = [*prefix, "send-message"]
+        if body.get("title"):
+            args.extend(["--title", str(body["title"])])
+        args.extend([str(body.get("conversationId") or ""), str(body.get("message") or "")])
+    elif action == "new-conversation":
+        args = [*prefix, "new-conversation", "--model", str(body.get("model") or "flash"), str(body.get("message") or "")]
+    elif action == "get-conversation-metadata":
+        args = [*prefix, "get-conversation-metadata", str(body.get("conversationId") or "")]
+    else:
+        raise HTTPException(status_code=404, detail=f"Unknown sidecar action {action}")
+    try:
+        out = await asyncio.to_thread(
+            subprocess.check_output,
+            [exe, *args],
+            env=env,
+            text=True,
+            timeout=15.0,
+        )
+        return JSONResponse(json.loads(out.strip()) if out.strip() else {})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@app.get("/vendor/{filename}")
+async def serve_vendor_module(filename: str) -> FileResponse:
+    if "/" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    target = VENDOR_DIR / filename
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Vendor asset not found")
+    return FileResponse(target, media_type="application/javascript; charset=utf-8")
+
+
+@app.get("/api/status")
+async def get_sidecar_status() -> JSONResponse:
+    return JSONResponse(
+        {
+            "status": "ok",
+            "port": SERVER_LISTEN_PORT,
+            "isSidecar": IS_SIDECAR_MODE,
+            "projectDir": str(ACTIVE_PROJECT_DIR),
+            "projectName": ACTIVE_PROJECT_DIR.name,
+        }
+    )
 
 
 @app.get("/api/preview-image/{fqn}")
@@ -1914,6 +2393,8 @@ async def serve_preview_bounds(fqn: str) -> JSONResponse:
 
 
 def detect_embedded_browser_from_request(request: Request) -> str:
+    if IS_SIDECAR_MODE:
+        return "antigravity"
     ua = request.headers.get("user-agent", "")
     sec_dest = request.headers.get("sec-fetch-dest", "").lower()
     sec_ch_ua = request.headers.get("sec-ch-ua", "")
@@ -1940,7 +2421,10 @@ async def get_journey_state(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "liveServer": True,
+            "serverPort": SERVER_LISTEN_PORT,
+            "isSidecar": IS_SIDECAR_MODE,
             "detectedHostHint": detect_embedded_browser_from_request(request),
+            "syncedTheme": read_antigravity_ide_theme_fallback(),
             "projectDir": str(ACTIVE_PROJECT_DIR),
             "projectName": ACTIVE_PROJECT_DIR.name,
             "gradleReference": ACTIVE_GRADLE_REFERENCE,
@@ -2112,6 +2596,168 @@ async def cancel_agent_turn() -> JSONResponse:
     return JSONResponse({"ok": True, "cancelled": cancelled})
 
 
+@app.get("/api/theme")
+async def get_synced_theme() -> JSONResponse:
+    return JSONResponse(read_antigravity_ide_theme_fallback())
+
+
+@app.put("/api/theme")
+async def save_synced_theme(payload: HostThemeSyncPayload) -> JSONResponse:
+    clean_vars = {
+        k: v
+        for k, v in (payload.cssVariables or {}).items()
+        if isinstance(k, str) and k.startswith("--") and isinstance(v, str) and len(v) <= 240
+    }
+    record = {
+        "theme": "light" if payload.theme == "light" else "dark",
+        "cssVariables": clean_vars,
+        "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    review_store["hostTheme"] = record
+    save_persisted_state(review_store)
+    await event_bus.publish("theme_updated", record)
+    return JSONResponse({"ok": True, "count": len(clean_vars), "theme": record["theme"]})
+
+
+@app.get("/api/remote/devices")
+async def get_remote_devices() -> JSONResponse:
+    usb_task = asyncio.to_thread(list_physical_adb_devices)
+    lim_task = asyncio.to_thread(limrun_manager.list_instances_sync)
+    usb_devices, lim_instances = await asyncio.gather(usb_task, lim_task)
+    return JSONResponse(
+        {
+            "usbDevices": usb_devices,
+            "limrunInstances": lim_instances,
+            "limrunConfigured": limrun_manager.is_configured(),
+        }
+    )
+
+
+@app.post("/api/remote/limrun/create")
+async def create_limrun_android_instance(payload: LimrunCreatePayload) -> JSONResponse:
+    try:
+        inst = await asyncio.to_thread(
+            limrun_manager.create_instance_sync,
+            payload.osVersion,
+            payload.model,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    await event_bus.publish("remote_devices_changed", {"created": inst["id"]})
+    return JSONResponse({"ok": True, "instance": inst})
+
+
+@app.delete("/api/remote/limrun/{instance_id}")
+async def delete_limrun_android_instance(instance_id: str) -> JSONResponse:
+    if not re.match(r"^[A-Za-z0-9_-]+$", instance_id):
+        raise HTTPException(status_code=400, detail="Invalid instance ID")
+    await asyncio.to_thread(limrun_manager.delete_instance_sync, instance_id)
+    await event_bus.publish("remote_devices_changed", {"deleted": instance_id})
+    return JSONResponse({"ok": True, "deleted": instance_id})
+
+
+@app.get("/api/remote/usb-screenshot/{serial}")
+async def capture_usb_device_screenshot(serial: str) -> Response:
+    if serial.startswith("emulator-") or not re.match(r"^[A-Za-z0-9._:-]+$", serial):
+        raise HTTPException(status_code=400, detail="Only physical ADB devices are permitted (Law 4)")
+    adb_bin = shutil.which("adb") or "/opt/homebrew/bin/adb"
+    try:
+        png_bytes = await asyncio.to_thread(
+            subprocess.check_output,
+            [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+            timeout=6.0,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"ADB screencap failed: {exc}") from exc
+    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/remote/usb-input/{serial}")
+async def send_usb_adb_input(serial: str, payload: UsbAdbInputPayload) -> JSONResponse:
+    if serial.startswith("emulator-") or not re.match(r"^[A-Za-z0-9._:-]+$", serial):
+        raise HTTPException(status_code=400, detail="Only physical ADB devices are permitted (Law 4)")
+    adb_bin = shutil.which("adb") or "/opt/homebrew/bin/adb"
+    if payload.kind == "tap":
+        cmd = [adb_bin, "-s", serial, "shell", "input", "tap", str(payload.x1), str(payload.y1)]
+    elif payload.kind == "swipe":
+        cmd = [
+            adb_bin,
+            "-s",
+            serial,
+            "shell",
+            "input",
+            "swipe",
+            str(payload.x1),
+            str(payload.y1),
+            str(payload.x2),
+            str(payload.y2),
+            str(max(40, payload.durationMs)),
+        ]
+    elif payload.kind == "key":
+        cmd = [adb_bin, "-s", serial, "shell", "input", "keyevent", str(payload.keyCode)]
+    elif payload.kind == "text":
+        escaped = payload.text.replace(" ", "%s").replace("'", "")
+        cmd = [adb_bin, "-s", serial, "shell", "input", "text", escaped]
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported input kind {payload.kind}")
+    await asyncio.to_thread(subprocess.run, cmd, capture_output=True, timeout=5.0)
+    return JSONResponse({"ok": True})
+
+
+@app.websocket("/api/remote/usb-ws")
+async def proxy_usb_device_mirror_ws(client_ws: WebSocket) -> None:
+    """Proxies 60 FPS WebCodecs H.264/AVC packets + touch/key control between browser and Android Device Hub."""
+    await client_ws.accept()
+    try:
+        dh_port = await device_hub_bridge.ensure_port()
+    except Exception as exc:
+        await client_ws.send_text(json.dumps({"type": "error", "message": str(exc)}))
+        await client_ws.close()
+        return
+
+    upstream_url = f"ws://127.0.0.1:{dh_port}/mirror/ws"
+    try:
+        async with websockets.connect(upstream_url, max_size=16 * 1024 * 1024) as upstream_ws:
+            async def client_to_upstream() -> None:
+                while True:
+                    msg = await client_ws.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+                    if msg.get("text") is not None:
+                        # Enforce Constitutional Law 4: reject any attempt to connect to a local emulator-* serial
+                        with contextlib.suppress(Exception):
+                            parsed = json.loads(msg["text"])
+                            if parsed.get("type") == "connect" and str(parsed.get("serial", "")).startswith("emulator-"):
+                                await client_ws.send_text(
+                                    json.dumps({"type": "error", "message": "Local emulators are prohibited (Law 4)."})
+                                )
+                                continue
+                        await upstream_ws.send(msg["text"])
+                    elif msg.get("bytes") is not None:
+                        await upstream_ws.send(msg["bytes"])
+
+            async def upstream_to_client() -> None:
+                async for packet in upstream_ws:
+                    if isinstance(packet, bytes):
+                        await client_ws.send_bytes(packet)
+                    else:
+                        await client_ws.send_text(packet)
+
+            t1 = asyncio.create_task(client_to_upstream())
+            t2 = asyncio.create_task(upstream_to_client())
+            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for p in pending:
+                p.cancel()
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            await client_ws.send_text(json.dumps({"type": "error", "message": f"USB mirror disconnected: {exc}"}))
+    finally:
+        with contextlib.suppress(Exception):
+            await client_ws.close()
+
+
 @app.get("/api/events")
 async def sse_events(request: Request) -> StreamingResponse:
     q = event_bus.subscribe()
@@ -2159,7 +2805,15 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Universal Android Compose Preview Human Review Panel")
     parser.add_argument("--project-dir", default=os.environ.get("ANDROID_PROJECT_DIR", str(REPO_ROOT)))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8787")))
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT") or os.environ.get("PORT") or "8787"),
+    )
+    parser.add_argument("--sidecar", action="store_true", help="Run as an Antigravity IDE side-pane UI sidecar")
     cli_args = parser.parse_args()
+    SERVER_LISTEN_PORT = cli_args.port
+    if cli_args.sidecar or os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT"):
+        IS_SIDECAR_MODE = True
     configure_active_project(Path(cli_args.project_dir))
     uvicorn.run(app, host="127.0.0.1", port=cli_args.port, log_level="info")
