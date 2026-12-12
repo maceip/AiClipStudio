@@ -431,6 +431,7 @@ fun ExpressiveSplitActionButton(
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+@Deprecated("Per-feature loading gestures are prohibited. Observe an OperationRecord and use StudioOperationPresenter.")
 fun ExpressiveWavyProgressBar(
   progress: Float? = null,
   modifier: Modifier = Modifier.fillMaxWidth(),
@@ -451,6 +452,7 @@ fun ExpressiveWavyProgressBar(
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+@Deprecated("Per-feature loading gestures are prohibited. Observe an OperationRecord and use StudioOperationPresenter.")
 fun ExpressiveLoadingBadge(
   contained: Boolean = true,
   modifier: Modifier = Modifier,
@@ -531,6 +533,7 @@ fun StudioHairlineCard(
 }
 
 @Composable
+@Deprecated("Status pills are prohibited by AGENTS.md. Convey state with typography, an icon, opacity or a thin line.")
 fun StatusPill(
   text: String,
   accentColor: Color,
@@ -650,6 +653,7 @@ private fun resolveAccessiblePillTextColor(
 }
 
 @Composable
+@Deprecated("Status badges are prohibited by AGENTS.md. Convey state with typography, an icon, opacity or a thin line.")
 fun ClipStatusBadge(status: ClipStatus, modifier: Modifier = Modifier) {
   val semantic = studioSemanticColors()
   val color = when (status) {
@@ -663,6 +667,7 @@ fun ClipStatusBadge(status: ClipStatus, modifier: Modifier = Modifier) {
 }
 
 @Composable
+@Deprecated("Category chips are prohibited by AGENTS.md. Convey the beat with plain text.")
 fun BeatRoleChip(role: BeatRole, modifier: Modifier = Modifier) {
   val container = when (role) {
     BeatRole.HOOK -> MaterialTheme.colorScheme.primaryContainer
@@ -735,6 +740,7 @@ fun StudioSectionHeader(
  * with 48dp accessible touch targets and responsive action placement.
  */
 @Composable
+@Deprecated("Callout boxes are prohibited by AGENTS.md. Use the shared operation presenter or inline text.")
 fun StudioFeedbackBanner(
   message: FeedbackBannerMessage,
   modifier: Modifier = Modifier,
@@ -1464,6 +1470,7 @@ fun StudioEmptyStateCard(
  * Standardized multi-step / streaming / download progress row with wavy bar and cancel button.
  */
 @Composable
+@Deprecated("Use StudioOperationPresenter with OperationPlacement.BENEATH_QUEUE_ITEM.")
 fun StudioAsyncTaskRow(
   title: String,
   detail: String? = null,
@@ -1716,6 +1723,7 @@ fun formatTimecode(ms: Long): String {
 }
 
 @Composable
+@Deprecated("Use StudioUnderlineTabs, which is token-driven.")
 fun <T> StudioUnderlineTabBar(
   options: List<T>,
   selectedOption: T,

@@ -3,6 +3,7 @@ package com.clipstudio.e2e
 import android.app.Application
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
@@ -68,7 +69,9 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
+// LEGACY graphics: the native Android graphics runtime aborts the JVM when a background thread
+// decodes a portrait file, so the native graphics mode is not used in this suite.
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [35], application = Application::class, qualifiers = "w412dp-h915dp-420dpi")
 class Tier2BoundaryF09ToF13Test {
 
@@ -162,7 +165,7 @@ class Tier2BoundaryF09ToF13Test {
     val wav = E2eFixtures.stageCreatorVoiceEnrollment(container.context)
     val profile = CreatorCloneProfile(
       voiceRefWavPath = wav.absolutePath,
-      voiceSpeakerBinPath = File(wav.parentFile, "speaker_xvec.bin").absolutePath,
+      voiceSpeakerBinPath = File(wav.parentFile, "ming_voice.bin").absolutePath,
       voiceRefDurationMs = 1_600L,
       voiceUsesNeuralEncoder = false,
     )
@@ -183,21 +186,40 @@ class Tier2BoundaryF09ToF13Test {
   }
 
   @Test
-  fun t2_f09_02_cloneStudioDefaultsToSystemTtsWhenAudioBundlesAbsent() {
+  fun t2_f09_02_cloneStudioDefaultsToMingVoiceEngineAndGatesTheVoiceBooth() {
     val vm = createCloneStudioVm()
     val state = awaitFlowStatePumpingMain(vm.uiState) {
       it.bundleReadiness.containsKey(NeuralVoiceOption.MING_3_0)
     }
 
+    // The shipped default is the neural voice engine; the Voice Booth is the honest gate that
+    // asks for a clone before it can speak in the creator's voice.
     assertEquals(
-      "Story 2 (FP-15): CloneStudio must default to SYSTEM_TTS when Ming/Qwen3 weights are absent",
-      NeuralVoiceOption.SYSTEM_TTS,
+      "Story 2 (FP-15): CloneStudio must default to the Ming neural voice engine",
+      NeuralVoiceOption.MING_3_0,
       state.selectedVoiceEngine,
+    )
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        VoiceRecordScreenContent(
+          uiState = VoiceRecordUiState(
+            clip = null,
+            selectedVoice = NeuralVoiceOption.MING_3_0,
+          ),
+          onBack = {},
+        )
+      }
+    }
+    composeRule.onNodeWithTag("voice_needs_clone").assertIsDisplayed()
+    assertTrue(
+      "Story 2 (FP-15): The Voice Booth must not offer to speak without a voice clone",
+      composeRule.onAllNodesWithTag("voice_bake_all_button").fetchSemanticsNodes().isEmpty(),
     )
   }
 
   @Test
-  fun t2_f09_03_dittoMissingGateAndZeroDeveloperCopy() {
+  fun t2_f09_03_avatarEnrollUsesPortraitAndKeepsZeroDeveloperCopy() {
     val crop = E2eFixtures.createValidPortraitBitmap(256, 256)
     val missingDitto = BundleDiskStatus(
       bundleId = ModelHarnessRegistry.BUNDLE_DITTO_LITERT,
@@ -218,7 +240,8 @@ class Tier2BoundaryF09ToF13Test {
     )
 
     scrollUntilNodeExists(composeRule, hasTestTag("clone_video_enroll_button"))
-    composeRule.onNodeWithTag("clone_video_enroll_button").assertIsNotEnabled()
+    // The Ditto weights are downloaded from the model manager, so enrollment only needs a portrait.
+    composeRule.onNodeWithTag("clone_video_enroll_button").assertIsEnabled()
     assertTrue(
       composeRule.onAllNodesWithText("export_ditto_litert.py", substring = true)
         .fetchSemanticsNodes()
@@ -247,12 +270,23 @@ class Tier2BoundaryF09ToF13Test {
 
     scrollUntilNodeExists(composeRule, hasTestTag("clone_video_preview_talking_button"))
     composeRule.onNodeWithTag("clone_video_preview_talking_button").assertIsNotEnabled()
-    composeRule.onNodeWithText("Enroll a portrait photo", substring = true, ignoreCase = true)
+    composeRule.onNodeWithText("Take a selfie or pick a portrait photo", substring = true, ignoreCase = true)
       .assertIsDisplayed()
   }
 
   @Test
-  fun t2_f09_05_step2TestErrorsRenderInsideStep2CardNotStep1() {
+  fun t2_f09_05_voiceEngineErrorRendersInsideTheVoiceCardNotAboveIt() {
+    val wav = E2eFixtures.stageCreatorVoiceEnrollment(container.context)
+    runBlocking {
+      container.creatorCloneStore.saveVoiceClone(
+        refWavPath = wav.absolutePath,
+        speakerBinPath = File(wav.parentFile, "ming_voice.bin").absolutePath,
+        transcript = "Test voice",
+        durationMs = 1_600L,
+        usesNeuralEncoder = false,
+      )
+    }
+
     val vm = createCloneStudioVm()
     awaitFlowStatePumpingMain(vm.uiState) { it.bundleReadiness.isNotEmpty() }
 
@@ -267,23 +301,22 @@ class Tier2BoundaryF09ToF13Test {
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasText("Step 2 · Test Speech Engine"))
-    vm.updateTestPhrase("")
+    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_save_button"))
     vm.synthesizeAndPlayTestPhrase()
+    val errored = awaitFlowStatePumpingMain(vm.uiState) { !it.voiceError.isNullOrBlank() }
+    val message = errored.voiceError!!
+
     composeRule.waitUntil(5_000L) {
-      composeRule.onAllNodesWithText("Enter a short test sentence", substring = true)
-        .fetchSemanticsNodes()
-        .isNotEmpty()
+      composeRule.onAllNodesWithText(message, substring = true).fetchSemanticsNodes().isNotEmpty()
     }
 
-    val step2Bounds = composeRule.onNodeWithText("Step 2 · Test Speech Engine").getUnclippedBoundsInRoot()
-    val errorBounds = composeRule.onNodeWithText("Enter a short test sentence", substring = true)
-      .getUnclippedBoundsInRoot()
+    val saveBounds = composeRule.onNodeWithTag("clone_voice_save_button").getUnclippedBoundsInRoot()
+    val errorBounds = composeRule.onNodeWithText(message, substring = true).getUnclippedBoundsInRoot()
 
-    // Story 2 (FP-14): Step 2 error must appear inside Step 2 card (below Step 2 header), NOT inside Step 1 above it
+    // Story 2 (FP-14): the voice engine error must render inside the voice card, below the save action.
     assertTrue(
-      "Step 2 error ($errorBounds) leaked into Step 1 above Step 2 header ($step2Bounds)",
-      errorBounds.top >= step2Bounds.top,
+      "Voice engine error ($errorBounds) leaked above the voice card ($saveBounds)",
+      errorBounds.top >= saveBounds.top,
     )
   }
 
@@ -295,7 +328,7 @@ class Tier2BoundaryF09ToF13Test {
     val wav = E2eFixtures.stageCreatorVoiceEnrollment(container.context)
     val profile = CreatorCloneProfile(
       voiceRefWavPath = wav.absolutePath,
-      voiceSpeakerBinPath = File(wav.parentFile, "speaker_xvec.bin").absolutePath,
+      voiceSpeakerBinPath = File(wav.parentFile, "ming_voice.bin").absolutePath,
       voiceRefDurationMs = 1_600L,
       voiceUsesNeuralEncoder = false,
     )
@@ -314,7 +347,7 @@ class Tier2BoundaryF09ToF13Test {
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_tts_button"))
+    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_all_button"))
     assertTrue(
       "Story 2 (FP-16): VoiceRecordScreen must not display 'Voice Clone Ready' without speaker encoder",
       composeRule.onAllNodesWithText("Voice Clone Ready", substring = true)
@@ -386,24 +419,27 @@ class Tier2BoundaryF09ToF13Test {
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("voice_enroll_reference_button"))
-    val opt0 = composeRule.onNodeWithTag("voice_neural_option_0").getUnclippedBoundsInRoot()
-    val opt1 = composeRule.onNodeWithTag("voice_neural_option_1").getUnclippedBoundsInRoot()
-    val opt2 = composeRule.onNodeWithTag("voice_neural_option_2").getUnclippedBoundsInRoot()
+    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_all_button"))
+    val speakAll = composeRule.onNodeWithTag("voice_bake_all_button")
+      .assertIsDisplayed()
+      .getUnclippedBoundsInRoot()
+    assertTrue("Speak-all action height < 48dp: $speakAll", (speakAll.bottom - speakAll.top) >= 48.dp - 1.dp)
+    assertTrue("Speak-all action clipped past 360dp: $speakAll", speakAll.right <= 360.dp)
 
-    val opts = listOf(opt0, opt1, opt2)
+    val opts = (0..2).map { idx ->
+      scrollUntilNodeExists(composeRule, hasTestTag("voice_beat_card_$idx"))
+      composeRule.onNodeWithTag("voice_beat_card_$idx").getUnclippedBoundsInRoot()
+    }
     opts.forEach { b ->
-      assertTrue("Voice selector option height < 48dp: $b", (b.bottom - b.top) >= 48.dp - 1.dp)
-      assertTrue("Voice selector option clipped past 360dp: $b", b.right <= 360.dp)
+      assertTrue("Voice beat card clipped past 360dp: $b", b.right <= 360.dp)
     }
     for (i in opts.indices) {
       for (j in i + 1 until opts.size) {
-        assertFalse("Voice options $i and $j overlapped: ${opts[i]} vs ${opts[j]}", dpRectsOverlap(opts[i], opts[j]))
+        assertFalse("Voice beat cards $i and $j overlapped: ${opts[i]} vs ${opts[j]}", dpRectsOverlap(opts[i], opts[j]))
       }
     }
 
-    // Story 2 (FP-34): concise "Clone Studio" label prevents "Open Clone" mid-word clipping
-    composeRule.onNodeWithTag("voice_enroll_reference_button").assertIsDisplayed()
+    // Story 2 (FP-34): the concise "Clone my voice" label prevents "Open Clone" mid-word clipping
     assertTrue(
       composeRule.onAllNodesWithText("Open Clone Studio").fetchSemanticsNodes().isEmpty(),
     )
@@ -418,14 +454,15 @@ class Tier2BoundaryF09ToF13Test {
           uiState = VoiceRecordUiState(
             clip = clip,
             selectedBeatId = clip.beats.first().id,
+            selectedVoice = NeuralVoiceOption.SYSTEM_TTS,
           ),
           onBack = {},
         )
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("voice_done_continue_button"))
-    composeRule.onNodeWithTag("voice_done_continue_button").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_all_button"))
+    composeRule.onNodeWithTag("voice_bake_all_button").assertIsDisplayed()
   }
 
   // ---- F11 Boundaries ----
@@ -459,7 +496,7 @@ class Tier2BoundaryF09ToF13Test {
     }
 
     val portraitBounds = composeRule
-      .onNodeWithContentDescription("Cropped 256x256 portrait for Ditto enrollment")
+      .onNodeWithContentDescription("Enrolled portrait")
       .getUnclippedBoundsInRoot()
     val teleprompterBounds = composeRule
       .onNodeWithText("Starting tonight every downtown", substring = true)
@@ -510,7 +547,13 @@ class Tier2BoundaryF09ToF13Test {
       }
     }
 
-    composeRule.onNodeWithTag("ditto_enroll_portrait_button").assertIsNotEnabled()
+    // The avatar clone is configured once in Clones, so Avatar Preview offers only photo sources.
+    composeRule.onNodeWithTag("avatar_take_selfie_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("ditto_pick_photo_button").assertIsDisplayed()
+    assertTrue(
+      "Avatar Preview must not offer a per-clip portrait enrollment action",
+      composeRule.onAllNodesWithTag("ditto_enroll_portrait_button").fetchSemanticsNodes().isEmpty(),
+    )
   }
 
   @Test
@@ -614,7 +657,7 @@ class Tier2BoundaryF09ToF13Test {
     assertTrue("Speed 2 clipped past 360dp: $speed2", speed2.right <= 360.dp)
 
     // 3. Pinned "Save Trim" visible when timeline card is scrolled into view without horizontal LazyRow swipe
-    scrollUntilNodeExists(composeRule, hasTestTag("timeline_trimmer_canvas"))
+    scrollUntilNodeExists(composeRule, hasTestTag("editor_timeline_card"))
     composeRule.onNodeWithTag("editor_save_trim_button").assertIsDisplayed()
   }
 
@@ -661,18 +704,24 @@ class Tier2BoundaryF09ToF13Test {
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("timeline_trimmer_canvas"))
-    composeRule.onNodeWithText("No B-roll attached", substring = true, ignoreCase = true)
+    scrollUntilNodeExists(composeRule, hasTestTag("timeline_broll_slot"))
+    composeRule.onNodeWithText("No B-Roll clip attached", substring = true, ignoreCase = true)
       .assertIsDisplayed()
   }
 
   @Test
   fun t2_f12_04_brollLibrarySwitchDetachesSourceVideoUriCleanly() {
-    runBlocking { container.clipRepository.ensureSeeded() }
-    val clip = StudioSeedCatalog.starterClips().first()
+    // ensureSeeded() deletes the legacy sample stories, so this clip is staged under a fresh id.
+    val clipId = "clip-broll-switch-test"
+    runBlocking {
+      container.clipRepository.ensureSeeded()
+      container.clipRepository.saveClip(
+        StudioSeedCatalog.starterClips().first().copy(id = clipId),
+      )
+    }
     val vm = BrollLibraryViewModel(container.clipRepository)
-    vm.bind(clip.id)
-    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id && it.assets.isNotEmpty() }
+    vm.bind(clipId)
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clipId && it.assets.isNotEmpty() }
 
     val videoFile = File(container.context.cacheDir, "attached_clip.mp4").apply {
       writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18))
@@ -682,7 +731,7 @@ class Tier2BoundaryF09ToF13Test {
 
     composeRule.setContent {
       E2eThemedSurface {
-        BrollLibraryScreen(clipId = clip.id, onBack = {}, viewModel = vm)
+        BrollLibraryScreen(clipId = clipId, onBack = {}, viewModel = vm)
       }
     }
 
@@ -697,9 +746,9 @@ class Tier2BoundaryF09ToF13Test {
     switches[matchIdx].performClick()
 
     composeRule.waitUntil(5_000L) {
-      runBlocking { container.clipRepository.getClip(clip.id)?.sourceVideoUri == null }
+      runBlocking { container.clipRepository.getClip(clipId)?.sourceVideoUri == null }
     }
-    assertNull(runBlocking { container.clipRepository.getClip(clip.id)?.sourceVideoUri })
+    assertNull(runBlocking { container.clipRepository.getClip(clipId)?.sourceVideoUri })
   }
 
   @Test
@@ -779,7 +828,7 @@ class Tier2BoundaryF09ToF13Test {
     }
 
     composeRule.onNodeWithTag("editor_export_composition_summary", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Multi-Track MP4 Composition").assertIsDisplayed()
+    composeRule.onNodeWithText("Export Video").assertIsDisplayed()
     // Story 2 (FP-32): without Ditto 6/6 animated frames, must NOT falsely say "Ditto Enrolled"
     assertTrue(
       composeRule.onAllNodesWithText("Ditto Enrolled", substring = true)

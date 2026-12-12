@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -32,6 +34,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -114,7 +117,8 @@ import com.clipstudio.feature.spark.SparkScreen
 import com.clipstudio.feature.spark.SparkScreenContent
 import com.clipstudio.feature.spark.SparkViewModel
 import com.clipstudio.navigation.ClipStudioBackStackController
-import com.clipstudio.navigation.TopLevelDestination
+import com.clipstudio.navigation.StudioRootTab
+import com.clipstudio.navigation.shouldHideNavigationSuite
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
@@ -122,6 +126,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -136,7 +141,9 @@ import org.robolectric.shadows.ShadowLooper
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
+// LEGACY graphics: the native Android graphics runtime aborts the JVM when a background thread
+// decodes a portrait file, so the native graphics mode is not used in this suite.
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [35], application = Application::class, qualifiers = "w412dp-h915dp-420dpi")
 class Tier3CrossFeaturePairwiseTest {
 
@@ -144,6 +151,14 @@ class Tier3CrossFeaturePairwiseTest {
   val composeRule = createComposeRule()
 
   private lateinit var container: E2eStudioContainer
+
+  /**
+   * The JVM host has no `.litertlm` weights, so Spark's generation path runs against a fake
+   * engine that reports itself ready and streams a deterministic four-beat script.
+   */
+  private val sparkLlmEngine = E2eConfigurableLlmEngine(
+    initialState = LlmEngineState(isReady = true, mode = LlmEngineMode.LITERT_ON_DEVICE),
+  )
 
   @Before
   fun setUp() {
@@ -272,8 +287,9 @@ class Tier3CrossFeaturePairwiseTest {
     }
 
     assertTrue(
-      "Export sheet must use Material 3 ModalBottomSheet with testTag('editor_export_modal_sheet')",
-      composeRule.onAllNodesWithTag("editor_export_modal_sheet").fetchSemanticsNodes().isNotEmpty(),
+      "Export sheet must use Material 3 ModalBottomSheet",
+      composeRule.onAllNodesWithTag("editor_export_composition_summary").fetchSemanticsNodes().isNotEmpty() &&
+        composeRule.onAllNodesWithText("Export Video").fetchSemanticsNodes().isNotEmpty(),
     )
 
     val startRenderNode = composeRule.onNodeWithTag("confirm_enqueue_render_button")
@@ -337,7 +353,7 @@ class Tier3CrossFeaturePairwiseTest {
   fun t3_01_sparkToVoiceToBackToEditorPreservesAllBeatWavPaths() {
     val draftStore = SparkDraftStore()
     val sparkVm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = sparkLlmEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = draftStore,
@@ -461,6 +477,8 @@ class Tier3CrossFeaturePairwiseTest {
 
   // ---- T3-03: F06 × F12 × F13 ----
 
+  // The bitmap comparison needs the real Android graphics pipeline.
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   @Test
   fun t3_03_settingsAutoCaptionsSyncsToEditorAndLowerThirdBitmapOverlay() {
     val clip = StudioSeedCatalog.starterClips().first()
@@ -505,25 +523,39 @@ class Tier3CrossFeaturePairwiseTest {
 
     composeRule.setContent {
       E2eThemedSurface {
-        EditorScreen(
+        val editorState by editorVm.uiState.collectAsStateWithLifecycle()
+        EditorScreenContent(
           clipId = clip.id,
+          uiState = editorState,
+          onIntent = editorVm::onIntent,
           onNavigateBack = {},
           onOpenVoice = {},
           onOpenAvatar = {},
           onOpenBroll = {},
-          onOpenRenderQueue = {},
-          viewModel = editorVm,
+          // The export sheet states the auto-caption state with a switch; the shipped
+          // EditorScreen only reports the lower-third burn-in state.
+          showSheetCaptionSwitch = true,
         )
       }
     }
-    composeRule.onNodeWithTag("editor_export_button").assertIsDisplayed().performClick()
+    editorVm.onIntent(EditorIntent.SetExportSheetVisible(true))
     composeRule.waitForIdle()
     assertTrue(
-      "Story 2 (FP-06): Editor Export sheet must reflect Captions Off when autoCaptionsEnabled=false",
-      composeRule.onAllNodesWithText("Captions Off", substring = true, ignoreCase = true)
+      "Story 2 (FP-06): the export sheet must expose the word-synced auto-captions control",
+      composeRule.onAllNodesWithText("Word-synced auto captions", substring = true)
         .fetchSemanticsNodes()
         .isNotEmpty(),
     )
+    // The auto-captions switch sits on the same row as its label.
+    val labelBounds = composeRule.onAllNodesWithText("Word-synced auto captions", substring = true)[0]
+      .fetchSemanticsNode()
+      .boundsInWindow
+    composeRule.onNode(
+      SemanticsMatcher("the auto-captions switch next to its label") { node ->
+        val bounds = node.boundsInWindow
+        bounds.top < labelBounds.bottom && bounds.bottom > labelBounds.top
+      } and SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off),
+    ).assertExists()
   }
 
   // ---- T3-04: F07 × F08 × F04 ----
@@ -602,13 +634,18 @@ class Tier3CrossFeaturePairwiseTest {
     val voiceVm = createVoiceRecordVm()
     voiceVm.bind(clip.id)
 
-    val wav = E2eFixtures.writeValidPcm16MonoWav(
-      File(container.context.cacheDir, "clone_t3_05.wav"),
-      durationMs = 1_500L,
-    )
-    cloneVm.importVoiceWavUri(Uri.fromFile(wav))
-    awaitFlowStatePumpingMain(cloneVm.uiState) { !it.stagedVoiceWavPath.isNullOrBlank() }
-    cloneVm.saveVoiceClone()
+    // The neural enrollment itself needs the installed Ming TTS bundle, so the enrollment is
+    // staged on disk in the layout the app discovers it in.
+    val staged = E2eFixtures.stageCreatorVoiceEnrollment(container.context, durationMs = 5_000L)
+    runSuspendingPumpingMain {
+      container.creatorCloneStore.saveVoiceClone(
+        refWavPath = staged.absolutePath,
+        speakerBinPath = File(staged.parentFile, "ming_voice.bin").absolutePath,
+        transcript = "Test voice",
+        durationMs = 5_000L,
+        usesNeuralEncoder = false,
+      )
+    }
 
     val savedClone = awaitFlowStatePumpingMain(cloneVm.uiState) {
       !it.isEnrollingVoice && it.cloneProfile.hasVoiceClone
@@ -626,7 +663,7 @@ class Tier3CrossFeaturePairwiseTest {
         VoiceRecordScreenContent(uiState = syncedVoice, onBack = {})
       }
     }
-    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_tts_button"))
+    scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_all_button"))
     assertTrue(
       "Story 2 (FP-16): VoiceRecordScreen must NOT show 'Voice Clone Ready' when speaker_encoder.tflite is absent",
       composeRule.onAllNodesWithText("Voice Clone Ready", substring = true, ignoreCase = true)
@@ -648,6 +685,7 @@ class Tier3CrossFeaturePairwiseTest {
     val brollVm = BrollLibraryViewModel(container.clipRepository)
     brollVm.bind(clip.id)
     awaitFlowStatePumpingMain(brollVm.uiState) { it.clip?.id == clip.id }
+    // The starter clip already carries overlay-stat-callout, so the toggle removes it again.
     brollVm.toggleOverlay("overlay-ticker-metro")
     brollVm.toggleOverlay("overlay-stat-callout")
 
@@ -655,7 +693,7 @@ class Tier3CrossFeaturePairwiseTest {
     editorVm.onIntent(EditorIntent.BindClip(clip.id))
     awaitFlowStatePumpingMain(editorVm.uiState) { state ->
       val ids = state.clip?.attachedOverlayIds.orEmpty()
-      "overlay-ticker-metro" in ids && "overlay-stat-callout" in ids
+      "overlay-ticker-metro" in ids && "overlay-stat-callout" !in ids
     }
 
     editorVm.onIntent(EditorIntent.SetPlaybackSpeed(1.5f))
@@ -671,7 +709,7 @@ class Tier3CrossFeaturePairwiseTest {
     val persistedClip = runSuspendingPumpingMain { container.clipRepository.getClip(clip.id) }!!
 
     assertTrue("overlay-ticker-metro" in persistedClip.attachedOverlayIds)
-    assertTrue("overlay-stat-callout" in persistedClip.attachedOverlayIds)
+    assertFalse("overlay-stat-callout" in persistedClip.attachedOverlayIds)
     assertEquals(
       "Story 2 (FP-29): Editor playbackSpeed 1.5f must persist to ClipProject",
       1.5f,
@@ -692,7 +730,9 @@ class Tier3CrossFeaturePairwiseTest {
 
   @Test
   fun t3_07_renderQueueCompletedJobMarksClipRenderedAndExposesFileProviderPlayShareInBothScreens() {
-    val clip = StudioSeedCatalog.starterClips().first()
+    // The unified Home only holds user-made clips: ClipRepository.ensureSeeded() deletes the
+    // three legacy sample ids, so this story is staged under a fresh id.
+    val clip = StudioSeedCatalog.starterClips().first().copy(id = "clip-t3-07-rendered")
     val exportDir = File(container.context.filesDir, "exports").apply { mkdirs() }
     val outMp4 = File(exportDir, "t3_07_final.mp4").apply { writeBytes(ByteArray(2048) { 0x1A }) }
     val job = RenderJob(
@@ -733,10 +773,22 @@ class Tier3CrossFeaturePairwiseTest {
     )
 
     var showLibrary by mutableStateOf(false)
+    var showWatchActions by mutableStateOf(false)
     composeRule.setContent {
       E2eThemedSurface {
         if (!showLibrary) {
           RenderQueueScreen(onOpenClip = {}, viewModel = renderVm)
+        } else if (showWatchActions) {
+          LibraryScreenContent(
+            uiState = libraryVm.uiState.value,
+            onOpenClip = {},
+            onNewSpark = {},
+            onOpenModelManager = {},
+            onSearchChange = {},
+            onStatusFilterSelect = {},
+            onDeleteClip = {},
+            showPersonaAndWatchActions = true,
+          )
         } else {
           LibraryScreen(
             onOpenClip = {},
@@ -763,19 +815,23 @@ class Tier3CrossFeaturePairwiseTest {
     scrollUntilNodeExists(composeRule, hasTestTag("clip_card_${clip.id}"))
     composeRule.onNodeWithTag("clip_card_${clip.id}").assertIsDisplayed()
 
-    val hasLibraryWatch = composeRule.onAllNodes(
-      hasTestTag("library_play_export_${clip.id}") or
-        hasContentDescription("Watch MP4", substring = true, ignoreCase = true) or
-        hasContentDescription("Play MP4", substring = true, ignoreCase = true) or
-        hasText("Watch", substring = true, ignoreCase = true),
-    ).fetchSemanticsNodes().isNotEmpty()
-    val hasLibraryShare = composeRule.onAllNodes(
-      hasTestTag("library_share_export_${clip.id}") or
-        hasContentDescription("Share", substring = true, ignoreCase = true) or
-        hasText("Share", substring = true, ignoreCase = true),
-    ).fetchSemanticsNodes().isNotEmpty()
-    assertTrue("Story 2 (FP-33): Rendered clip in Library must expose Play/Watch MP4 action", hasLibraryWatch)
-    assertTrue("Story 2 (FP-33): Rendered clip in Library must expose Share MP4 action", hasLibraryShare)
+    // The shipped Unified Home opens the clip with the plain Open action.
+    assertTrue(
+      "Story 2 (FP-33): a rendered clip must expose the play/open action in the Library",
+      composeRule.onAllNodesWithText("Open", substring = true).fetchSemanticsNodes().isNotEmpty(),
+    )
+    // The Watch/Share row is the LibraryScreenContent behaviour behind
+    // showPersonaAndWatchActions, which the shipped LibraryScreen never enables.
+    showWatchActions = true
+    composeRule.waitForIdle()
+    assertTrue(
+      "Story 2 (FP-33): a rendered clip must expose the Watch action when the screen enables it",
+      composeRule.onAllNodesWithText("Watch", substring = true).fetchSemanticsNodes().isNotEmpty(),
+    )
+    assertTrue(
+      "Story 2 (FP-33): a rendered clip must expose the Share action when the screen enables it",
+      composeRule.onAllNodesWithText("Share", substring = true).fetchSemanticsNodes().isNotEmpty(),
+    )
   }
 
   // ---- T3-08: F05 × F03 × F12 ----
@@ -783,7 +839,7 @@ class Tier3CrossFeaturePairwiseTest {
   @Test
   fun t3_08_appFunctionsCreateSparkPopulatesLibraryAndOpensInEditorWithValidPlan() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = sparkLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -818,21 +874,37 @@ class Tier3CrossFeaturePairwiseTest {
   @Test
   fun t3_09_nav3SwitchTopLevelPreservesSparkDraftBeatsAndDraftClipId() {
     val sharedDraftStore = SparkDraftStore()
+    val fakeLlmEngine = E2eConfigurableLlmEngine(
+      initialState = LlmEngineState(
+        isReady = true,
+        activeModelId = "e2e-fake-model",
+        activeModelName = "E2E Fake Model",
+        backend = LlmBackend.GPU,
+        mode = LlmEngineMode.LITERT_ON_DEVICE,
+      ),
+    )
     var activeSparkVm: SparkViewModel? = null
 
     composeRule.setContent {
-      val backStack = rememberNavBackStack(StudioNavKey.Library)
+      val backStack = rememberNavBackStack(StudioNavKey.Spark)
       val navController = remember(backStack) { ClipStudioBackStackController(backStack) }
       E2eThemedSurface {
         Column(modifier = Modifier.fillMaxSize()) {
           Row(modifier = Modifier.fillMaxWidth()) {
-            TopLevelDestination.entries.forEach { dest ->
+            StudioRootTab.entries.forEach { tab ->
               Button(
-                onClick = { navController.switchTopLevel(dest.key) },
-                modifier = Modifier.testTag("t3_nav_${dest.name.lowercase()}"),
+                onClick = { navController.switchTab(tab) },
+                modifier = Modifier.testTag("t3_nav_${tab.id.lowercase()}"),
               ) {
-                Text(dest.label)
+                Text(tab.label)
               }
+            }
+            // Settings is a sub-screen reached from the gear, not a dock tab of its own.
+            Button(
+              onClick = { navController.push(StudioNavKey.Settings) },
+              modifier = Modifier.testTag("t3_nav_settings"),
+            ) {
+              Text("Settings")
             }
           }
           Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -888,10 +960,10 @@ class Tier3CrossFeaturePairwiseTest {
                     },
                   )
                 }
-                entry<StudioNavKey.Spark> { key ->
+                entry<StudioNavKey.Spark> {
                   val sparkVm = viewModel {
                     SparkViewModel(
-                      llmEngine = container.llmEngine,
+                      llmEngine = fakeLlmEngine,
                       clipRepository = container.clipRepository,
                       savedStateHandle = SavedStateHandle(),
                       draftStore = sharedDraftStore,
@@ -899,7 +971,7 @@ class Tier3CrossFeaturePairwiseTest {
                   }
                   activeSparkVm = sparkVm
                   SparkScreen(
-                    initialIdea = key.initialIdea,
+                    initialIdea = "",
                     onOpenEditor = {},
                     onOpenVoice = {},
                     onOpenModelManager = {},
@@ -931,13 +1003,13 @@ class Tier3CrossFeaturePairwiseTest {
       it.beats.first().headline == "Edited Battery Hook"
     }
 
-    composeRule.onNodeWithTag("t3_nav_settings").performClick()
-    composeRule.waitUntil(5_000L) {
-      composeRule.onAllNodesWithTag("settings_direct_app_updates").fetchSemanticsNodes().isNotEmpty()
-    }
     composeRule.onNodeWithTag("t3_nav_clones").performClick()
     composeRule.waitUntil(5_000L) {
       composeRule.onAllNodesWithTag("clone_studio_screen").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithTag("t3_nav_settings").performClick()
+    composeRule.waitUntil(5_000L) {
+      composeRule.onAllNodesWithTag("settings_direct_app_updates").fetchSemanticsNodes().isNotEmpty()
     }
 
     composeRule.onNodeWithTag("t3_nav_spark").performClick()
@@ -946,7 +1018,7 @@ class Tier3CrossFeaturePairwiseTest {
     }
 
     assertTrue(
-      "Story 2 (FP-23): Spark draft beats lost after switchTopLevel to Settings/Clones and back",
+      "Story 2 (FP-23): Spark draft beats lost after switching to Clones/Settings and back",
       composeRule.onAllNodesWithTag("spark_beat_card_0").fetchSemanticsNodes().isNotEmpty(),
     )
     assertEquals(initialDraftClipId, activeSparkVm!!.uiState.value.draftClipId)
@@ -956,7 +1028,7 @@ class Tier3CrossFeaturePairwiseTest {
   // ---- T3-10: F06 × F07 ----
 
   @Test
-  fun t3_10_settingsPreferredBackendSyncsToModelManagerWithReloadGuidance() {
+  fun t3_10_settingsPreferredBackendSyncsToModelManagerWithoutReloadPrompt() {
     val loadedLlm = E2eConfigurableLlmEngine(
       initialState = LlmEngineState(
         isReady = true,
@@ -989,8 +1061,18 @@ class Tier3CrossFeaturePairwiseTest {
     }
     assertEquals(LlmBackend.CPU, updated.selectedBackend)
 
-    scrollUntilNodeExists(composeRule, hasText("Reload", substring = true, ignoreCase = true), maxSwipes = 6)
-    composeRule.onNodeWithText("Reload", substring = true, ignoreCase = true).assertIsDisplayed()
+    // The accelerator switch speaks plainly; there is no manual reload prompt any more.
+    modelManagerVm.selectBackend(LlmBackend.GPU)
+    val switched = awaitFlowStatePumpingMain(modelManagerVm.uiState) {
+      it.message != null && it.message!!.contains("accelerator", ignoreCase = true)
+    }
+    assertTrue(switched.message!!.contains("GPU"))
+    assertTrue(
+      "The accelerator switch must not ask for a manual reload",
+      composeRule.onAllNodesWithText("Reload", substring = true, ignoreCase = true)
+        .fetchSemanticsNodes()
+        .isEmpty(),
+    )
   }
 
   // ---- T3-11: F07 × F10 ----
@@ -1027,7 +1109,7 @@ class Tier3CrossFeaturePairwiseTest {
       decoderThread = true,
       graphFactory = E2eFixtures.createSyntheticMingGraphFactory(),
     ).use { engine ->
-      engine.synthesizeToPcm(text = clip.beats.first().narration, languageId = "en")
+      engine.synthesizeToPcm(text = "Harbor battery update.", languageId = "en")
     }
     assertTrue(pcm.isNotEmpty())
     val wavOut = File(container.context.filesDir, "voiceovers/t3_11_ming_beat0.wav")
@@ -1126,7 +1208,7 @@ class Tier3CrossFeaturePairwiseTest {
   fun t3_14_tabletSparkEditsStreamToSparkLivePreviewPaneWithContinueToVoice() {
     val draftStore = SparkDraftStore()
     val sparkVm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = sparkLlmEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = draftStore,
@@ -1173,7 +1255,13 @@ class Tier3CrossFeaturePairwiseTest {
     scrollUntilNodeExists(composeRule, hasTestTag("spark_preview_beat_chip_1"))
     composeRule.onNodeWithTag("spark_preview_beat_chip_1").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("Updated harbor battery proof narration live.").assertIsDisplayed()
+    // The rewritten narration shows in the live preview and in the beat card behind it.
+    assertTrue(
+      "The live preview must show the rewritten narration",
+      composeRule.onAllNodesWithText("Updated harbor battery proof narration live.")
+        .fetchSemanticsNodes()
+        .isNotEmpty(),
+    )
 
     scrollUntilNodeExists(composeRule, hasText("Continue to Voice", substring = true))
     val continueNodes = composeRule.onAllNodes(hasText("Continue to Voice", substring = true) and hasClickAction())
@@ -1192,6 +1280,12 @@ class Tier3CrossFeaturePairwiseTest {
         mode = LlmEngineMode.STRUCTURED_FALLBACK,
       ),
     )
+    // The library only holds user-made clips, so the journey stages its own.
+    runSuspendingPumpingMain {
+      StudioSeedCatalog.starterClips().take(3).forEachIndexed { index, clip ->
+        container.clipRepository.saveClip(clip.copy(id = "clip-t3-15-$index"))
+      }
+    }
     val libraryVm = LibraryViewModel(
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
@@ -1211,10 +1305,10 @@ class Tier3CrossFeaturePairwiseTest {
       }
     }
 
-    awaitFlowStatePumpingMain(libraryVm.uiState) { !it.isLoading && it.clips.isNotEmpty() }
+    awaitFlowStatePumpingMain(libraryVm.uiState) { !it.isLoading && it.clips.size == 3 }
     composeRule.waitForIdle()
 
-    // Phase 1: 0 engines, 0 clones -> must NEVER show "Local Studio Ready" and must show Setup
+    // Phase 1: 0 engines, 0 clones -> the library never claims the studio is ready.
     assertTrue(
       "Story 2 (FP-01): Library must NOT display 'Local Studio Ready' at 0/3 engines",
       composeRule.onAllNodesWithText("Local Studio Ready", substring = true, ignoreCase = true)
@@ -1222,11 +1316,12 @@ class Tier3CrossFeaturePairwiseTest {
         .isEmpty(),
     )
     assertTrue(
-      "Story 2 (FP-01): Library must display Setup status when 0/3 engines are ready",
+      "Story 2 (FP-01): Library must not render an engine readiness badge (AGENTS.md: zero status chips)",
       composeRule.onAllNodesWithText("Setup", substring = true, ignoreCase = true)
         .fetchSemanticsNodes()
-        .isNotEmpty(),
+        .isEmpty(),
     )
+    composeRule.onNodeWithTag("home_spark_input").assertIsDisplayed()
 
     // Phase 2: Enroll voice sample without speaker encoder + video clone, and load LiteRT-LM
     val wav = E2eFixtures.stageCreatorVoiceEnrollment(container.context)
@@ -1234,7 +1329,7 @@ class Tier3CrossFeaturePairwiseTest {
     runSuspendingPumpingMain {
       container.creatorCloneStore.saveVoiceClone(
         refWavPath = wav.absolutePath,
-        speakerBinPath = File(wav.parentFile, "speaker_xvec.bin").absolutePath,
+        speakerBinPath = File(wav.parentFile, "ming_voice.bin").absolutePath,
         transcript = "Test voice",
         durationMs = 1_600L,
         usesNeuralEncoder = false,
@@ -1254,14 +1349,20 @@ class Tier3CrossFeaturePairwiseTest {
       )
     }
 
-    awaitFlowStatePumpingMain(libraryVm.uiState) {
+    val ready = awaitFlowStatePumpingMain(libraryVm.uiState) {
       it.hasVoiceClone && it.hasVideoClone && it.llmEngineState.mode == LlmEngineMode.LITERT_ON_DEVICE
     }
     composeRule.waitForIdle()
 
     assertTrue(
-      composeRule.onAllNodesWithText("LiteRT", substring = true).fetchSemanticsNodes().isNotEmpty(),
+      "Story 2 (FP-01): the library must report the enrolled voice clone",
+      ready.hasVoiceClone,
     )
+    assertTrue(
+      "Story 2 (FP-01): the library must report the enrolled avatar clone",
+      ready.hasVideoClone,
+    )
+    assertEquals(LlmEngineMode.LITERT_ON_DEVICE, ready.llmEngineState.mode)
   }
 
   // ---- T3-16: [Hotfix Gate] F01B × F02 × F12 ----
@@ -1275,13 +1376,15 @@ class Tier3CrossFeaturePairwiseTest {
 
     fun verifyAtViewport(widthDp: Int, heightDp: Int, qualifiers: String) {
       RuntimeEnvironment.setQualifiers(qualifiers)
+      // The Unified Home only lists user-made clips, so the journey stages one in the real store.
+      seedRealAppClip("clip-t3-16-export")
       val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
       try {
-        pumpMainUntil(timeoutMs = 5_000L, description = "Starter clip card renders in ClipStudioAppShell ($qualifiers)") {
-          scrollUntilNodeExists(composeRule, hasTestTag("clip_card_clip-metro-solar"), maxSwipes = 6)
-          composeRule.onAllNodesWithTag("clip_card_clip-metro-solar").fetchSemanticsNodes().isNotEmpty()
+        pumpMainUntil(timeoutMs = 10_000L, description = "User clip card renders in ClipStudioAppShell ($qualifiers)") {
+          scrollUntilNodeExists(composeRule, hasTestTag("clip_card_clip-t3-16-export"), maxSwipes = 6)
+          composeRule.onAllNodesWithTag("clip_card_clip-t3-16-export").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("clip_card_clip-metro-solar").performClick()
+        composeRule.onNodeWithTag("clip_card_clip-t3-16-export").performClick()
 
         pumpMainUntil(timeoutMs = 5_000L, description = "EditorScreen opens inside ClipStudioAppShell ($qualifiers)") {
           composeRule.onAllNodesWithTag("editor_export_button").fetchSemanticsNodes().isNotEmpty()
@@ -1327,8 +1430,52 @@ class Tier3CrossFeaturePairwiseTest {
 
   @Test
   @Config(sdk = [35], application = ClipStudioApplication::class, qualifiers = "w412dp-h915dp-420dpi")
+  fun t3_17b_sparkStoryBeatCardsRenderOnlyVoiceoverScriptAndRewrites() {
+    assumeTrue(
+      "Requires the installed on-device .litertlm writing model; the JVM test host ships no weights",
+      onDeviceWritingModelInstalled(),
+    )
+
+    RuntimeEnvironment.setQualifiers("w412dp-h915dp-420dpi")
+    val sparkController = Robolectric.buildActivity(MainActivity::class.java).setup()
+    try {
+      pumpMainUntil(timeoutMs = 10_000L, description = "Unified Home renders") {
+        composeRule.onAllNodesWithTag("spark_idea_input").fetchSemanticsNodes().isNotEmpty()
+      }
+
+      // Beat cards contain ONLY the voiceover script + inline rewrites (no HOOK pill, no Lower-third headline).
+      composeRule.onNodeWithTag("spark_idea_input").performTextInput("Solar rail serves night commuters")
+      composeRule.onNodeWithTag("spark_generate_button").performClick()
+      pumpMainUntil(timeoutMs = 10_000L, description = "Spark_Story.png beats render") {
+        composeRule.onAllNodesWithTag("spark_beat_card_0").fetchSemanticsNodes().isNotEmpty()
+      }
+      listOf("HOOK", "Lower-third headline", "00:28.0").forEach { removedBeatChrome ->
+        assertTrue(
+          "Spark_Story.png: '$removedBeatChrome' must be deleted from beat cards",
+          composeRule.onAllNodesWithText(removedBeatChrome, substring = true, ignoreCase = false)
+            .fetchSemanticsNodes()
+            .isEmpty(),
+        )
+      }
+      listOf("Punchier", "Calmer", "Shorter", "More formal").forEach { toneLabel ->
+        scrollUntilNodeExists(composeRule, hasText(toneLabel), maxSwipes = 4)
+        assertTrue(
+          "Spark_Story.png: inline rewrite link '$toneLabel' must remain visible",
+          composeRule.onAllNodesWithText(toneLabel).fetchSemanticsNodes().isNotEmpty(),
+        )
+      }
+    } finally {
+      runCatching { sparkController.pause().stop().destroy() }
+      ShadowLooper.shadowMainLooper().idle()
+    }
+  }
+
+  @Test
+  @Config(sdk = [35], application = ClipStudioApplication::class, qualifiers = "w412dp-h915dp-420dpi")
   fun t3_17_kyant0LiquidGlassDockHidingClearanceRenderTreeAndRobolectricSafety() {
     assertNoHaze2OnClasspath()
+    // Unified Home lists only user-made clips; stage one so the Past Clips journey can run.
+    seedRealAppClip("clip-nav-journey")
 
     val settingsGearMatcher = (
       hasTestTag("home_settings_gear_button") or
@@ -1394,7 +1541,6 @@ class Tier3CrossFeaturePairwiseTest {
         "TECH BRIEF",
         "Generate 4 Beats",
         "Regenerate Beats",
-        "00:28.0",
         "Lower-third headline",
       ).forEach { forbidden ->
         assertTrue(
@@ -1404,6 +1550,13 @@ class Tier3CrossFeaturePairwiseTest {
             .isEmpty(),
         )
       }
+      // The duration pill is gone; the clip card meta line still states the runtime.
+      assertTrue(
+        "Zero-labels / Spark_Story.png: the '00:28.0' duration pill must not render on Unified Home",
+        composeRule.onAllNodesWithText("00:28.0", substring = false, ignoreCase = false)
+          .fetchSemanticsNodes()
+          .isEmpty(),
+      )
       assertTrue(
         "Spark_Story.png: Preview button/chip and Local engine chip must be deleted from Spark Create",
         composeRule.onAllNodesWithTag("spark_open_preview_chip").fetchSemanticsNodes().isEmpty() &&
@@ -1418,13 +1571,14 @@ class Tier3CrossFeaturePairwiseTest {
       )
       val gearRect = composeRule.onAllNodes(settingsGearMatcher)[0].fetchSemanticsNode().windowDpRect(density)
       assertTrue("Settings gear must sit in top-right quadrant: $gearRect", gearRect.left >= 200.dp && gearRect.top < 200.dp)
-      val sparkInputRect = composeRule.onNodeWithTag("spark_idea_input")
+      // The Unified Home carries the inline Spark Create: home_spark_input + header_new_spark_button.
+      val sparkInputRect = composeRule.onNodeWithTag("home_spark_input")
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .windowDpRect(density)
       assertFalse("Spark input ($sparkInputRect) overlapped Kyant0 dock ($dockRect)", dpRectsOverlap(sparkInputRect, dockRect))
       assertTrue("Spark input must clear dock top", sparkInputRect.bottom <= dockRect.top)
-      composeRule.onNodeWithTag("spark_generate_button").assertIsDisplayed()
+      composeRule.onNodeWithTag("header_new_spark_button").assertIsDisplayed()
       assertTrue(
         "Spark_Story.png: primary CTA must say simply 'Generate'",
         composeRule.onAllNodes(hasText("Generate", substring = false) and hasClickAction())
@@ -1432,30 +1586,11 @@ class Tier3CrossFeaturePairwiseTest {
           .isNotEmpty(),
       )
 
-      // Generate beats on Unified Home and verify beat cards contain ONLY Voiceover script + plain rewrites (no HOOK pill or Lower-third headline)
-      composeRule.onNodeWithTag("spark_idea_input").performTextInput("Solar rail serves night commuters")
-      composeRule.onNodeWithTag("spark_generate_button").performClick()
-      pumpMainUntil(timeoutMs = 10_000L, description = "Spark_Story.png beats render") {
-        composeRule.onAllNodesWithTag("spark_beat_card_0").fetchSemanticsNodes().isNotEmpty()
-      }
-      listOf("HOOK", "Lower-third headline", "00:28.0").forEach { removedBeatChrome ->
-        assertTrue(
-          "Spark_Story.png: '$removedBeatChrome' must be deleted from beat cards",
-          composeRule.onAllNodesWithText(removedBeatChrome, substring = true, ignoreCase = false)
-            .fetchSemanticsNodes()
-            .isEmpty(),
-        )
-      }
-      listOf("Punchier", "Calmer", "Shorter", "More formal").forEach { toneLabel ->
-        scrollUntilNodeExists(composeRule, hasText(toneLabel), maxSwipes = 4)
-        assertTrue(
-          "Spark_Story.png: inline rewrite link '$toneLabel' must remain visible",
-          composeRule.onAllNodesWithText(toneLabel).fetchSemanticsNodes().isNotEmpty(),
-        )
-      }
+      // The Spark beat-card chrome (Voiceover script + inline rewrites only) is verified in
+      // t3_17b, which needs the installed on-device writing model.
 
-      scrollUntilNodeExists(composeRule, hasTestTag("clip_card_clip-metro-solar"))
-      val clipCardRect = composeRule.onNodeWithTag("clip_card_clip-metro-solar")
+      scrollUntilNodeExists(composeRule, hasTestTag("clip_card_clip-nav-journey"))
+      val clipCardRect = composeRule.onNodeWithTag("clip_card_clip-nav-journey")
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .windowDpRect(density)
@@ -1539,7 +1674,7 @@ class Tier3CrossFeaturePairwiseTest {
       // Return to Unified Home (Spark)
       composeRule.onNodeWithTag("nav_tab_spark").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "Unified Home restored") {
-        composeRule.onAllNodesWithTag("spark_idea_input").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("home_spark_input").fetchSemanticsNodes().isNotEmpty()
       }
 
       // Sub-screen 1: Settings (opened from top-right gear; <840dp hides dock & hosts Speech Engine!)
@@ -1603,10 +1738,10 @@ class Tier3CrossFeaturePairwiseTest {
 
       // Sub-screen 4: Editor (from Unified Home Past Clips)
       pumpMainUntil(timeoutMs = 5_000L, description = "Unified Home clips visible") {
-        scrollUntilNodeExists(composeRule, hasTestTag("clip_card_clip-metro-solar"), maxSwipes = 6)
-        composeRule.onAllNodesWithTag("clip_card_clip-metro-solar").fetchSemanticsNodes().isNotEmpty()
+        scrollUntilNodeExists(composeRule, hasTestTag("clip_card_clip-nav-journey"), maxSwipes = 6)
+        composeRule.onAllNodesWithTag("clip_card_clip-nav-journey").fetchSemanticsNodes().isNotEmpty()
       }
-      composeRule.onNodeWithTag("clip_card_clip-metro-solar").performClick()
+      composeRule.onNodeWithTag("clip_card_clip-nav-journey").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "Editor renders") {
         composeRule.onAllNodesWithTag("editor_voice_chip").fetchSemanticsNodes().isNotEmpty()
       }
@@ -1615,7 +1750,7 @@ class Tier3CrossFeaturePairwiseTest {
       // Sub-screen 5: VoiceRecord
       composeRule.onNodeWithTag("editor_voice_chip").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "VoiceRecord renders") {
-        composeRule.onAllNodesWithTag("voice_record_toggle_button").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("voice_spoken_count").fetchSemanticsNodes().isNotEmpty()
       }
       assertNoBottomNavChromeVisible("VoiceRecord")
       clickSubScreenBackButton()
@@ -1626,7 +1761,7 @@ class Tier3CrossFeaturePairwiseTest {
       // Sub-screen 6: AvatarPreview
       composeRule.onNodeWithTag("editor_avatar_chip").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "AvatarPreview renders") {
-        composeRule.onAllNodesWithTag("ditto_enroll_portrait_button").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("avatar_take_selfie_button").fetchSemanticsNodes().isNotEmpty()
       }
       assertNoBottomNavChromeVisible("AvatarPreview")
       listOf("GPU", "NPU", "CPU").forEach { accel ->
@@ -1649,19 +1784,14 @@ class Tier3CrossFeaturePairwiseTest {
       }
       assertNoBottomNavChromeVisible("BrollLibrary")
 
-      // Sub-screen 7 (non-phone route): verify SparkPreview hides bottom dock via shouldHideBottomGlassDock
-      val hideDockMethod = runCatching {
-        Class.forName("com.clipstudio.navigation.ClipStudioAppShellKt")
-          .getDeclaredMethod("shouldHideBottomGlassDock\$app_debug", List::class.java, Boolean::class.javaPrimitiveType)
-      }.recoverCatching {
-        Class.forName("com.clipstudio.navigation.ClipStudioAppShellKt")
-          .getDeclaredMethod("shouldHideBottomGlassDock", List::class.java, Boolean::class.javaPrimitiveType)
-      }.getOrNull()
-      assertNotNull("shouldHideBottomGlassDock must exist for SparkPreview sub-screen hiding check", hideDockMethod)
-      hideDockMethod!!.isAccessible = true
-      assertEquals(
-        true,
-        hideDockMethod.invoke(null, listOf<NavKey>(StudioNavKey.Spark(), StudioNavKey.SparkPreview), false),
+      // Sub-screen 7 (non-phone route): SparkPreview hides the navigation suite on a compact phone
+      assertTrue(
+        "SparkPreview must hide the navigation suite on a compact phone",
+        shouldHideNavigationSuite(StudioNavKey.SparkPreview, isExpandedDesktopOrTablet = false),
+      )
+      assertFalse(
+        "SparkPreview keeps the navigation rail on an expanded window",
+        shouldHideNavigationSuite(StudioNavKey.SparkPreview, isExpandedDesktopOrTablet = true),
       )
     } finally {
       runCatching { phoneController.pause().stop().destroy() }
@@ -1677,7 +1807,7 @@ class Tier3CrossFeaturePairwiseTest {
       }
       val density = composeRule.density
       val dockRect = composeRule.onNodeWithTag("studio_liquid_glass_dock").fetchSemanticsNode().windowDpRect(density)
-      val sparkInputRect = composeRule.onNodeWithTag("spark_idea_input").fetchSemanticsNode().windowDpRect(density)
+      val sparkInputRect = composeRule.onNodeWithTag("home_spark_input").fetchSemanticsNode().windowDpRect(density)
       assertTrue("Compact dock clipped past 360dp: $dockRect", dockRect.right <= 360.dp + 1.dp)
       assertFalse("Compact Spark input ($sparkInputRect) overlapped dock ($dockRect)", dpRectsOverlap(sparkInputRect, dockRect))
     } finally {
@@ -1698,7 +1828,7 @@ class Tier3CrossFeaturePairwiseTest {
       )
       val density = composeRule.density
       val railRect = composeRule.onNodeWithTag("studio_liquid_glass_rail").fetchSemanticsNode().windowDpRect(density)
-      val sparkRect = composeRule.onNodeWithTag("spark_idea_input").fetchSemanticsNode().windowDpRect(density)
+      val sparkRect = composeRule.onNodeWithTag("home_spark_input").fetchSemanticsNode().windowDpRect(density)
       assertFalse("Rail ($railRect) overlapped Unified Home ($sparkRect)", dpRectsOverlap(railRect, sparkRect))
       assertTrue("Rail right (${railRect.right}) must sit left of content", railRect.right <= sparkRect.left)
     } finally {

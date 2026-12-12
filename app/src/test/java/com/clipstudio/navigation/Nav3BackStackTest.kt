@@ -11,6 +11,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * The back-stack state machine behind the detached three-tab dock.
+ *
+ * The controller keeps one stack per root tab, pops exactly one caller, and never lets a
+ * re-tapped tab silently reset a draft.
+ */
 class Nav3BackStackTest {
 
   @Test
@@ -33,7 +39,7 @@ class Nav3BackStackTest {
     controller.push(StudioNavKey.Editor("clip-1"))
     controller.push(StudioNavKey.AvatarPreview("clip-1"))
     assertEquals(3, controller.size)
-    assertEquals(TopLevelDestination.LIBRARY, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     assertTrue(controller.popBack())
     assertEquals(StudioNavKey.Editor("clip-1"), controller.current)
@@ -47,33 +53,24 @@ class Nav3BackStackTest {
   }
 
   @Test
-  fun switchTopLevelPreservesLibraryRootAndTracksActiveTab() {
+  fun switchTabRestoresEachTabRootAndKeepsItsOwnStack() {
     val stack = mutableListOf<NavKey>(StudioNavKey.Library)
     val controller = ClipStudioBackStackController(stack)
 
-    controller.switchTopLevel(StudioNavKey.CloneStudio(0))
-    assertEquals(2, controller.size)
-    assertEquals(TopLevelDestination.CLONES, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.activeTab)
+    assertEquals(listOf<NavKey>(StudioNavKey.Library), controller.rootStackFor(StudioRootTab.SPARK))
 
-    controller.switchTopLevel(StudioNavKey.CloneStudio(1))
-    assertEquals(2, controller.size)
-    assertEquals(TopLevelDestination.CLONES, controller.activeTopLevel)
+    controller.switchTab(StudioRootTab.CLONES)
+    assertEquals(StudioRootTab.CLONES, controller.activeTab)
+    assertEquals(listOf<NavKey>(StudioNavKey.CloneStudio()), controller.snapshot())
 
-    controller.switchTopLevel(StudioNavKey.Settings)
-    assertEquals(2, controller.size)
-    assertEquals(StudioNavKey.Library, stack.first())
-    assertEquals(TopLevelDestination.SETTINGS, controller.activeTopLevel)
+    controller.switchTab(StudioRootTab.RENDER)
+    assertEquals(StudioRootTab.RENDER, controller.activeTab)
+    assertEquals(listOf<NavKey>(StudioNavKey.RenderQueue), controller.snapshot())
 
-    controller.push(StudioNavKey.ModelManager)
-    assertEquals(TopLevelDestination.SETTINGS, controller.activeTopLevel)
-
-    controller.switchTopLevel(StudioNavKey.RenderQueue)
-    assertEquals(2, controller.size)
-    assertEquals(TopLevelDestination.RENDER, controller.activeTopLevel)
-
-    controller.switchTopLevel(StudioNavKey.Library)
-    assertEquals(1, controller.size)
-    assertEquals(StudioNavKey.Library, controller.current)
+    controller.switchTab(StudioRootTab.SPARK)
+    assertEquals(StudioRootTab.SPARK, controller.activeTab)
+    assertEquals(listOf<NavKey>(StudioNavKey.Library), controller.snapshot())
   }
 
   @Test
@@ -109,33 +106,31 @@ class Nav3BackStackTest {
     val stack = mutableListOf<NavKey>(StudioNavKey.Library)
     val controller = ClipStudioBackStackController(stack)
 
-    controller.push(StudioNavKey.Spark("Solar ferries launch"))
+    controller.push(StudioNavKey.Spark)
     controller.replaceTop(StudioNavKey.Editor("clip-new"))
 
     assertEquals(listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Editor("clip-new")), stack)
   }
 
   @Test
-  fun expandedWindowPairsSparkWithLivePreviewSupportingPaneAndContinueToVoiceKeepsSpark() {
+  fun sparkPreviewPairsWithSparkAndVoiceRecordKeepsSpark() {
     val stack = mutableListOf<NavKey>(StudioNavKey.Library)
     val controller = ClipStudioBackStackController(stack)
 
-    controller.openSpark(initialIdea = "Solar ferries launch", expandedWindow = true)
+    controller.push(StudioNavKey.Spark)
+    controller.push(StudioNavKey.SparkPreview)
     assertEquals(
-      listOf<NavKey>(
-        StudioNavKey.Library,
-        StudioNavKey.Spark("Solar ferries launch"),
-        StudioNavKey.SparkPreview,
-      ),
+      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark, StudioNavKey.SparkPreview),
       stack,
     )
-    assertEquals(TopLevelDestination.SPARK, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
-    controller.continueSparkToVoice("clip-42")
+    controller.push(StudioNavKey.VoiceRecord("clip-42"))
     assertEquals(
       listOf<NavKey>(
         StudioNavKey.Library,
-        StudioNavKey.Spark("Solar ferries launch"),
+        StudioNavKey.Spark,
+        StudioNavKey.SparkPreview,
         StudioNavKey.VoiceRecord("clip-42"),
       ),
       stack,
@@ -143,7 +138,9 @@ class Nav3BackStackTest {
 
     // Predictive back from Voice returns cleanly to Spark with its state intact
     assertTrue(controller.popBack())
-    assertEquals(StudioNavKey.Spark("Solar ferries launch"), controller.current)
+    assertEquals(StudioNavKey.SparkPreview, controller.current)
+    assertTrue(controller.popBack())
+    assertEquals(StudioNavKey.Spark, controller.current)
   }
 
   @Test
@@ -153,7 +150,7 @@ class Nav3BackStackTest {
       StudioNavKey.Library,
       StudioNavKey.CloneStudio(0),
       StudioNavKey.CloneStudio(1),
-      StudioNavKey.Spark("City rail solar"),
+      StudioNavKey.Spark,
       StudioNavKey.SparkPreview,
       StudioNavKey.Editor("clip-1"),
       StudioNavKey.VoiceRecord("clip-1"),
@@ -172,13 +169,12 @@ class Nav3BackStackTest {
   }
 
   @Test
-  fun compactPhoneHidesNavigationSuiteOnAllSixSubScreensAndShowsOnAllFiveTopLevelTabs() {
-    val topLevelKeys: List<StudioNavKey> = listOf(
+  fun compactPhoneHidesNavigationSuiteOnSubScreensAndShowsOnTheThreeRootTabs() {
+    val rootTabKeys: List<StudioNavKey> = listOf(
       StudioNavKey.Library,
       StudioNavKey.CloneStudio(0),
-      StudioNavKey.Spark("Solar ferries"),
+      StudioNavKey.Spark,
       StudioNavKey.RenderQueue,
-      StudioNavKey.Settings,
     )
     val subScreenKeys: List<StudioNavKey> = listOf(
       StudioNavKey.SparkPreview,
@@ -187,12 +183,13 @@ class Nav3BackStackTest {
       StudioNavKey.AvatarPreview("clip-1"),
       StudioNavKey.BrollLibrary("clip-1"),
       StudioNavKey.ModelManager,
+      StudioNavKey.Settings,
     )
 
-    topLevelKeys.forEach { key ->
-      assertFalse("Top-level $key should not be classified as sub-screen", isSubScreenKey(key))
-      assertFalse("Top-level $key must show nav bar on phone", shouldHideNavigationSuite(key, isExpandedDesktopOrTablet = false))
-      assertFalse("Top-level $key must show rail on tablet", shouldHideNavigationSuite(key, isExpandedDesktopOrTablet = true))
+    rootTabKeys.forEach { key ->
+      assertFalse("Root tab $key should not be classified as sub-screen", isSubScreenKey(key))
+      assertFalse("Root tab $key must show nav bar on phone", shouldHideNavigationSuite(key, isExpandedDesktopOrTablet = false))
+      assertFalse("Root tab $key must show rail on tablet", shouldHideNavigationSuite(key, isExpandedDesktopOrTablet = true))
     }
 
     subScreenKeys.forEach { key ->
@@ -203,54 +200,44 @@ class Nav3BackStackTest {
   }
 
   @Test
-  fun tabletSettingsModelManagerSuppressesDuplicatePushAndCollapsesOnUnfold() {
-    val tabletStack = mutableListOf<NavKey>(StudioNavKey.Library, StudioNavKey.Settings)
-    val tabletController = ClipStudioBackStackController(tabletStack)
-
-    tabletController.openModelManagerFromSettings(expandedWindow = true)
-    assertEquals(listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Settings), tabletStack)
-
-    val phoneStack = mutableListOf<NavKey>(StudioNavKey.Library, StudioNavKey.Settings)
+  fun settingsIsASubScreenAndModelManagerOpensOnTopOfIt() {
+    val phoneStack = mutableListOf<NavKey>(StudioNavKey.Library)
     val phoneController = ClipStudioBackStackController(phoneStack)
 
-    phoneController.openModelManagerFromSettings(expandedWindow = false)
+    phoneController.push(StudioNavKey.Settings)
+    phoneController.push(StudioNavKey.ModelManager)
     assertEquals(
       listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Settings, StudioNavKey.ModelManager),
       phoneStack,
     )
 
-    // Unfolding from phone Settings->ModelManager to >=840dp collapses duplicate ModelManager detail push
-    phoneController.collapseDuplicateTabletModelManager(expandedWindow = true)
-    assertEquals(listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Settings), phoneStack)
-
-    // Library -> ModelManager is NOT preceded by Settings, so unfolding preserves it
-    val libraryModelStack = mutableListOf<NavKey>(StudioNavKey.Library, StudioNavKey.ModelManager)
-    val libraryModelController = ClipStudioBackStackController(libraryModelStack)
-    libraryModelController.collapseDuplicateTabletModelManager(expandedWindow = true)
-    assertEquals(listOf<NavKey>(StudioNavKey.Library, StudioNavKey.ModelManager), libraryModelStack)
+    assertTrue(phoneController.canPopCaller)
+    assertTrue(phoneController.popBack())
+    assertEquals(StudioNavKey.Settings, phoneController.current)
   }
 
   @Test
-  fun switchTopLevelNoOpsWhenAlreadyAtExactTargetRootStack() {
-    val stack = mutableListOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark("Solar rail"))
+  fun switchTabNoOpsWhenAlreadyAtTheActiveTab() {
+    val stack = mutableListOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark)
     val controller = ClipStudioBackStackController(stack)
 
-    // Re-tapping Spark while already at [Library, Spark(...)] preserves the parameterized Spark key
-    controller.switchTopLevel(StudioNavKey.Spark(), expandedWindow = false)
+    // Re-tapping Spark while already on the Spark tab preserves the stack
+    controller.switchTab(StudioRootTab.SPARK)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark("Solar rail")),
+      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark),
       stack,
     )
 
-    // Leaving Spark -> VoiceRecord and then tapping Spark tab resets cleanly back to Spark root
-    controller.continueSparkToVoice("clip-42")
+    // Leaving Spark -> VoiceRecord and then tapping the Spark tab restores the saved Spark stack
+    controller.push(StudioNavKey.VoiceRecord("clip-42"))
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark("Solar rail"), StudioNavKey.VoiceRecord("clip-42")),
+      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark, StudioNavKey.VoiceRecord("clip-42")),
       stack,
     )
-    controller.switchTopLevel(StudioNavKey.Spark(), expandedWindow = false)
+    controller.switchTab(StudioRootTab.CLONES)
+    controller.switchTab(StudioRootTab.SPARK)
     assertEquals(
-      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark()),
+      listOf<NavKey>(StudioNavKey.Library, StudioNavKey.Spark, StudioNavKey.VoiceRecord("clip-42")),
       stack,
     )
   }

@@ -156,6 +156,7 @@ dependencies {
   implementation(libs.androidx.appfunctions)
   ksp(libs.androidx.appfunctions.compiler)
 
+  implementation(libs.androidx.datastore.preferences)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.core)
 

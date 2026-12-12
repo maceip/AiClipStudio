@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -63,6 +64,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -73,7 +75,9 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
+// LEGACY graphics: the native Android graphics runtime aborts the JVM when a background thread
+// decodes a portrait file, so the native graphics mode is not used in this suite.
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [35], application = Application::class, qualifiers = "w412dp-h915dp-420dpi")
 class Tier1FeatureF09ToF13Test {
 
@@ -134,6 +138,11 @@ class Tier1FeatureF09ToF13Test {
 
   @Test
   fun t1_f09_01_cloneStudioViewModelSavesVoiceCloneAndUpdatesCreatorStore() {
+    assumeTrue(
+      "Requires the real on-device Ming-3.0 voice encoder (Android LiteRT runtime + 858 MB weights); " +
+        "the JVM test host has neither",
+      E2eFixtures.onDeviceMingVoiceEncoderInstalled(container.harnessRegistry),
+    )
     val vm = createCloneStudioVm()
     val srcWav = E2eFixtures.writeValidPcm16MonoWav(
       File(container.context.cacheDir, "clone_import.wav"),
@@ -153,7 +162,7 @@ class Tier1FeatureF09ToF13Test {
     assertTrue(profile.hasVoiceClone)
     assertTrue(profile.voiceRefDurationMs >= 1_000L)
     assertTrue(
-      File(container.context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/ref_24k.wav").isFile,
+      File(container.context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/ref_44k.wav").isFile,
     )
   }
 
@@ -211,16 +220,15 @@ class Tier1FeatureF09ToF13Test {
     }
 
     scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_save_button"))
-    composeRule.onNodeWithTag("clone_voice_play_staged_button").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("clone_voice_import_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("clone_voice_record_button").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("clone_voice_save_button").assertIsDisplayed().assertIsEnabled()
-
-    scrollUntilNodeExists(composeRule, hasTestTag("clone_voice_test_button"))
-    composeRule.onNodeWithTag("clone_voice_test_button").assertIsDisplayed()
-    composeRule.onNodeWithText("Next", substring = true).assertIsDisplayed()
+    // The staged take plays from the row beside the circular Mic button.
+    composeRule.onNodeWithText("Play Take").assertIsDisplayed()
   }
 
   @Test
-  fun t1_f09_04_cloneStudioScreenContentTab2DisplaysDittoBannerAndControls() {
+  fun t1_f09_04_cloneStudioScreenContentTab2DisplaysAvatarCloneControls() {
     val crop256 = E2eFixtures.createValidPortraitBitmap(256, 256)
     val dittoReadyStatus = BundleDiskStatus(
       bundleId = ModelHarnessRegistry.BUNDLE_DITTO_LITERT,
@@ -266,7 +274,6 @@ class Tier1FeatureF09ToF13Test {
       }
     }
 
-    composeRule.onNodeWithText("Ditto 6/6 Weights Ready").assertIsDisplayed()
     composeRule.onNodeWithTag("clone_video_selfie_button").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("clone_video_pick_photo_button").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("clone_video_enroll_button").assertIsDisplayed().assertIsEnabled()
@@ -279,7 +286,7 @@ class Tier1FeatureF09ToF13Test {
     runBlocking {
       container.creatorCloneStore.saveVoiceClone(
         refWavPath = wav.absolutePath,
-        speakerBinPath = File(wav.parentFile, "speaker_xvec.bin").absolutePath,
+        speakerBinPath = File(wav.parentFile, "ming_voice.bin").absolutePath,
         transcript = "Test voice",
         durationMs = 1_600L,
         usesNeuralEncoder = false,
@@ -312,7 +319,7 @@ class Tier1FeatureF09ToF13Test {
     assertFalse(cleared.cloneProfile.hasVoiceClone)
     assertFalse(cleared.cloneProfile.hasVideoClone)
     assertFalse(
-      File(container.context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/ref_24k.wav").exists(),
+      File(container.context.filesDir, "enrollments/voice/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/ref_44k.wav").exists(),
     )
     assertFalse(
       File(container.context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}/f_ref.bin").exists(),
@@ -353,6 +360,11 @@ class Tier1FeatureF09ToF13Test {
 
   @Test
   fun t1_f10_03_voiceRecordViewModelAttachesAndEnrollsBeatVoiceoverTake() {
+    assumeTrue(
+      "Requires the real on-device Ming-3.0 voice encoder (Android LiteRT runtime + 858 MB weights); " +
+        "the JVM test host has neither",
+      E2eFixtures.onDeviceMingVoiceEncoderInstalled(container.harnessRegistry),
+    )
     val clip = StudioSeedCatalog.starterClips().first()
     val wav = E2eFixtures.writeValidPcm16MonoWav(
       File(container.context.cacheDir, "beat0_take.wav"),
@@ -384,7 +396,7 @@ class Tier1FeatureF09ToF13Test {
   }
 
   @Test
-  fun t1_f10_04_voiceRecordScreenContentRendersConsoleNeuralSelectorAndBeats() {
+  fun t1_f10_04_voiceRecordScreenContentRendersBeatCardsAndSpeakAllAction() {
     val base = StudioSeedCatalog.starterClips().first()
     val wav0 = E2eFixtures.writeValidPcm16MonoWav(File(container.context.cacheDir, "b0.wav")).absolutePath
     val wav1 = E2eFixtures.writeValidPcm16MonoWav(File(container.context.cacheDir, "b1.wav")).absolutePath
@@ -405,24 +417,41 @@ class Tier1FeatureF09ToF13Test {
 
     composeRule.setContent {
       E2eThemedSurface {
-        VoiceRecordScreenContent(uiState = uiState, onBack = {})
+        VoiceRecordScreenContent(
+          uiState = uiState,
+          onBack = {},
+          showAvatarStepAction = true,
+        )
       }
     }
 
-    composeRule.onNodeWithTag("voice_level_meter").assertIsDisplayed()
-    composeRule.onNodeWithTag("voice_waveform_visualizer").assertIsDisplayed()
-    composeRule.onNodeWithTag("voice_record_toggle_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_spoken_count").assertIsDisplayed()
 
     scrollUntilNodeExists(composeRule, hasTestTag("voice_bake_all_button"))
-    composeRule.onNodeWithTag("voice_neural_option_0").assertIsDisplayed()
-    composeRule.onNodeWithTag("voice_neural_option_1").assertIsDisplayed()
-    composeRule.onNodeWithTag("voice_neural_option_2").assertIsDisplayed()
-    composeRule.onNodeWithTag("voice_bake_tts_button").assertIsDisplayed()
     composeRule.onNodeWithTag("voice_bake_all_button").assertIsDisplayed()
 
     (0..3).forEach { idx ->
       scrollUntilNodeExists(composeRule, hasTestTag("voice_beat_card_$idx"))
       composeRule.onNodeWithTag("voice_beat_card_$idx").assertIsDisplayed()
+    }
+
+    // Beats that already carry a voiceover expose playback and redo controls.
+    composeRule.onNodeWithTag("voice_mic_record_beat_0").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_play_beat_0").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_retake_beat_0").assertIsDisplayed()
+
+    // The retired console widgets must not come back.
+    listOf(
+      "voice_level_meter",
+      "voice_waveform_visualizer",
+      "voice_record_toggle_button",
+      "voice_neural_option_0",
+      "voice_bake_tts_button",
+    ).forEach { tag ->
+      assertTrue(
+        "Retired Voice Booth widget " + tag + " must not be rendered",
+        composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty(),
+      )
     }
   }
 
@@ -512,11 +541,18 @@ class Tier1FeatureF09ToF13Test {
     assertTrue(melEnvelope.all { it.isFinite() && it in 0f..1f })
     assertTrue(frame.visemeLabel.isNotBlank())
     assertTrue(frame.mouthOpenness in 0f..1f)
+
+    // The 96x64 mouth-region bitmap is only produced by the on-device LiteRT avatar model,
+    // which the JVM test host never installs.
+    assumeTrue(
+      "Requires the installed on-device LiteRT avatar model; the JVM test host ships no weights",
+      container.lipSyncPipeline.isModelLoaded.value,
+    )
     assertNotNull(container.lipSyncPipeline.latestMouthRegionBitmap())
   }
 
   @Test
-  fun t1_f11_04_avatarPreviewScreenContentRendersStageTeleprompterAnd6Subgraphs() {
+  fun t1_f11_04_avatarPreviewScreenContentRendersTeleprompterAndAvatarActions() {
     val crop = E2eFixtures.createValidPortraitBitmap(256, 256)
     val profile = AvatarEnrollmentProfile(
       profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
@@ -544,17 +580,25 @@ class Tier1FeatureF09ToF13Test {
     }
 
     composeRule.onNodeWithText("Every commuter train runs on solar").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_take_selfie_button").assertIsDisplayed()
     composeRule.onNodeWithTag("ditto_pick_photo_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("ditto_enroll_portrait_button").assertIsDisplayed()
 
     scrollUntilNodeExists(composeRule, hasTestTag("ditto_drive_audio_button"))
-    composeRule.onNodeWithTag("ditto_load_runtime_button").assertIsDisplayed()
     composeRule.onNodeWithTag("ditto_drive_audio_button").assertIsDisplayed()
 
+    // The six Ditto subgraph pills and the runtime loader are gone from the screen.
+    listOf("ditto_enroll_portrait_button", "ditto_load_runtime_button").forEach { tag ->
+      assertTrue(
+        "Retired Avatar Preview widget " + tag + " must not be rendered",
+        composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty(),
+      )
+    }
     DittoSubgraphSlot.entries.forEach { slot ->
       val shortName = slot.fileName.removeSuffix(".tflite")
-      scrollUntilNodeExists(composeRule, hasTestTag("ditto_subgraph_pill_$shortName"))
-      composeRule.onNodeWithTag("ditto_subgraph_pill_$shortName").assertIsDisplayed()
+      assertTrue(
+        "Retired Ditto subgraph pill " + shortName + " must not be rendered",
+        composeRule.onAllNodesWithTag("ditto_subgraph_pill_" + shortName).fetchSemanticsNodes().isEmpty(),
+      )
     }
   }
 
@@ -657,12 +701,18 @@ class Tier1FeatureF09ToF13Test {
 
   @Test
   fun t1_f12_04_brollLibraryViewModelTogglesOverlaysAndAttachesCapturedFile() {
-    runBlocking { container.clipRepository.ensureSeeded() }
-    val clip = StudioSeedCatalog.starterClips().first()
+    // ensureSeeded() deletes the legacy sample stories, so this clip is staged under a fresh id.
+    val clipId = "clip-broll-overlay-test"
+    runBlocking {
+      container.clipRepository.ensureSeeded()
+      container.clipRepository.saveClip(
+        StudioSeedCatalog.starterClips().first().copy(id = clipId),
+      )
+    }
     val vm = BrollLibraryViewModel(container.clipRepository)
 
-    vm.bind(clip.id)
-    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clip.id && it.assets.isNotEmpty() }
+    vm.bind(clipId)
+    awaitFlowStatePumpingMain(vm.uiState) { it.clip?.id == clipId && it.assets.isNotEmpty() }
 
     vm.toggleOverlay("overlay-ticker-metro")
     val videoFile = File(container.context.cacheDir, "broll_capture.mp4").apply {
@@ -676,7 +726,7 @@ class Tier1FeatureF09ToF13Test {
       c != null && "overlay-ticker-metro" in c.attachedOverlayIds && c.sourceVideoUri == expectedUri
     }
 
-    val persisted = runBlocking { container.clipRepository.getClip(clip.id) }!!
+    val persisted = runBlocking { container.clipRepository.getClip(clipId) }!!
     assertTrue("overlay-ticker-metro" in persisted.attachedOverlayIds)
     assertEquals(expectedUri, persisted.sourceVideoUri)
   }
@@ -718,13 +768,21 @@ class Tier1FeatureF09ToF13Test {
     composeRule.onNodeWithTag("editor_speed_1").assertIsDisplayed()
     composeRule.onNodeWithTag("editor_speed_2").assertIsDisplayed()
 
-    scrollUntilNodeExists(composeRule, hasTestTag("timeline_trimmer_canvas"))
-    composeRule.onNodeWithTag("timeline_trimmer_canvas").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("editor_timeline_card"))
+    composeRule.onNodeWithTag("editor_timeline_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("timeline_scrub_canvas").assertIsDisplayed()
+    composeRule.onNodeWithTag("timeline_broll_slot").assertIsDisplayed()
+
+    // The retired single-canvas trimmer must not come back.
+    assertTrue(
+      "Retired timeline_trimmer_canvas must not be rendered",
+      composeRule.onAllNodesWithTag("timeline_trimmer_canvas").fetchSemanticsNodes().isEmpty(),
+    )
 
     composeRule.onNodeWithTag("editor_export_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("editor_export_composition_summary", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Multi-Track MP4 Composition").assertIsDisplayed()
+    composeRule.onNodeWithText("Export Video").assertIsDisplayed()
     composeRule.onNodeWithTag("confirm_enqueue_render_button").assertIsDisplayed()
   }
 
@@ -762,6 +820,8 @@ class Tier1FeatureF09ToF13Test {
     assertEquals(2, plan.silentSegmentCount)
   }
 
+  // The bitmap comparison needs the real Android graphics pipeline.
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   @OptIn(UnstableApi::class)
   @Test
   fun t1_f13_02_studioFrameCanvasGeneratorAndLowerThirdOverlayRenderBitmaps() {

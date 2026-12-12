@@ -132,7 +132,7 @@ class EditorComposePreviewRenderTest {
   private fun TallPhoneSinglePaneHarness(clipTitle: String) {
     val first = StudioSeedCatalog.starterClips().first()
     val backStack = rememberNavBackStack(
-      StudioNavKey.Spark(first.ideaPrompt),
+      StudioNavKey.Spark,
       StudioNavKey.VoiceRecord(first.id),
     )
     val adaptiveInfo = currentWindowAdaptiveInfo()

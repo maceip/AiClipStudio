@@ -152,7 +152,7 @@ class ClipStudioScreenshotTest {
   @Composable
   private fun AdaptiveSparkSupportingHarness(forceTwoPanes: Boolean) {
     val sparkState = sampleSparkState()
-    val backStack = rememberNavBackStack(StudioNavKey.Spark(sparkState.ideaInput), StudioNavKey.SparkPreview)
+    val backStack = rememberNavBackStack(StudioNavKey.Spark, StudioNavKey.SparkPreview)
     val adaptiveInfo = currentWindowAdaptiveInfo()
     val directive = remember(adaptiveInfo, forceTwoPanes) {
       val base = calculatePaneScaffoldDirective(adaptiveInfo)

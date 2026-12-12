@@ -8,8 +8,12 @@ sealed interface StudioNavKey : NavKey {
   @Serializable
   data object Library : StudioNavKey
 
+  /**
+   * The Spark surface. Navigation arguments carry stable references only, so the draft text lives
+   * in the durable draft store and the request ledger, never in the key.
+   */
   @Serializable
-  data class Spark(val initialIdea: String = "") : StudioNavKey
+  data object Spark : StudioNavKey
 
   @Serializable
   data object SparkPreview : StudioNavKey

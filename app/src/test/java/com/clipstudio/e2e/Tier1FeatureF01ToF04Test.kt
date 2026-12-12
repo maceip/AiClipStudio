@@ -55,6 +55,7 @@ import com.clipstudio.core.designsystem.components.StudioDetailTopBar
 import com.clipstudio.core.designsystem.components.StudioDisabledHintCaption
 import com.clipstudio.core.designsystem.components.StudioEmptyStateCard
 import com.clipstudio.core.designsystem.components.StudioFeedbackBanner
+import com.clipstudio.core.designsystem.components.StudioNavDestinationItem
 import com.clipstudio.core.designsystem.components.StudioTopBar
 import com.clipstudio.core.designsystem.theme.BodyFontFamily
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
@@ -69,6 +70,7 @@ import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioMotionTokens
 import com.clipstudio.core.designsystem.theme.StudioSemanticColors
 import com.clipstudio.core.designsystem.theme.StudioStageObsidian
+import com.clipstudio.core.designsystem.theme.StudioDarkColors
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.designsystem.theme.studioSemanticColors
 import com.clipstudio.core.model.BannerSeverity
@@ -95,7 +97,7 @@ import com.clipstudio.feature.spark.SparkScreenContent
 import com.clipstudio.feature.spark.SparkUiState
 import com.clipstudio.feature.spark.SparkViewModel
 import com.clipstudio.navigation.ClipStudioBackStackController
-import com.clipstudio.navigation.TopLevelDestination
+import com.clipstudio.navigation.StudioRootTab
 import com.clipstudio.navigation.computeStudioPaneDirective
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
@@ -130,6 +132,32 @@ class Tier1FeatureF01ToF04Test {
     container = E2eStudioContainer(ctx)
   }
 
+  /**
+   * The JVM host has no `.litertlm` weights, so Spark's generation path runs against a fake
+   * engine that reports itself ready and streams a deterministic four-beat script.
+   */
+  private val fakeLlmEngine = E2eConfigurableLlmEngine(
+    initialState = LlmEngineState(isReady = true, mode = LlmEngineMode.LITERT_ON_DEVICE),
+  )
+
+  /**
+   * `ClipRepository.ensureSeeded()` now deletes the three legacy sample stories instead of
+   * seeding them, so library tests stage their own user-made clips under fresh ids.
+   */
+  private val LEGACY_SAMPLE_CLIP_IDS =
+    setOf("clip-metro-solar", "clip-ondevice-ai", "clip-night-markets")
+
+  private fun userMadeClips(): List<ClipProject> =
+    listOf("clip-user-solar", "clip-user-ondevice-ai", "clip-user-night-markets")
+      .zip(StudioSeedCatalog.starterClips())
+      .map { (id, clip) -> clip.copy(id = id) }
+
+  private suspend fun seedUserMadeClips(): List<ClipProject> {
+    val clips = userMadeClips()
+    clips.forEach { clip -> container.clipRepository.saveClip(clip) }
+    return clips
+  }
+
   // ---- F01: Design System & Conformity Primitives ----
 
   @Test
@@ -150,22 +178,25 @@ class Tier1FeatureF01ToF04Test {
     }
     composeRule.waitForIdle()
 
+    // The palette now comes from docs/super-story/system/tokens.json: canvas #090A0B, accent #DFFF00.
     val resolved = scheme!!
-    assertEquals(ChartreuseElectric, resolved.primary)
-    assertEquals(ChartreuseInk, resolved.onPrimary)
-    assertEquals(ChartreuseTonalPalette.Neutral6, resolved.background)
-    assertEquals(ChartreuseTonalPalette.Neutral4, resolved.surfaceContainerLowest)
-    assertEquals(Color(0xFF0B0D0F), ChartreuseTonalPalette.Neutral4)
-    assertEquals(Color(0xFF0B0D0F), StudioStageObsidian)
-    assertEquals(StudioDangerDark, resolved.error)
+    assertEquals(StudioDarkColors.accent, resolved.primary)
+    assertEquals(StudioDarkColors.onAccent, resolved.onPrimary)
+    assertEquals(StudioDarkColors.canvas, resolved.background)
+    assertEquals(StudioDarkColors.canvas, resolved.surfaceContainerLowest)
+    assertEquals(Color(0xFF090A0B), StudioDarkColors.canvas)
+    assertEquals(Color(0xFF090A0B), StudioStageObsidian)
+    assertEquals(Color(0xFFFF918C), StudioDarkColors.error)
+    assertEquals(StudioDarkColors.error, resolved.error)
     assertEquals(true, darkLocal)
-    assertEquals(StudioDangerDark, semantic!!.errorAccent)
+    assertEquals(StudioDarkColors.error, semantic!!.errorAccent)
   }
 
   @Test
   fun t1_f01_motionTokensProvideExpressiveAndCalmSpecs() {
     var expressiveTokens: StudioMotionTokens? = null
     var calmTokens: StudioMotionTokens? = null
+    var reducedTokens: StudioMotionTokens? = null
 
     composeRule.setContent {
       ClipStudioTheme(motionPreference = MotionPreference.EXPRESSIVE) {
@@ -174,20 +205,26 @@ class Tier1FeatureF01ToF04Test {
       ClipStudioTheme(motionPreference = MotionPreference.CALM) {
         calmTokens = LocalStudioMotion.current
       }
+      ClipStudioTheme(motionPreference = MotionPreference.REDUCED) {
+        reducedTokens = LocalStudioMotion.current
+      }
     }
     composeRule.waitForIdle()
 
     val expressive = expressiveTokens!!
     val calm = calmTokens!!
+    val reduced = reducedTokens!!
     assertEquals(MotionPreference.EXPRESSIVE, expressive.preference)
     assertEquals(MotionPreference.CALM, calm.preference)
+    assertEquals(MotionPreference.REDUCED, reduced.preference)
 
+    // Motion is token driven: every shipped preference animates with a tween.
     val expressiveSpatial = expressive.spatialSpec<Float>()
     val calmSpatial = calm.spatialSpec<Float>()
-    assertTrue(expressiveSpatial is SpringSpec<Float>)
+    assertTrue(expressiveSpatial is TweenSpec<Float>)
     assertTrue(calmSpatial is TweenSpec<Float>)
     assertTrue((calmSpatial as TweenSpec<Float>).durationMillis > 0)
-    assertNotEquals(expressiveSpatial, calmSpatial)
+    assertEquals(expressiveSpatial, calmSpatial)
 
     val expEffects = expressive.effectsSpec<Float>() as TweenSpec<Float>
     val expEnter = expressive.pageEnterSpec<Float>() as TweenSpec<Float>
@@ -197,6 +234,12 @@ class Tier1FeatureF01ToF04Test {
     assertTrue(expExit.durationMillis > 0)
     assertTrue((calm.effectsSpec<Float>() as TweenSpec<Float>).durationMillis > 0)
     assertTrue((calm.pageEnterSpec<Float>() as TweenSpec<Float>).durationMillis > 0)
+
+    // Reduced motion collapses every duration to zero without changing state.
+    assertEquals(0, (reduced.spatialSpec<Float>() as TweenSpec<Float>).durationMillis)
+    assertEquals(0, (reduced.effectsSpec<Float>() as TweenSpec<Float>).durationMillis)
+    assertEquals(0, (reduced.pageEnterSpec<Float>() as TweenSpec<Float>).durationMillis)
+    assertEquals(0, (reduced.pageExitSpec<Float>() as TweenSpec<Float>).durationMillis)
   }
 
   @Test
@@ -502,62 +545,66 @@ class Tier1FeatureF01ToF04Test {
   }
 
   @Test
-  fun t1_f02_backStackControllerPushReplaceAndActiveTopLevelMapping() {
+  fun t1_f02_backStackControllerPushReplaceAndRootTabMapping() {
     val stack = mutableListOf<NavKey>(StudioNavKey.Library)
     val controller = ClipStudioBackStackController(stack)
 
-    assertEquals(TopLevelDestination.LIBRARY, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.activeTab)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     controller.push(StudioNavKey.CloneStudio(1))
-    assertEquals(TopLevelDestination.CLONES, controller.activeTopLevel)
+    assertEquals(StudioRootTab.CLONES, controller.tabFor(controller.current))
 
-    controller.push(StudioNavKey.Spark("Solar ferries"))
-    assertEquals(TopLevelDestination.SPARK, controller.activeTopLevel)
+    controller.push(StudioNavKey.Spark)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     controller.push(StudioNavKey.SparkPreview)
-    assertEquals(TopLevelDestination.SPARK, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     controller.replaceTop(StudioNavKey.Editor("clip-1"))
-    assertEquals(TopLevelDestination.LIBRARY, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
     assertFalse(stack.contains(StudioNavKey.SparkPreview))
     assertEquals(StudioNavKey.Editor("clip-1"), controller.current)
 
     controller.push(StudioNavKey.VoiceRecord("clip-1"))
-    assertEquals(TopLevelDestination.LIBRARY, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     controller.push(StudioNavKey.RenderQueue)
-    assertEquals(TopLevelDestination.RENDER, controller.activeTopLevel)
+    assertEquals(StudioRootTab.RENDER, controller.tabFor(controller.current))
 
+    // Settings is a sub-screen of the Spark surface, not a dock tab of its own.
     controller.push(StudioNavKey.Settings)
-    assertEquals(TopLevelDestination.SETTINGS, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     controller.push(StudioNavKey.ModelManager)
-    assertEquals(TopLevelDestination.SETTINGS, controller.activeTopLevel)
+    assertEquals(StudioRootTab.SPARK, controller.tabFor(controller.current))
 
     assertTrue(controller.popBack())
     assertEquals(StudioNavKey.Settings, controller.current)
   }
 
   @Test
-  fun t1_f02_continueSparkToVoiceAndOpenSparkSetupCorrectStack() {
+  fun t1_f02_sparkPreviewAndVoiceRecordSetupCorrectStack() {
     val tabletStack = mutableListOf<NavKey>(StudioNavKey.Library)
     val tabletController = ClipStudioBackStackController(tabletStack)
 
-    tabletController.openSpark(initialIdea = "Solar express bus", expandedWindow = true)
+    tabletController.push(StudioNavKey.Spark)
+    tabletController.push(StudioNavKey.SparkPreview)
     assertEquals(
       listOf<NavKey>(
         StudioNavKey.Library,
-        StudioNavKey.Spark("Solar express bus"),
+        StudioNavKey.Spark,
         StudioNavKey.SparkPreview,
       ),
       tabletStack,
     )
 
-    tabletController.continueSparkToVoice("clip-1")
+    tabletController.push(StudioNavKey.VoiceRecord("clip-1"))
     assertEquals(
       listOf<NavKey>(
         StudioNavKey.Library,
-        StudioNavKey.Spark("Solar express bus"),
+        StudioNavKey.Spark,
+        StudioNavKey.SparkPreview,
         StudioNavKey.VoiceRecord("clip-1"),
       ),
       tabletStack,
@@ -565,19 +612,19 @@ class Tier1FeatureF01ToF04Test {
 
     val phoneStack = mutableListOf<NavKey>(StudioNavKey.Library)
     val phoneController = ClipStudioBackStackController(phoneStack)
-    phoneController.openSpark(initialIdea = "Microgrid launch", expandedWindow = false)
+    phoneController.push(StudioNavKey.Spark)
     assertEquals(
       listOf<NavKey>(
         StudioNavKey.Library,
-        StudioNavKey.Spark("Microgrid launch"),
+        StudioNavKey.Spark,
       ),
       phoneStack,
     )
-    phoneController.continueSparkToVoice("clip-1")
+    phoneController.push(StudioNavKey.VoiceRecord("clip-1"))
     assertEquals(
       listOf<NavKey>(
         StudioNavKey.Library,
-        StudioNavKey.Spark("Microgrid launch"),
+        StudioNavKey.Spark,
         StudioNavKey.VoiceRecord("clip-1"),
       ),
       phoneStack,
@@ -589,7 +636,7 @@ class Tier1FeatureF01ToF04Test {
     val json = Json
     val routes: List<StudioNavKey> = listOf(
       StudioNavKey.Library,
-      StudioNavKey.Spark("Transit solar launch"),
+      StudioNavKey.Spark,
       StudioNavKey.SparkPreview,
       StudioNavKey.Editor("clip-42"),
       StudioNavKey.VoiceRecord("clip-42"),
@@ -610,45 +657,46 @@ class Tier1FeatureF01ToF04Test {
   }
 
   @Test
-  fun t1_f02_topLevelDestinationsExposeFiveCanonicalTabsAndStrings() {
-    val entries = TopLevelDestination.entries
+  fun t1_f02_dockExposesThreeCanonicalRootTabsAndTheirTestTags() {
+    // The detached dock carries exactly three root tabs: there is no Library tab and no Settings tab.
+    val entries = StudioRootTab.entries
     assertEquals(
       listOf(
-        TopLevelDestination.LIBRARY,
-        TopLevelDestination.CLONES,
-        TopLevelDestination.SPARK,
-        TopLevelDestination.RENDER,
-        TopLevelDestination.SETTINGS,
+        StudioRootTab.SPARK,
+        StudioRootTab.CLONES,
+        StudioRootTab.RENDER,
       ),
       entries,
     )
     assertEquals(
-      listOf("Library", "Clones", "Spark", "Render", "Settings"),
+      listOf("Spark", "Clones", "Render"),
       entries.map { it.label },
     )
 
-    val expectedStrings = listOf(
-      "nav_library" to "Library",
-      "nav_clones" to "Clones",
-      "nav_spark" to "Spark",
-      "nav_render" to "Render",
-      "nav_settings" to "Settings",
-    )
-    expectedStrings.forEach { (resName, expectedText) ->
-      val resId = container.context.resources.getIdentifier(
-        resName,
-        "string",
-        container.context.packageName,
+    // The dock renders one destination per root tab; the tag is derived by the design system.
+    val dockDestinations = entries.map { tab ->
+      StudioNavDestinationItem(
+        id = tab.id,
+        label = tab.label,
+        selectedIcon = Icons.Outlined.AutoAwesome,
+        unselectedIcon = Icons.Outlined.AutoAwesome,
       )
-      assertTrue("Missing string resource R.string.$resName in :app", resId != 0)
-      assertEquals(expectedText, container.context.getString(resId))
     }
+    assertEquals(
+      listOf("nav_tab_spark", "nav_tab_clones", "nav_tab_render"),
+      dockDestinations.map { it.testTag },
+    )
+    assertFalse(
+      "The dock must not expose a Library or Settings tab",
+      dockDestinations.any { it.testTag == "nav_tab_library" || it.testTag == "nav_tab_settings" },
+    )
   }
 
   // ---- F03: Library & Honest Studio Readiness ----
 
   @Test
-  fun t1_f03_libraryViewModelSeedsStarterClipsAndPublishesUiState() {
+  fun t1_f03_libraryViewModelPublishesUserMadeClipsAndSeedsModels() {
+    val seeded = runSuspendingPumpingMain { seedUserMadeClips() }
     val vm = LibraryViewModel(
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
@@ -663,15 +711,21 @@ class Tier1FeatureF01ToF04Test {
     assertFalse(state.isLoading)
     assertEquals(3, state.filteredClips.size)
     assertEquals(
-      StudioSeedCatalog.starterClips().map { it.id }.toSet(),
+      seeded.map { it.id }.toSet(),
       state.clips.map { it.id }.toSet(),
     )
+    assertTrue(
+      "The removed sample stories must not reappear in the library",
+      state.clips.none { it.id in LEGACY_SAMPLE_CLIP_IDS },
+    )
+    runSuspendingPumpingMain { container.modelRepository.ensureSeeded() }
     val models = runSuspendingPumpingMain { container.modelRepository.observeModels().first() }
-    assertEquals(4, models.size)
+    assertEquals(5, models.size)
   }
 
   @Test
   fun t1_f03_librarySearchQueryFiltersByTitleIdeaAndDeskTag() {
+    runSuspendingPumpingMain { seedUserMadeClips() }
     val vm = LibraryViewModel(
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
@@ -682,15 +736,15 @@ class Tier1FeatureF01ToF04Test {
 
     vm.onIntent(LibraryIntent.UpdateSearch("Solar"))
     val byTitle = awaitFlowStatePumpingMain(vm.uiState) { it.searchQuery == "Solar" }
-    assertEquals(listOf("clip-metro-solar"), byTitle.filteredClips.map { it.id })
+    assertEquals(listOf("clip-user-solar"), byTitle.filteredClips.map { it.id })
 
     vm.onIntent(LibraryIntent.UpdateSearch("TECH BRIEF"))
     val byDesk = awaitFlowStatePumpingMain(vm.uiState) { it.searchQuery == "TECH BRIEF" }
-    assertEquals(listOf("clip-ondevice-ai"), byDesk.filteredClips.map { it.id })
+    assertEquals(listOf("clip-user-ondevice-ai"), byDesk.filteredClips.map { it.id })
 
     vm.onIntent(LibraryIntent.UpdateSearch("parking lots"))
     val byIdea = awaitFlowStatePumpingMain(vm.uiState) { it.searchQuery == "parking lots" }
-    assertEquals(listOf("clip-night-markets"), byIdea.filteredClips.map { it.id })
+    assertEquals(listOf("clip-user-night-markets"), byIdea.filteredClips.map { it.id })
 
     vm.onIntent(LibraryIntent.UpdateSearch(""))
     val cleared = awaitFlowStatePumpingMain(vm.uiState) { it.searchQuery.isEmpty() }
@@ -699,6 +753,7 @@ class Tier1FeatureF01ToF04Test {
 
   @Test
   fun t1_f03_libraryStatusFilterIsolatesMatchingClipStatus() {
+    runSuspendingPumpingMain { seedUserMadeClips() }
     val vm = LibraryViewModel(
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
@@ -713,7 +768,7 @@ class Tier1FeatureF01ToF04Test {
       ideaPrompt = "Electric ferries launch across bay",
       deskTag = "TRANSIT",
       status = ClipStatus.RENDERED,
-      beats = StudioSeedCatalog.starterClips().first().beats.map { it.copy(clipId = "clip-rendered-1") },
+      beats = userMadeClips().first().beats.map { it.copy(clipId = "clip-rendered-1") },
     )
     runSuspendingPumpingMain { container.clipRepository.saveClip(renderedClip) }
     awaitFlowStatePumpingMain(vm.uiState) { it.clips.any { c -> c.id == renderedClip.id } }
@@ -731,6 +786,7 @@ class Tier1FeatureF01ToF04Test {
 
   @Test
   fun t1_f03_libraryDeleteClipRemovesFromRepositoryAndUiState() {
+    runSuspendingPumpingMain { seedUserMadeClips() }
     val vm = LibraryViewModel(
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
@@ -739,18 +795,18 @@ class Tier1FeatureF01ToF04Test {
     )
     awaitFlowStatePumpingMain(vm.uiState) { !it.isLoading && it.clips.size == 3 }
 
-    vm.onIntent(LibraryIntent.DeleteClip("clip-ondevice-ai"))
+    vm.onIntent(LibraryIntent.DeleteClip("clip-user-ondevice-ai"))
     val after = awaitFlowStatePumpingMain(vm.uiState) { state ->
-      state.clips.none { it.id == "clip-ondevice-ai" }
+      state.clips.none { it.id == "clip-user-ondevice-ai" }
     }
 
     assertEquals(2, after.clips.size)
-    assertNull(runSuspendingPumpingMain { container.clipRepository.getClip("clip-ondevice-ai") })
+    assertNull(runSuspendingPumpingMain { container.clipRepository.getClip("clip-user-ondevice-ai") })
   }
 
   @Test
   fun t1_f03_libraryScreenContentRendersCardsModelBadgeCloneBannerAndFab() {
-    val clips = StudioSeedCatalog.starterClips()
+    val clips = userMadeClips()
     var openedClipId: String? = null
     var newSparkTriggered = false
     var modelManagerOpened = false
@@ -802,7 +858,7 @@ class Tier1FeatureF01ToF04Test {
   fun t1_f04_sparkViewModelGeneratesFourBeatsFromIdea() {
     val draftStore = SparkDraftStore()
     val vm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = fakeLlmEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = draftStore,
@@ -834,7 +890,7 @@ class Tier1FeatureF01ToF04Test {
   fun t1_f04_sparkViewModelEditsAndReordersBeatsCleanly() {
     val draftStore = SparkDraftStore()
     val vm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = fakeLlmEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = draftStore,
@@ -868,7 +924,7 @@ class Tier1FeatureF01ToF04Test {
   fun t1_f04_sparkViewModelRewritesSingleBeatByTone() {
     val draftStore = SparkDraftStore()
     val vm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = fakeLlmEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = draftStore,
@@ -900,7 +956,7 @@ class Tier1FeatureF01ToF04Test {
   fun t1_f04_sparkDraftStorePublishesUpdatesToSparkLivePreviewContent() {
     val draftStore = SparkDraftStore()
     val sparkVm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = fakeLlmEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = draftStore,

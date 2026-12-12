@@ -191,13 +191,14 @@ class AppwideBugFixesRegressionTest {
       StudioNavKey.AvatarPreview("clip-1"),
     )
     val controller = ClipStudioBackStackController(stack)
-    controller.returnToOrOpenEditor("clip-1")
+    controller.returnToOrOpen(StudioNavKey.Editor("clip-1"))
     assertEquals(listOf(StudioNavKey.Library, StudioNavKey.Editor("clip-1")), stack)
 
-    controller.openSpark(initialIdea = "First pitch")
-    assertEquals(StudioNavKey.Spark("First pitch"), controller.current)
-    controller.openSpark(initialIdea = "Second pitch")
-    assertEquals(StudioNavKey.Spark("Second pitch"), controller.current)
+    controller.push(StudioNavKey.Spark)
+    assertEquals(StudioNavKey.Spark, controller.current)
+    // Re-opening Spark never stacks a second Spark entry.
+    controller.returnToOrOpen(StudioNavKey.Spark)
+    assertEquals(StudioNavKey.Spark, controller.current)
     assertEquals(1, stack.count { it is StudioNavKey.Spark })
   }
 

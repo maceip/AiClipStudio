@@ -119,7 +119,8 @@ class StudioButtonAndSelectorTest {
       val textNode = composeRule.onNodeWithText(label, useUnmergedTree = true)
       val layout = textNode.fetchTextLayoutResult()
       assertEquals(BodyFontFamily, layout.layoutInput.style.fontFamily)
-      assertEquals(14.sp, layout.layoutInput.style.fontSize)
+      // labelLarge now projects the action type from tokens.json: 16 sp.
+      assertEquals(16.sp, layout.layoutInput.style.fontSize)
       assertTextNotClipped(label, layout)
     }
 
@@ -454,7 +455,8 @@ class StudioButtonAndSelectorTest {
     menuText.assertIsDisplayed()
     val layout = menuText.fetchTextLayoutResult()
     assertEquals(BodyFontFamily, layout.layoutInput.style.fontFamily)
-    assertEquals(14.sp, layout.layoutInput.style.fontSize)
+    // labelLarge now projects the action type from tokens.json: 16 sp.
+    assertEquals(16.sp, layout.layoutInput.style.fontSize)
 
     composeRule.onNodeWithText("Quick 9:16 1080p Render").performClick()
     assertEquals(1, menuItemClicks)

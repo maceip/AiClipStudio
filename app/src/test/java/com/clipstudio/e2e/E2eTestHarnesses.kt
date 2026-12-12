@@ -65,6 +65,7 @@ import com.clipstudio.core.ml.audio.ming.Backend
 import com.clipstudio.core.ml.audio.ming.CharClasses
 import com.clipstudio.core.ml.audio.ming.GraphCall
 import com.clipstudio.core.ml.audio.ming.HostMath
+import com.clipstudio.core.ml.audio.ming.MingVoiceEncoder
 import com.clipstudio.core.ml.avatar.LiteRtAvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.LiteRtDittoAvatarHarness
 import com.clipstudio.core.ml.avatar.PortraitCropper
@@ -107,6 +108,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -764,6 +766,13 @@ class E2eConfigurableLlmEngine(
     return Result.success(Unit)
   }
 
+  /**
+   * The JVM host has no `.litertlm` weights, so the fake reports a successful auto-load
+   * instead of the real engine's "not installed" failure.
+   */
+  override suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend): Result<Unit> =
+    Result.success(Unit)
+
   override fun streamCompletion(
     prompt: String,
     systemInstruction: String,
@@ -891,17 +900,41 @@ object E2eFixtures {
     return file
   }
 
+  /**
+   * True only when the real on-device Ming-3.0 voice encoder is installed. The shipped encoder
+   * graph is ~858 MB, so the sparse placeholder bundle staged by the fixtures never satisfies
+   * this: voice enrollment needs the Android LiteRT runtime and real weights, neither of which
+   * exist on the JVM test host.
+   */
+  /**
+   * True only when the real on-device Ditto talking-head runtime is installed. The harness stages
+   * 9-byte TFL3 header placeholders, so the LiteRT runtime cannot open a graph and the
+   * talking-head preview cannot produce a frame on the JVM test host.
+   */
+  fun onDeviceDittoTalkingHeadRuntimeInstalled(harnessRegistry: ModelHarnessRegistry): Boolean =
+    DittoSubgraphSlot.entries.all { slot ->
+      val file = harnessRegistry.resolveDittoSubgraphFile(slot) ?: return@all false
+      file.isFile && file.length() >= 1_000_000L
+    }
+
+  fun onDeviceMingVoiceEncoderInstalled(harnessRegistry: ModelHarnessRegistry): Boolean {
+    val encoder = File(
+      harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS),
+      MingVoiceEncoder.ENCODER_FILE,
+    )
+    return encoder.isFile && encoder.length() >= 800_000_000L
+  }
+
   fun stageCreatorVoiceEnrollment(
     context: Context,
     profileId: String = CreatorCloneProfile.DEFAULT_PROFILE_ID,
     durationMs: Long = 1_600L,
   ): File {
     val dir = File(context.filesDir, "enrollments/voice/$profileId").apply { mkdirs() }
-    val wav = writeValidPcm16MonoWav(File(dir, "ref_24k.wav"), durationMs = durationMs, sampleRateHz = 24_000)
-    val xvec = FloatArray(1024) { 0.1f }
-    val bb = ByteBuffer.allocate(xvec.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-    xvec.forEach { bb.putFloat(it) }
-    File(dir, "speaker_xvec.bin").writeBytes(bb.array())
+    // CreatorCloneRepository discovers an enrollment as ref_44k.wav + ming_voice.bin + ming_voice.txt.
+    val wav = writeValidPcm16MonoWav(File(dir, "ref_44k.wav"), durationMs = durationMs, sampleRateHz = 44_100)
+    writeFloatArrayBin(File(dir, "ming_voice.bin"), FloatArray(1024) { 0.1f })
+    File(dir, "ming_voice.txt").writeText("Studio voice calibration sample.")
     File(dir, "ref_transcript.txt").writeText("Studio voice calibration sample.")
     return wav
   }
@@ -1265,4 +1298,54 @@ fun scrollUntilNodeExists(
     org.robolectric.shadows.ShadowLooper.shadowMainLooper().idleFor(15L, TimeUnit.MILLISECONDS)
     composeRule.waitForIdle()
   }
+}
+
+/**
+ * The real app graph keeps its repositories inside the generated Hilt component. A Robolectric
+ * test cannot declare a Hilt entry point in the test source set (the entry point would never be
+ * added to the application component), so the generated component is read reflectively to reach
+ * the very same singletons the app shell uses.
+ */
+fun realAppClipRepository(): com.clipstudio.core.data.repository.ClipRepository? = runCatching {
+  val app = androidx.test.core.app.ApplicationProvider
+    .getApplicationContext<com.clipstudio.ClipStudioApplication>()
+  // The Hilt bytecode transform adds the component holder to the application at build time, so
+  // the generated component is reached reflectively.
+  val holderInterface = Class.forName("dagger.hilt.internal.GeneratedComponentManagerHolder")
+  val component = holderInterface.getMethod("generatedComponent").invoke(app)
+  var type: Class<*>? = component.javaClass
+  while (type != null) {
+    val field = type.declaredFields.firstOrNull { it.name == "clipRepositoryProvider" }
+    if (field != null) {
+      field.isAccessible = true
+      @Suppress("UNCHECKED_CAST")
+      val provider = field.get(component) as javax.inject.Provider<com.clipstudio.core.data.repository.ClipRepository>
+      return provider.get()
+    }
+    type = type.superclass
+  }
+  null
+}.getOrNull()
+
+/**
+ * The Unified Home lists only user-made clips (the legacy sample stories are deleted on launch),
+ * so app-shell journeys stage their own clip in the real Room database under a fresh id.
+ */
+fun seedRealAppClip(clipId: String) {
+  val repository = realAppClipRepository()
+    ?: error("The real app graph is not available in this Robolectric environment.")
+  kotlinx.coroutines.runBlocking {
+    repository.saveClip(com.clipstudio.core.data.db.StudioSeedCatalog.starterClips().first().copy(id = clipId))
+  }
+}
+
+/** True only when the real on-device `.litertlm` writing model is installed on this host. */
+fun onDeviceWritingModelInstalled(): Boolean {
+  val app = androidx.test.core.app.ApplicationProvider
+    .getApplicationContext<com.clipstudio.ClipStudioApplication>()
+  val selected = kotlinx.coroutines.runBlocking {
+    app.modelRepository.observeModels().first().firstOrNull { it.isSelected }
+  }
+  val path = selected?.localPath?.takeIf { it.isNotBlank() } ?: return false
+  return File(path).isFile && File(path).length() > 0L
 }

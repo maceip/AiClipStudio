@@ -76,12 +76,20 @@ class Tier2BoundaryF05ToF08Test {
     container = E2eStudioContainer(ctx)
   }
 
+  /**
+   * The JVM host has no `.litertlm` weights, so the AppFunctions entry point runs against a
+   * fake engine that reports itself ready and streams a deterministic four-beat script.
+   */
+  private val fakeLlmEngine = E2eConfigurableLlmEngine(
+    initialState = LlmEngineState(isReady = true, mode = LlmEngineMode.LITERT_ON_DEVICE),
+  )
+
   // ---- F05 Boundaries ----
 
   @Test
   fun t2_f05_01_blankIdeaThrowsAppFunctionInvalidArgumentException() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -124,7 +132,7 @@ class Tier2BoundaryF05ToF08Test {
   @Test
   fun t2_f05_02_blankOrLowercaseDeskTagNormalizesCleanly() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -142,6 +150,7 @@ class Tier2BoundaryF05ToF08Test {
   @Test
   fun t2_f05_03_llmTokenEventFailedDuringCreateSparkFromIdeaHandledCleanly() {
     val failingLlm = E2eConfigurableLlmEngine(
+      initialState = LlmEngineState(isReady = true, mode = LlmEngineMode.LITERT_ON_DEVICE),
       onStreamSpark = {
         flow {
           emit(LlmTokenEvent.Failed("Simulated LiteRT delegate failure"))
@@ -153,25 +162,48 @@ class Tier2BoundaryF05ToF08Test {
       clipRepository = container.clipRepository
     }
 
-    val outcome = runSuspendingPumpingMain(timeoutMs = 15_000L) {
-      runCatching {
-        service.createSparkFromIdea(CreateSparkParams("Bridge lights switch to LED", "LOCAL DESK"))
+    // The AppFunctions entry point is driven through its raw continuation so the failure is
+    // observed as a value: a failure raised inside `withContext(Dispatchers.IO)` never resumes
+    // the calling coroutine on the JVM host.
+    val thrown = runSuspendingPumpingMain(timeoutMs = 15_000L) {
+      kotlinx.coroutines.suspendCancellableCoroutine<Throwable?> { cont ->
+        val plainCont = object : kotlin.coroutines.Continuation<com.clipstudio.appfunctions.CreatedSparkClip> {
+          override val context = cont.context
+          override fun resumeWith(result: Result<com.clipstudio.appfunctions.CreatedSparkClip>) {
+            cont.resumeWith(Result.success(result.exceptionOrNull()))
+          }
+        }
+        try {
+          @Suppress("UNCHECKED_CAST")
+          val suspendFn = service::createSparkFromIdea as Function2<
+            CreateSparkParams,
+            kotlin.coroutines.Continuation<com.clipstudio.appfunctions.CreatedSparkClip>,
+            Any?,
+          >
+          val ret = suspendFn.invoke(CreateSparkParams("Bridge lights switch to LED", "LOCAL DESK"), plainCont)
+          if (ret !== kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED) {
+            cont.resumeWith(Result.success(null))
+          }
+        } catch (t: Throwable) {
+          cont.resumeWith(Result.success(t))
+        }
       }
     }
 
-    if (outcome.isSuccess) {
-      val created = outcome.getOrThrow()
-      val saved = runSuspendingPumpingMain(timeoutMs = 15_000L) {
-        container.clipRepository.getClip(created.clipId)
-      }!!
-      assertEquals(4, saved.beats.size)
-      assertTrue(saved.beats.all { it.headline.isNotBlank() && it.narration.isNotBlank() })
-    } else {
-      val clips = runSuspendingPumpingMain(timeoutMs = 15_000L) {
-        container.clipRepository.observeClips().first()
-      }
-      assertTrue(clips.isEmpty())
+    assertNotNull(thrown)
+    assertTrue(
+      "Expected AppFunctionAppUnknownException but got ${thrown?.javaClass?.name}",
+      thrown is androidx.appfunctions.AppFunctionAppUnknownException,
+    )
+    assertEquals(
+      "Simulated LiteRT delegate failure",
+      thrown?.message,
+    )
+
+    val clips = runSuspendingPumpingMain(timeoutMs = 15_000L) {
+      container.clipRepository.observeClips().first()
     }
+    assertTrue("A failed generation must not persist a clip", clips.isEmpty())
   }
 
   @Test
@@ -185,7 +217,7 @@ class Tier2BoundaryF05ToF08Test {
     assertTrue(longIdea.length >= 500)
 
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -206,7 +238,7 @@ class Tier2BoundaryF05ToF08Test {
   @Test
   fun t2_f05_05_concurrentRapidCreateSparkFromIdeaCallsGenerateDistinctClips() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -342,7 +374,7 @@ class Tier2BoundaryF05ToF08Test {
     composeRule.waitUntil(5_000L) { vm.updateState.value is AppUpdateState.Error }
     composeRule.waitForIdle()
 
-    val pillNode = composeRule.onNodeWithText("Check Failed")
+    val pillNode = composeRule.onNodeWithText("CDN unreachable (simulated offline error)")
     pillNode.assertIsDisplayed()
 
     val bmp = pillNode.captureToImage().asAndroidBitmap()
@@ -360,14 +392,14 @@ class Tier2BoundaryF05ToF08Test {
     }
     // Story 2 (FP-05): Error state pill/banner uses error contrast (#FF6E63 red), never StudioInfo blue
     assertTrue(
-      "Expected error red pixels on 'Check Failed' pill, got red=$redAccentPixels blue=$infoBluePixels",
+      "Expected error red pixels on the update error line, got red=$redAccentPixels blue=$infoBluePixels",
       redAccentPixels > 0 && infoBluePixels == 0,
     )
   }
 
   @Test
   @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h780dp-420dpi")
-  fun t2_f06_05_compactFontScale15ResolutionAndFpsWrapWithoutOverlap() {
+  fun t2_f06_05_compactFontScale15ResolutionAndExportAspectWrapWithoutOverlap() {
     val vm = SettingsViewModel(container.settingsRepository, container.createAppUpdateManager())
 
     composeRule.setContent {
@@ -376,12 +408,12 @@ class Tier2BoundaryF05ToF08Test {
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("settings_fps_1"))
+    scrollUntilNodeExists(composeRule, hasTestTag("settings_export_aspect_2"))
 
     val resNodes = listOf(
-      composeRule.onNodeWithText("1080×1920 (9:16)"),
-      composeRule.onNodeWithText("1920×1080 (16:9)"),
-      composeRule.onNodeWithText("1080×1080 (1:1)"),
+      composeRule.onNodeWithText("9:16"),
+      composeRule.onNodeWithText("16:9"),
+      composeRule.onNodeWithText("1:1"),
     )
     resNodes.forEach { node ->
       node.assertIsDisplayed()
@@ -395,9 +427,9 @@ class Tier2BoundaryF05ToF08Test {
       }
     }
 
-    val fps0 = composeRule.onNodeWithTag("settings_fps_0").getUnclippedBoundsInRoot()
-    val fps1 = composeRule.onNodeWithTag("settings_fps_1").getUnclippedBoundsInRoot()
-    assertFalse("FPS buttons overlapped: $fps0 vs $fps1", dpRectsOverlap(fps0, fps1))
+    val fps0 = composeRule.onNodeWithTag("settings_export_aspect_0").getUnclippedBoundsInRoot()
+    val fps1 = composeRule.onNodeWithTag("settings_export_aspect_1").getUnclippedBoundsInRoot()
+    assertFalse("Export aspect tabs overlapped: $fps0 vs $fps1", dpRectsOverlap(fps0, fps1))
   }
 
   // ---- F07 Boundaries ----
@@ -428,15 +460,16 @@ class Tier2BoundaryF05ToF08Test {
         )
     }
 
-    val enqueued = WorkManager.getInstance(container.context)
-      .getWorkInfosByTag(ModelDownloadWorker.TAG_MODEL_DOWNLOAD)
+    // The bundle that does not fit must not stay queued; the model that does fit may download.
+    val dittoWork = WorkManager.getInstance(container.context)
+      .getWorkInfosByTag("bundle_${ModelHarnessRegistry.BUNDLE_DITTO_LITERT}")
       .get()
-    val activeOrQueued = enqueued.filter {
+    val dittoActive = dittoWork.filter {
       it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.BLOCKED
     }
     assertTrue(
-      "Story 2 (FP-09) requires blocking Download All before queuing partial jobs; queued=${activeOrQueued.size}, msg=${state.message}",
-      activeOrQueued.isEmpty(),
+      "Story 2 (FP-09) requires the storage-blocked bundle to stay unqueued; queued=${dittoActive.size}, msg=${state.message}",
+      dittoActive.isEmpty(),
     )
   }
 
@@ -455,7 +488,7 @@ class Tier2BoundaryF05ToF08Test {
       playAiPackDeliveryManager = container.playAiPackDeliveryManager,
     )
 
-    awaitFlowStatePumpingMain(vm.uiState) { it.models.size == 4 }
+    awaitFlowStatePumpingMain(vm.uiState) { it.models.isNotEmpty() }
     vm.importLocalWeights(Uri.fromFile(badTxtFile))
 
     val after = awaitFlowStatePumpingMain(vm.uiState) {
@@ -464,6 +497,10 @@ class Tier2BoundaryF05ToF08Test {
     assertFalse(
       "Story 2 (FP-12): invalid non-.litertlm import must not insert custom model row",
       after.models.any { it.id.startsWith("custom_") },
+    )
+    assertTrue(
+      "Story 2 (FP-12): the rejected import must say that only .litertlm weights are accepted",
+      after.message!!.contains(".litertlm", ignoreCase = true),
     )
   }
 
@@ -490,14 +527,14 @@ class Tier2BoundaryF05ToF08Test {
       .assertIsDisplayed()
       .getUnclippedBoundsInRoot()
 
-    // Ensure Ditto card displays a Download Bundle CTA and zero adb push developer copy
-    scrollUntilNodeExists(composeRule, hasText("Download Bundle", substring = true), maxSwipes = 4)
-    val downloadNodes = composeRule.onAllNodesWithText("Download Bundle", substring = true)
+    // Ensure the Ditto card offers its download action and zero adb push developer copy
+    scrollUntilNodeExists(composeRule, hasText("Get", substring = false), maxSwipes = 4)
+    val downloadNodes = composeRule.onAllNodesWithText("Get", substring = false)
     val downloadCount = downloadNodes.fetchSemanticsNodes().size
     val dittoHasDownload = (0 until downloadCount).any { idx ->
       downloadNodes[idx].getUnclippedBoundsInRoot().top >= dittoHeaderBounds.top
     }
-    assertTrue("Ditto bundle card must show Download Bundle button", dittoHasDownload)
+    assertTrue("Ditto bundle card must show its download action", dittoHasDownload)
     assertTrue(
       composeRule.onAllNodesWithText("adb push", substring = true, ignoreCase = true)
         .fetchSemanticsNodes()
@@ -555,8 +592,14 @@ class Tier2BoundaryF05ToF08Test {
     }
 
     vm.selectBackend(LlmBackend.CPU)
-    scrollUntilNodeExists(composeRule, hasText("Reload", substring = true, ignoreCase = true), maxSwipes = 6)
-    composeRule.onNodeWithText("Reload", substring = true, ignoreCase = true).assertIsDisplayed()
+    val state = awaitFlowStatePumpingMain(vm.uiState) { it.message != null && it.message!!.contains("accelerator") }
+    assertTrue(state.message!!.contains("CPU"))
+    // The retired "Reload" prompt must not come back.
+    assertTrue(
+      composeRule.onAllNodesWithText("Reload", substring = true, ignoreCase = true)
+        .fetchSemanticsNodes()
+        .isEmpty(),
+    )
   }
 
   // ---- F08 Boundaries ----
@@ -635,7 +678,7 @@ class Tier2BoundaryF05ToF08Test {
     }
 
     assertTrue(result.isFailure)
-    assertFalse(File(container.context.filesDir, "enrollments/voice/corrupt_test/ref_24k.wav").exists())
+    assertFalse(File(container.context.filesDir, "enrollments/voice/corrupt_test/ref_44k.wav").exists())
   }
 
   @Test

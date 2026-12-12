@@ -18,7 +18,7 @@ import java.security.MessageDigest
 
 /**
  * Permanent regression guardrails preventing recurrence of every production incident:
- * 1. Light/olive default theme regression (must default to Obsidian #0B0D0F + Chartreuse #C4F82A).
+ * 1. Light/olive default theme regression (must default to the Obsidian canvas + chartreuse accent tokens).
  * 2. Signing keystore drift breaking in-place Direct App Updates.
  * 3. Missing Ming voice-cloning encoders in ModelHarnessRegistry / models-manifest.json.
  * 4. Legacy bloated UI widgets, chips/badges, or old Editor/Avatar/Settings sections re-entering screens.
@@ -40,8 +40,8 @@ class RegressionGuardrailTest {
     val defaults = StudioSettings()
     assertEquals("App must default to Dark mode", ThemeMode.DARK, defaults.themeMode)
     assertFalse("Dynamic color must default off to preserve Chartreuse palette", defaults.dynamicColorEnabled)
-    assertEquals("Dark background must be Obsidian #0B0D0F", ChartreuseTonalPalette.Neutral4, ClipStudioDarkColorScheme.background)
-    assertEquals("Dark primary must be Chartreuse #C4F82A", ChartreuseElectric, ClipStudioDarkColorScheme.primary)
+    assertEquals("Dark background must be the Obsidian canvas token", ChartreuseTonalPalette.Neutral4, ClipStudioDarkColorScheme.background)
+    assertEquals("Dark primary must be the electric chartreuse accent token", ChartreuseElectric, ClipStudioDarkColorScheme.primary)
     assertEquals(SpeechEnginePreference.MING_3_0, defaults.speechEngine)
   }
 

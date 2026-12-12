@@ -34,8 +34,10 @@ import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
+import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmTokenEvent
 import com.clipstudio.core.model.MotionPreference
+import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.feature.settings.ModelManagerScreen
 import com.clipstudio.feature.settings.ModelManagerViewModel
@@ -49,6 +51,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -75,12 +78,20 @@ class Tier1FeatureF05ToF08Test {
     container = E2eStudioContainer(ctx)
   }
 
+  /**
+   * The JVM host has no `.litertlm` weights, so the AppFunctions entry point runs against a
+   * fake engine that reports itself ready and streams a deterministic four-beat script.
+   */
+  private val fakeLlmEngine = E2eConfigurableLlmEngine(
+    initialState = LlmEngineState(isReady = true, mode = LlmEngineMode.LITERT_ON_DEVICE),
+  )
+
   // ---- F05: AppFunctions Headless Entry ----
 
   @Test
   fun t1_f05_01_createSparkFromIdeaPersistsScripted4BeatProject() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -102,7 +113,7 @@ class Tier1FeatureF05ToF08Test {
   @Test
   fun t1_f05_02_createSparkFromIdeaReturnsMatchingCreatedSparkClip() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -121,7 +132,7 @@ class Tier1FeatureF05ToF08Test {
   @Test
   fun t1_f05_03_createSparkFromIdeaDefaultsDeskTagWhenNull() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -139,7 +150,7 @@ class Tier1FeatureF05ToF08Test {
   @Test
   fun t1_f05_04_createSparkFromIdeaAttachesDefaultLowerThirdOverlay() {
     val service = ClipStudioAppFunctionService().apply {
-      llmEngine = container.llmEngine
+      llmEngine = fakeLlmEngine
       clipRepository = container.clipRepository
     }
 
@@ -160,6 +171,7 @@ class Tier1FeatureF05ToF08Test {
       "TAKEAWAY|Two Lines Next|Outer express corridors join the solar network in Q3.|Closing anchor tag",
     ).joinToString("\n")
     val customLlm = E2eConfigurableLlmEngine(
+      initialState = LlmEngineState(isReady = true, mode = LlmEngineMode.LITERT_ON_DEVICE),
       onStreamSpark = {
         flow {
           emit(LlmTokenEvent.Delta("HOOK|Subway Batteries Live|...", 32f))
@@ -277,26 +289,31 @@ class Tier1FeatureF05ToF08Test {
     }
 
     composeRule.onNodeWithTag("settings_direct_app_updates").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_update_action_button").assertIsDisplayed()
     composeRule.onNodeWithTag("settings_open_model_manager").assertIsDisplayed()
 
-    scrollUntilNodeExists(composeRule, hasTestTag("settings_theme_mode_2"))
-    composeRule.onNodeWithTag("settings_theme_mode_0").assertIsDisplayed()
-    composeRule.onNodeWithTag("settings_theme_mode_1").assertIsDisplayed()
-    composeRule.onNodeWithTag("settings_theme_mode_2").assertIsDisplayed().performClick()
+    // Speech Engine is an underline tab row with the two shipped engines.
+    scrollUntilNodeExists(composeRule, hasTestTag("settings_speech_engine_1"))
+    composeRule.onNodeWithTag("settings_speech_engine_0").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_speech_engine_1").assertIsDisplayed().performClick()
 
-    scrollUntilNodeExists(composeRule, hasTestTag("settings_motion_profile_2"))
-    composeRule.onNodeWithTag("settings_motion_profile_0").assertIsDisplayed()
-    composeRule.onNodeWithTag("settings_motion_profile_1").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("settings_motion_profile_2").assertIsDisplayed()
-
-    scrollUntilNodeExists(composeRule, hasTestTag("settings_fps_1"))
-    composeRule.onNodeWithTag("settings_fps_0").assertIsDisplayed()
-    composeRule.onNodeWithTag("settings_fps_1").assertIsDisplayed().performClick()
+    // Default Export Aspect is an underline tab row with the three shipped resolutions.
+    scrollUntilNodeExists(composeRule, hasTestTag("settings_export_aspect_2"))
+    composeRule.onNodeWithTag("settings_export_aspect_0").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_export_aspect_1").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_export_aspect_2").assertIsDisplayed().performClick()
 
     awaitFlowStatePumpingMain(vm.settings) { s ->
-      s.themeMode == ThemeMode.DARK &&
-        s.motionPreference == MotionPreference.CALM &&
-        s.defaultFrameRate == ExportFrameRate.FPS_60
+      s.speechEngine == SpeechEnginePreference.SYSTEM_TTS &&
+        s.defaultResolution == ExportResolution.SQUARE_1080
+    }
+
+    // The retired theme / motion / frame-rate chip rows must not come back.
+    listOf("settings_theme_mode_0", "settings_motion_profile_0", "settings_fps_0").forEach { tag ->
+      assertTrue(
+        "Retired settings selector " + tag + " must not be rendered",
+        composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty(),
+      )
     }
 
     // Scroll back up to tap Model Manager link
@@ -483,6 +500,15 @@ class Tier1FeatureF05ToF08Test {
 
   @Test
   fun t1_f08_02_liteRtLlmEngineStreamsStructuredBeatsAndSupportsCancellation() {
+    runSuspendingPumpingMain { container.modelRepository.ensureSeeded() }
+    val selectedModel = runSuspendingPumpingMain { container.modelRepository.observeModels().first() }
+      .firstOrNull { it.isSelected }
+    val installedWeights = selectedModel?.localPath?.takeIf { it.isNotBlank() }
+    assumeTrue(
+      "Requires an installed .litertlm model bundle; the JVM test host ships no on-device weights",
+      installedWeights != null && File(installedWeights).isFile && File(installedWeights).length() > 0L,
+    )
+
     val events = mutableListOf<LlmTokenEvent>()
     runBlocking {
       container.llmEngine.streamSparkBeats("Transit solar update").collect { ev ->
@@ -513,7 +539,13 @@ class Tier1FeatureF05ToF08Test {
   }
 
   @Test
-  fun t1_f08_03_liteRtAudioGenHarnessEnrollsValid24kHzWavAndSpeakerVector() {
+  fun t1_f08_03_liteRtAudioGenHarnessEnrollsValid44kHzWavIntoMingVoiceBin() {
+    assumeTrue(
+      "Requires the real on-device Ming-3.0 voice encoder (Android LiteRT runtime + 858 MB weights); " +
+        "the JVM test host has neither",
+      E2eFixtures.onDeviceMingVoiceEncoderInstalled(container.harnessRegistry),
+    )
+
     val srcWav = E2eFixtures.writeValidPcm16MonoWav(
       File(container.context.cacheDir, "voice_ref_44k.wav"),
       durationMs = 1_500L,
@@ -529,15 +561,17 @@ class Tier1FeatureF05ToF08Test {
     }
 
     assertTrue(result.isSuccess)
-    val speakerBin = result.getOrThrow()
-    assertTrue(speakerBin.isFile)
-    assertEquals(1024L * 4L, speakerBin.length())
-    val ref24k = File(speakerBin.parentFile, "ref_24k.wav")
-    assertTrue(ref24k.isFile)
-    val decoded = PcmAudioResampler.parsePcm16MonoWav(ref24k)
-    assertEquals(24_000, decoded.sampleRateHz)
+    val voiceBin = result.getOrThrow()
+    assertTrue(voiceBin.isFile)
+    assertEquals("ming_voice.bin", voiceBin.name)
+    assertTrue(voiceBin.length() > 0L)
+    assertTrue(File(voiceBin.parentFile, "ming_voice.txt").isFile)
+    val ref44k = File(voiceBin.parentFile, "ref_44k.wav")
+    assertTrue(ref44k.isFile)
+    val decoded = PcmAudioResampler.parsePcm16MonoWav(ref44k)
+    assertEquals(44_100, decoded.sampleRateHz)
     assertTrue(decoded.durationMs >= 1_000L)
-    assertEquals(speakerBin.absolutePath, container.audioGenHarness.state.value.enrolledSpeakerPath)
+    assertEquals(voiceBin.absolutePath, container.audioGenHarness.state.value.enrolledSpeakerPath)
   }
 
   @Test
