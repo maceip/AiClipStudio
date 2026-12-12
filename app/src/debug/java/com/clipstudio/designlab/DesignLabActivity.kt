@@ -68,19 +68,20 @@ fun DesignLabGallery() {
   if (current == null) {
     DesignLabIndex(onOpen = { open = it })
   } else {
-    Box(Modifier.fillMaxSize().background(Color(0xFF0B0D0F))) {
-      ConceptContent(current.first, current.second)
+    Column(Modifier.fillMaxSize().background(Color(0xFF0B0D0F))) {
       Text(
         "← Index",
         color = Color.White.copy(alpha = 0.65f),
         fontSize = 13.sp,
         modifier = Modifier
           .statusBarsPadding()
-          .padding(start = 16.dp, top = 6.dp)
           .clickable { open = null }
           .testTag("designlab_back")
-          .padding(8.dp),
+          .padding(start = 16.dp, top = 4.dp, bottom = 4.dp),
       )
+      Box(Modifier.weight(1f)) {
+        ConceptContent(current.first, current.second)
+      }
     }
   }
 }
