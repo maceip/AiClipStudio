@@ -2290,16 +2290,18 @@ async def serve_static_screen(filename: str) -> FileResponse:
 
 
 @app.get("/preload.js")
-async def serve_antigravity_sidecar_preload() -> Response:
-    """Serves Antigravity's official sidecar_sdk/preload.js when present (no-op outside Antigravity)."""
-    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or os.path.expanduser("~/.gemini/antigravity")
-    preload_path = Path(app_data) / "lib" / "node_modules" / "sidecar_sdk" / "preload.js"
-    if preload_path.is_file():
-        return Response(
-            content=preload_path.read_text(encoding="utf-8"),
-            media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-store"},
-        )
+async def serve_antigravity_sidecar_preload(request: Request) -> Response:
+    """Serves Antigravity's official sidecar_sdk/preload.js when running inside an Antigravity sidecar/frame."""
+    sec_dest = request.headers.get("sec-fetch-dest", "").lower()
+    if IS_SIDECAR_MODE or sec_dest in ("iframe", "embed", "webview"):
+        app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or os.path.expanduser("~/.gemini/antigravity")
+        preload_path = Path(app_data) / "lib" / "node_modules" / "sidecar_sdk" / "preload.js"
+        if preload_path.is_file():
+            return Response(
+                content=preload_path.read_text(encoding="utf-8"),
+                media_type="application/javascript; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
     return Response(
         content="/* standalone browser mode: sidecar_sdk preload not active */\n",
         media_type="application/javascript; charset=utf-8",

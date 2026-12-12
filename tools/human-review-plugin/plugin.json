@@ -1,0 +1,12 @@
+{
+  "name": "human-review-panel",
+  "displayName": "Human Review Panel",
+  "version": "1.0.0",
+  "description": "Live Android Compose Preview 2-up review, freeform DRAW canvas, and live 60 FPS USB + LimRun remote device streaming inside the Antigravity side panel.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Human Review Panel in the side pane for this Android project",
+    "Render all Compose Previews for this Android app in the Human Review Panel",
+    "Stream my USB Android phone or a LimRun cloud device in the Human Review Panel"
+  ]
+}

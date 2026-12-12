@@ -1,0 +1,26 @@
+{
+  "command": "node",
+  "args": [
+    "./launch.mjs"
+  ],
+  "env": {
+    "NODE_USE_ENV_PROXY": "0"
+  },
+  "restart_policy": "always",
+  "display_name": "Human Review Panel",
+  "description": "Live Android Compose Preview 2-up review, freeform DRAW canvas, and live USB / LimRun remote screen streaming in the side pane.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Human Review Panel",
+    "views": [
+      {
+        "title": "Human Review Panel",
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+      }
+    ]
+  }
+}

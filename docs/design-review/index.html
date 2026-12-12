@@ -4074,7 +4074,7 @@
 
       const proto = window.location.protocol;
       if (proto !== "http:" && proto !== "https:") return "antigravity";
-      if (appState.isSidecar || typeof window.sidecar === "object") return "antigravity";
+      if (appState.isSidecar) return "antigravity";
       const ua = navigator.userAgent || "";
       if (/\b(Antigravity|Electron|VSCode)\b/i.test(ua)) return "antigravity";
       if (window.acquireVsCodeApi || window.__ANTIGRAVITY__) return "antigravity";

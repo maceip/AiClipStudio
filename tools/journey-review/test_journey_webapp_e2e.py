@@ -197,6 +197,138 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             proc.kill()
 
 
+def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> None:
+    """Verifies the installed Antigravity sidecar launcher, live host theme color matching, and REMOTE USB/LimRun tab."""
+    port = TEST_PORT + 2
+    url = f"http://127.0.0.1:{port}"
+    launcher = Path(os.path.expanduser("~/.gemini/config/plugins/human-review-panel/sidecars/panel/launch.mjs"))
+    assert launcher.is_file(), f"Expected installed plugin sidecar launcher at {launcher}"
+
+    env = os.environ.copy()
+    env["ANTIGRAVITY_SIDECAR_WEB_PORT"] = str(port)
+    proc = subprocess.Popen(
+        ["node", str(launcher)],
+        cwd=str(launcher.parent),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        wait_for_server(url)
+        preload_js = urllib.request.urlopen(f"{url}/preload.js", timeout=3).read().decode("utf-8")
+        assert "window.sidecar" in preload_js or "standalone" in preload_js
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            ctx = browser.new_context(viewport={"width": 480, "height": 860})
+            page = ctx.new_page()
+            page.goto(url, wait_until="networkidle")
+
+            # 1. Sidecar mode automatically forces antigravity side-panel layout without browser UA hacks
+            assert page.evaluate("document.documentElement.dataset.browserHost") == "antigravity"
+
+            # 2. Live Antigravity host theme-change postMessage updates colors & light/dark polarity immediately
+            page.evaluate(
+                """() => {
+                    window.postMessage({
+                      type: 'theme-change',
+                      payload: {
+                        cssVariables: {
+                          '--background': '#f5f7fa',
+                          '--foreground': '#1b1f24',
+                          '--card': '#ffffff',
+                          '--vscode-widget-border': '#d0d7de',
+                          '--primary': '#2563eb',
+                          '--primary-foreground': '#ffffff',
+                        }
+                      }
+                    }, '*');
+                }"""
+            )
+            page.wait_for_timeout(150)
+            light_theme = page.evaluate(
+                """() => ({
+                    theme: document.documentElement.dataset.theme,
+                    bg: getComputedStyle(document.body).backgroundColor,
+                    fg: getComputedStyle(document.body).color,
+                    btnBg: getComputedStyle(document.querySelector('button.btn-primary')).backgroundColor,
+                })"""
+            )
+            assert light_theme["theme"] == "light", f"Expected light theme polarity: {light_theme}"
+            assert light_theme["bg"] == "rgb(245, 247, 250)", f"Expected Antigravity light background: {light_theme}"
+            assert light_theme["btnBg"] == "rgb(37, 99, 235)", f"Expected Antigravity primary button accent: {light_theme}"
+
+            # Switch back to a custom Antigravity Dark theme
+            page.evaluate(
+                """() => {
+                    window.postMessage({
+                      type: 'theme-change',
+                      payload: {
+                        cssVariables: {
+                          '--background': '#0b0d0f',
+                          '--foreground': '#eef2f5',
+                          '--card': '#151a1e',
+                          '--vscode-widget-border': '#28313a',
+                          '--primary': '#c4f82a',
+                          '--primary-foreground': '#101800',
+                        }
+                      }
+                    }, '*');
+                }"""
+            )
+            page.wait_for_timeout(120)
+            assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+
+            # 3. Verify 3-tab Liquid Glass bottom bar (VIEWS · DRAW · REMOTE) & vendored @limrun/ui core module
+            tabs = page.evaluate(
+                "Array.from(document.querySelectorAll('#bottomGlassDock button[data-main-tab]')).map(b => b.textContent.trim())"
+            )
+            assert tabs == ["VIEWS", "DRAW", "REMOTE"]
+            has_limrun_fn = page.evaluate(
+                "import('./vendor/limrun-core.mjs').then(m => typeof m.createDeviceStream === 'function')"
+            )
+            assert has_limrun_fn is True
+
+            # Slide to REMOTE tab & verify real connected USB phone stream (or fallback) + LimRun + Cloud availability
+            page.locator('#bottomGlassDock button[data-main-tab="remote"]').click()
+            page.wait_for_timeout(500)
+            assert page.evaluate("document.getElementById('viewportTrack').classList.contains('tab-remote')")
+
+            dev_resp = json.loads(urllib.request.urlopen(f"{url}/api/remote/devices", timeout=6).read().decode("utf-8"))
+            for d in dev_resp.get("usbDevices", []):
+                assert not str(d.get("serial", "")).startswith("emulator-"), "Law 4: local emulators must never appear!"
+            if dev_resp.get("limrunConfigured"):
+                assert page.locator("#createLimrunBtn").is_visible()
+
+            if any(d.get("online") for d in dev_resp.get("usbDevices", [])):
+                # Wait for real live frame from connected physical USB phone (either WebCodecs canvas or ADB fallback img)
+                deadline = time.time() + 12.0
+                got_live_frame = False
+                while time.time() < deadline:
+                    got_live_frame = page.evaluate(
+                        """() => {
+                            const c = document.getElementById('usbMirrorCanvas');
+                            const img = document.getElementById('usbFallbackImg');
+                            return (c.classList.contains('visible') && c.width > 0 && c.height > 0) ||
+                                   (img.classList.contains('visible') && img.naturalWidth > 0);
+                        }"""
+                    )
+                    if got_live_frame:
+                        break
+                    page.wait_for_timeout(300)
+                assert got_live_frame, "Expected real live frame rendered from connected physical USB Android phone!"
+
+            ctx.close()
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None:
     env = os.environ.copy()
     env["PORT"] = str(TEST_PORT)
