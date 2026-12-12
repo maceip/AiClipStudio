@@ -558,8 +558,8 @@
           "id": "ditto-mt6991-decoder",
           "localRelPath": "decoder_stitch_MediaTek_MT6991.tflite",
           "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/decoder_stitch_MediaTek_MT6991.tflite",
-          "sizeBytes": 111701108,
-          "sha256": "3213b7623a6e43410c75ad22eff5ea24f5c59869cd3ac6f5d2a9e808c63eaa2a",
+          "sizeBytes": 111694928,
+          "sha256": "abfbfa63cd1a8d56dd5b908ccd49f5d41daaedeefa3450ddeb21f93a7efd3983",
           "downloadByDefault": false
         }
       ]

@@ -660,7 +660,7 @@ class ModelDownloadQuotaAndManifestTest {
     val baseAppearance = File(dittoBaseDir, "appearance_extractor.tflite").apply { writeBytes(tfl3Header) }
     val mtkAppearance = File(dittoMtkDir, "appearance_extractor_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
     val baseDecoder = File(dittoBaseDir, "decoder_stitch.tflite").apply { writeBytes(tfl3Header) }
-    File(dittoMtkDir, "decoder_stitch_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
+    val mtkDecoder = File(dittoMtkDir, "decoder_stitch_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
     val mtkMingSpk = File(mingMtkDir, "spk_wav44k_fp32_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
 
     val registry = ModelHarnessRegistry(context, PlayAiPackDeliveryManager(context))
@@ -679,7 +679,7 @@ class ModelDownloadQuotaAndManifestTest {
       )?.canonicalPath,
     )
     assertEquals(
-      baseDecoder.canonicalPath,
+      mtkDecoder.canonicalPath,
       registry.resolveDittoSubgraphFile(
         slot = DittoSubgraphSlot.DECODER_STITCH,
         socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,
