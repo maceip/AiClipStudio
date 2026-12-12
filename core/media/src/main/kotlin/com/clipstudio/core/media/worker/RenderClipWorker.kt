@@ -254,7 +254,11 @@ class RenderClipWorker @AssistedInject constructor(
           val facePct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
           if (facePct != lastFacePct && !isStopped) {
             lastFacePct = facePct
-            val stage = "Step 1 of 2: animating your face ($facePct%)"
+            val stage = if (done == 0) {
+              "Step 1 of 2 · Preparing avatar animation…"
+            } else {
+              "Step 1 of 2 · Animating your face ($facePct%)"
+            }
             val overall = facePct / 2
             scheduleDbProgress(overall, stage, facePct % 5 == 0)
           }

@@ -404,6 +404,7 @@ fun WorkRenderQueueScreenContent(
   val bottomBarClearance = LocalStudioBottomBarClearance.current
 
   Scaffold(
+    modifier = Modifier.testTag("render_queue_screen"),
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     containerColor = MaterialTheme.colorScheme.background,
   ) { innerPadding ->
@@ -701,7 +702,7 @@ private fun RenderJobCard(
             Text(text = job.clipTitle, style = MaterialTheme.typography.titleMedium)
             Text(
               text = "${job.resolution.label} · ${job.frameRate.label} · ${formatPlaybackSpeed(job.playbackSpeed)}" +
-                if (job.status == RenderStatus.RUNNING) " · $effectivePercent%" else "",
+                if (job.status == RenderStatus.RUNNING && effectivePercent > 0) " · $effectivePercent% overall" else "",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -723,7 +724,7 @@ private fun RenderJobCard(
 
       if (job.status == RenderStatus.RUNNING || job.status == RenderStatus.QUEUED) {
         ExpressiveWavyProgressBar(
-          progress = if (job.status == RenderStatus.QUEUED && effectivePercent == 0) {
+          progress = if (effectivePercent == 0) {
             null
           } else {
             (effectivePercent / 100f).coerceIn(0f, 1f)

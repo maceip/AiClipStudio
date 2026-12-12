@@ -479,7 +479,10 @@ private fun ModelRow(
 fun voiceOptionsOf(
   bundles: List<Pair<ModelBundleSpec, BundleDiskStatus>>,
 ): List<VoiceModelOption> {
-  val voiceBundles = bundles.filter { (spec, _) -> spec.modality == ModelModality.AUDIO_TTS }
+  // The MT6991 files accelerate Ming. They are not a separately selectable voice.
+  val voiceBundles = bundles.filter { (spec, _) ->
+    spec.modality == ModelModality.AUDIO_TTS && spec.id != ModelHarnessRegistry.BUNDLE_MING_TTS_MT6991
+  }
   val onDevice = voiceBundles.map { (spec, status) ->
     VoiceModelOption(
       id = spec.id,

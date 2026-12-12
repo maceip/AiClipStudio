@@ -298,7 +298,7 @@ fun EditorScreenContent(
               label = "Export",
               highlighted = true,
               onClick = { onIntent(EditorIntent.SetExportSheetVisible(true)) },
-              modifier = Modifier.testTag("editor_bottom_export_action"),
+              modifier = Modifier.testTag(if (singleExportPlacement) "editor_export_button" else "editor_bottom_export_action"),
             )
           }
         }
@@ -815,6 +815,7 @@ private fun EditorExportModalSheet(
       modifier = Modifier
         .fillMaxWidth()
         .navigationBarsPadding()
+        .testTag("export_composition")
         .padding(horizontal = StudioSpacing.lg)
         .padding(bottom = StudioSpacing.lg),
       verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
@@ -932,7 +933,7 @@ private fun EditorExportModalSheet(
         ExpressiveOutlinedPillButton(
           text = "Cancel",
           onClick = onDismiss,
-          modifier = Modifier.weight(1f),
+          modifier = Modifier.weight(1f).testTag("export_back_to_editor"),
         )
         ExpressivePrimaryButton(
           text = if (uiState.isEnqueuingRender) "Queuing…" else "Start Render",
@@ -940,7 +941,7 @@ private fun EditorExportModalSheet(
           onClick = onStartRender,
           modifier = Modifier
             .weight(1f)
-            .testTag("confirm_enqueue_render_button"),
+            .testTag("export_start"),
         )
       }
     }

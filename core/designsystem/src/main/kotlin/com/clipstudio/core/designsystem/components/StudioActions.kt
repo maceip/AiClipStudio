@@ -94,10 +94,7 @@ fun StudioPrimaryAction(
         .semantics {
           role = Role.Button
           if (!available) disabled()
-          contentDescription = when {
-            isActive -> operation?.verb ?: label
-            else -> label
-          }
+          contentDescription = label
         }
         .clickable(
           interactionSource = interactionSource,
@@ -109,7 +106,7 @@ fun StudioPrimaryAction(
       contentAlignment = Alignment.Center,
     ) {
       Text(
-        text = if (isActive) operation?.verb ?: label else label,
+        text = label,
         style = StudioType.action,
         color = if (available) colors.onAccent else colors.muted,
         textAlign = TextAlign.Center,

@@ -328,6 +328,9 @@ class Tier1FeatureF09ToF13Test {
 
   @Test
   fun t1_f10_02_voiceRecordViewModelRefreshBundleReadinessReflectsDiskWeights() {
+    runSuspendingPumpingMain {
+      container.settingsRepository.setSpeechEngine(com.clipstudio.core.model.SpeechEnginePreference.MING_3_0)
+    }
     E2eFixtures.stageSparseBundle(container.context, ModelHarnessRegistry.BUNDLE_MING_TTS)
     val vm = createVoiceRecordVm()
 

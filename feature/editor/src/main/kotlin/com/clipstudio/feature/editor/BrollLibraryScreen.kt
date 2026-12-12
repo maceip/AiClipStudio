@@ -155,7 +155,7 @@ class BrollLibraryViewModel : ViewModel {
         // The missing-media state is only set from real data. A detection never clears a state
         // the person is in the middle of repairing.
         _uiState.update { state ->
-          if (detected.missingUri == null) return@update state
+          if (detected.missingUri == state.missingSource.session.missingUri) return@update state
           state.copy(missingSource = state.missingSource.copy(session = detected))
         }
       }
@@ -512,6 +512,8 @@ fun BrollLibraryScreen(
       } else {
         viewModel.attachPickedMedia(uri, mimeType)
       }
+    } else if (uiState.missingSource.session.stage == MissingSourceStage.PICKING_REPLACEMENT) {
+      viewModel.updateMissingSource { it.copy(stage = MissingSourceStage.MISSING) }
     }
   }
 
