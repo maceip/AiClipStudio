@@ -2262,6 +2262,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 _watcher_task: asyncio.Task[None] | None = None
+_shutting_down: bool = False
 
 
 def _write_plugin_runtime_info() -> None:
@@ -2296,6 +2297,8 @@ async def _on_startup() -> None:
 
 @app.on_event("shutdown")
 async def _on_shutdown() -> None:
+    global _shutting_down
+    _shutting_down = True
     if _watcher_task is not None:
         _watcher_task.cancel()
     device_hub_bridge.shutdown()
@@ -2860,13 +2863,15 @@ async def sse_events(request: Request) -> StreamingResponse:
                 }
             )
             yield f"data: {hello}\n\n"
-            while True:
+            while not _shutting_down:
                 if await request.is_disconnected():
                     break
                 try:
-                    msg = await asyncio.wait_for(q.get(), timeout=15.0)
+                    msg = await asyncio.wait_for(q.get(), timeout=2.0)
                     yield f"data: {json.dumps(msg)}\n\n"
                 except asyncio.TimeoutError:
+                    if _shutting_down:
+                        break
                     yield ": keepalive\n\n"
         finally:
             event_bus.unsubscribe(q)
@@ -2898,4 +2903,10 @@ if __name__ == "__main__":
     if cli_args.sidecar or os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT"):
         IS_SIDECAR_MODE = True
     configure_active_project(Path(cli_args.project_dir))
-    uvicorn.run(app, host="127.0.0.1", port=cli_args.port, log_level="info")
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=cli_args.port,
+        log_level="info",
+        timeout_graceful_shutdown=2,
+    )
