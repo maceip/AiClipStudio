@@ -129,3 +129,11 @@ NavigationReachabilityTest scans key references and treats all controller refere
 | 115 | Review the actual boundaries | Disconnected | ExportVerificationHost sits under ExportReturnHost. WorkRenderQueueScreen opens the editor or external player. No job verification action found. |
 | 116 | Keep a bad file out of the gallery | Disconnected | ExportVerificationHost sits under ExportReturnHost. WorkRenderQueueScreen opens the editor or external player. No job verification action found. |
 | 117 | Check the last performance | Disconnected | ExportVerificationHost sits under ExportReturnHost. WorkRenderQueueScreen opens the editor or external player. No job verification action found. |
+
+## Export verification and retest
+
+On December 12, 2026 the Xiaomi 15T Pro rendered the same solar train project with one narrated beat three times. The first output used 25 fps despite the 30 fps setting. The next two used the selected 30 fps. FFprobe counted 628 of 630 video frames on the first, 751 of 756 on the second, and 751 of 756 on the third. Strict FFmpeg decoding failed on the third. Its SHA-256 matched the file on the phone. A software encoder preference did not solve this and was removed. Actual codec selection in that experiment was not confirmed.
+
+Treat export integrity as a release blocker. The queue marks these files completed. A nonzero file size does not establish decodability.
+
+Retested the clean B-roll screen without a false missing-source warning, one Ming choice, progress during preparation and animation, and returning through Settings. Watch export in Past Clips opened the player chooser. Share opened the Android share chooser and was dismissed without sending. These checks establish handoff only.
