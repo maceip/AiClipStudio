@@ -26,6 +26,7 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.FrameworkMuxer
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.clipstudio.core.media.avatar.AnimatedAvatarFrameBitmapOverlay
@@ -149,6 +150,10 @@ class ClipTransformerEngine @Inject constructor(
       val transformer = Transformer.Builder(context)
         .setVideoMimeType(MimeTypes.VIDEO_H264)
         .setAudioMimeType(MimeTypes.AUDIO_AAC)
+        // MediaTek AVC encoders emit Annex-B samples with zero padding that the in-app
+        // Mp4Writer NAL scanner rejects ("Invalid Nal units"); the platform MediaMuxer
+        // performs Annex-B -> AVCC conversion robustly.
+        .setMuxerFactory(FrameworkMuxer.Factory())
         .addListener(listener)
         .build()
 
@@ -616,6 +621,7 @@ class ClipTransformerEngine @Inject constructor(
           val transformer = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .setMuxerFactory(FrameworkMuxer.Factory())
             .addListener(listener)
             .build()
           activeTransformer = transformer
