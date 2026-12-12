@@ -193,28 +193,33 @@ class RyanToastTalkingHeadProofTest {
 
     app.memoryOrchestrator.enterPhase(com.clipstudio.core.model.ActivePipelinePhase.VIDEO_AVATAR_RENDER)
     try {
-      stretches.forEachIndexed { idx, seg ->
-        val frameDir = File(workDir, "frames_beat_${idx + 1}")
-        val t0 = System.currentTimeMillis()
-        val head = renderer.render(
-          profileDir = creatorAvatarDir,
+      val batchItems = stretches.mapIndexed { idx, seg ->
+        com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadBatchItem(
           speechWav = File(seg.sourceAudioPath!!),
-          outDir = frameDir,
-          samplingSteps = 20,
-          frameFormat = TalkingHeadFrameFormat.JPEG,
-          seed = 42L + idx,
-          onProgress = { done, total ->
-            if (done == total || done % 50 == 0) {
-              Log.i(TAG, "Beat ${idx + 1} face frames: $done/$total")
-            }
-          },
-        ).getOrThrow()
+          outDir = File(workDir, "frames_beat_${idx + 1}"),
+        )
+      }
+      val t0 = System.currentTimeMillis()
+      val heads = renderer.renderBatch(
+        profileDir = creatorAvatarDir,
+        items = batchItems,
+        samplingSteps = 25,
+        frameFormat = TalkingHeadFrameFormat.JPEG,
+        seed = 42L,
+        onProgress = { done, total ->
+          if (done == total || done % 50 == 0) {
+            Log.i(TAG, "Batch face frames: $done/$total")
+          }
+        },
+      ).getOrThrow()
+      heads.forEachIndexed { idx, head ->
+        val seg = stretches[idx]
         fps = head.fps
         val beatMad = measureFaceMouthMad(head.frameFiles)
         overallMaxMouthMad = maxOf(overallMaxMouthMad, beatMad)
         Log.i(
           TAG,
-          "Beat ${idx + 1} talking-head rendered ${head.frameFiles.size} frames in ${System.currentTimeMillis() - t0}ms (mouthMAD=${"%.2f".format(beatMad)}, accel=${head.graphAccelerators})",
+          "Beat ${idx + 1} talking-head rendered ${head.frameFiles.size} frames (batch elapsed=${System.currentTimeMillis() - t0}ms, mouthMAD=${"%.2f".format(beatMad)}, accel=${head.graphAccelerators})",
         )
         assertTrue("Beat ${idx + 1} lips did not move enough (mouthMAD=$beatMad)", beatMad > 3.5)
 
