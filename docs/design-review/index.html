@@ -3,21 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AiClipStudio — Live Compose Preview Journey & Antigravity Review</title>
+  <title>AiClipStudio — Compose Preview User Journey (Current vs Proposed)</title>
   <style>
     :root {
       --bg: #0b0d0f;
       --bg-elev: #111518;
-      --surface: #161b1f;
-      --surface-2: #1d242a;
-      --border: #2a333b;
+      --surface: #151a1e;
+      --surface-2: #1c2329;
+      --border: #28313a;
       --accent: #c4f82a;
-      --accent-ink: #111a00;
+      --accent-ink: #101800;
       --text: #eef2f5;
       --muted: #93a0ad;
       --danger: #ff6464;
       --info: #38bdf8;
-      --success: #2dd4bf;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     }
@@ -29,7 +28,7 @@
       background: var(--bg);
       color: var(--text);
       font-family: var(--sans);
-      line-height: 1.48;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -40,7 +39,7 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: rgba(11, 13, 15, 0.94);
+      background: rgba(11, 13, 15, 0.95);
       backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border);
     }
@@ -56,7 +55,7 @@
       content: "";
       position: absolute;
       inset: 0;
-      width: 42%;
+      width: 40%;
       background: var(--accent);
       animation: sweep 1.15s ease-in-out infinite;
     }
@@ -66,34 +65,28 @@
     }
 
     .header-inner {
-      max-width: 1640px;
+      max-width: 1180px;
       margin: 0 auto;
-      padding: 14px 20px 0;
+      padding: 12px 20px 0;
     }
 
     .top-row {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
-      gap: 18px;
+      gap: 16px;
       flex-wrap: wrap;
-      padding-bottom: 12px;
+      padding-bottom: 10px;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: 19px;
+      font-size: 17.5px;
       font-weight: 700;
       letter-spacing: -0.015em;
     }
-    .brand p {
-      margin: 3px 0 0;
-      font-size: 13px;
-      color: var(--muted);
-      max-width: 86ch;
-    }
     .live-status-text {
-      margin-top: 4px;
+      margin-top: 2px;
       font-family: var(--mono);
       font-size: 11.5px;
       color: var(--muted);
@@ -103,32 +96,39 @@
       font-weight: 600;
     }
 
-    .toolbar-row {
+    .global-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .nav-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-      padding-bottom: 10px;
-      border-bottom: 1px solid rgba(42, 51, 59, 0.55);
+      gap: 12px;
+      border-top: 1px solid rgba(40, 49, 58, 0.55);
+      padding-top: 4px;
     }
 
-    .tool-controls, .global-actions {
+    .step-nav-wrap {
       display: flex;
       align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
     }
 
     .underline-tabs {
       display: inline-flex;
       align-items: center;
-      gap: 16px;
+      gap: 15px;
       overflow-x: auto;
       scrollbar-width: none;
     }
     .underline-tabs::-webkit-scrollbar { display: none; }
-    .underline-tabs button, .underline-tabs a {
+    .underline-tabs button {
       background: transparent;
       border: none;
       border-bottom: 2px solid transparent;
@@ -140,34 +140,11 @@
       color: var(--muted);
       cursor: pointer;
       white-space: nowrap;
-      text-decoration: none;
     }
-    .underline-tabs button:hover, .underline-tabs a:hover {
-      color: var(--text);
-    }
-    .underline-tabs button.active, .underline-tabs a.active {
+    .underline-tabs button:hover { color: var(--text); }
+    .underline-tabs button.active {
       color: var(--accent);
       border-bottom-color: var(--accent);
-    }
-
-    .color-dots {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding-left: 4px;
-    }
-    .color-dot {
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      border: 2px solid transparent;
-      padding: 0;
-      cursor: pointer;
-      transition: transform 120ms ease;
-    }
-    .color-dot.active {
-      border-color: #ffffff;
-      transform: scale(1.15);
     }
 
     button.btn {
@@ -178,12 +155,12 @@
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
-      padding: 7px 14px;
+      padding: 6px 13px;
       cursor: pointer;
       transition: border-color 120ms ease, filter 120ms ease;
     }
-    button.btn:hover { border-color: #465463; }
-    button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.btn:hover { border-color: #485665; }
+    button.btn:disabled { opacity: 0.4; cursor: not-allowed; }
     button.btn-primary {
       background: var(--accent);
       color: var(--accent-ink);
@@ -199,93 +176,68 @@
       background: transparent;
       border-color: transparent;
       color: var(--muted);
-      padding: 6px 8px;
+      padding: 5px 8px;
     }
     button.btn-text:hover { color: var(--text); }
 
     main {
-      max-width: 1640px;
+      max-width: 1180px;
       margin: 0 auto;
-      padding: 20px 20px 96px;
+      padding: 18px 20px 88px;
     }
 
-    .arch-summary {
-      border-left: 3px solid var(--accent);
-      padding: 10px 16px;
-      margin-bottom: 22px;
-      background: var(--bg-elev);
-      border-radius: 0 12px 12px 0;
-      font-size: 13.5px;
-      color: var(--muted);
+    .anno-toolbar {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding-bottom: 12px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .anno-tools-left {
+      display: flex;
+      align-items: center;
       gap: 16px;
       flex-wrap: wrap;
     }
-    .arch-summary strong { color: var(--text); }
-    .arch-links {
-      display: flex;
-      gap: 14px;
-      font-size: 12.5px;
-      white-space: nowrap;
+    .color-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
     }
-
-    /* Horizontal Stitched User Journey Filmstrip */
-    .journey-strip {
-      display: flex;
-      align-items: flex-start;
-      gap: 14px;
-      overflow-x: auto;
-      padding: 4px 2px 20px;
-      margin-bottom: 28px;
-      border-bottom: 1px solid var(--border);
+    .color-dot {
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      padding: 0;
+      cursor: pointer;
+      transition: transform 120ms ease;
     }
-    .journey-connector {
-      align-self: center;
-      color: var(--accent);
-      font-family: var(--mono);
-      font-size: 18px;
-      padding-top: 24px;
-      user-select: none;
-      flex-shrink: 0;
+    .color-dot.active {
+      border-color: #ffffff;
+      transform: scale(1.15);
     }
-    .journey-card {
-      width: 326px;
-      flex-shrink: 0;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .journey-card.focused {
-      border-color: var(--accent);
-    }
-    .journey-card-head h3 {
-      margin: 0;
-      font-size: 14.5px;
-      font-weight: 700;
-    }
-    .journey-card-head p {
-      margin: 3px 0 0;
+    .anno-hint {
       font-size: 12px;
       color: var(--muted);
-      min-height: 34px;
     }
 
-    /* Full Side-by-Side Detail Blocks */
     section.step-section {
+      padding: 8px 0 40px;
       border-bottom: 1px solid var(--border);
-      padding: 28px 0 36px;
-      scroll-margin-top: 156px;
+      margin-bottom: 28px;
     }
+    section.step-section:last-child {
+      border-bottom: none;
+    }
+
     .step-header {
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
+      align-items: baseline;
       gap: 16px;
       flex-wrap: wrap;
       margin-bottom: 16px;
@@ -300,7 +252,7 @@
       margin: 4px 0 0;
       font-size: 13.5px;
       color: var(--muted);
-      max-width: 82ch;
+      max-width: 78ch;
     }
     .step-file-ref {
       font-family: var(--mono);
@@ -308,27 +260,19 @@
       color: var(--muted);
     }
 
-    .step-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.95fr);
-      gap: 22px;
-      align-items: start;
-    }
-    @media (max-width: 1120px) {
-      .step-grid { grid-template-columns: 1fr; }
-    }
-
+    /* Strictly Two Side-by-Side Views: Current (Left) vs Proposed (Right) */
     .renders-pair {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
+      grid-template-columns: repeat(2, minmax(0, 440px));
+      justify-content: center;
+      gap: 24px;
       align-items: start;
+      margin-bottom: 22px;
     }
-    .renders-pair.single {
-      grid-template-columns: minmax(0, 440px);
-    }
-    @media (max-width: 720px) {
-      .renders-pair { grid-template-columns: 1fr; }
+    @media (max-width: 760px) {
+      .renders-pair {
+        grid-template-columns: 1fr;
+      }
     }
 
     .render-pane {
@@ -346,8 +290,8 @@
       justify-content: space-between;
       gap: 8px;
       margin-bottom: 8px;
-      font-size: 12.5px;
-      font-weight: 600;
+      font-size: 13px;
+      font-weight: 700;
       color: var(--muted);
     }
     .proposed-pane .pane-bar .pane-kind {
@@ -355,11 +299,10 @@
     }
     .pane-actions {
       display: inline-flex;
-      gap: 4px;
+      gap: 2px;
       align-items: center;
     }
 
-    /* Interactive Compose Preview + Vector SVG Overlay Stage */
     .stage-wrap {
       position: relative;
       width: 100%;
@@ -386,12 +329,9 @@
       height: 100%;
       overflow: visible;
     }
-    .anno-hit {
-      cursor: pointer;
-    }
-    .anno-selected {
-      filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.85));
-    }
+    .anno-hit { cursor: pointer; }
+    .anno-selected { filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.85)); }
+
     .composable-readout {
       margin-top: 7px;
       min-height: 17px;
@@ -403,11 +343,19 @@
       text-overflow: ellipsis;
     }
 
-    /* Suggested Fix + Antigravity Live Panel */
-    .side-column {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
+    /* Bottom Details Row Below the 2-Up Views */
+    .below-pair-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+      gap: 20px;
+      max-width: 904px;
+      margin: 0 auto;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .below-pair-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     .fix-box, .agy-box {
@@ -420,14 +368,23 @@
       border-left: 3px solid var(--accent);
     }
     .fix-box h3, .agy-box h3 {
-      margin: 0 0 6px;
+      margin: 0 0 8px;
       font-size: 14.5px;
       font-weight: 700;
     }
     .fix-box p {
-      margin: 0 0 12px;
+      margin: 0 0 10px;
       font-size: 13px;
       color: var(--muted);
+    }
+    .changes-list {
+      margin: 0 0 14px;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .changes-list li {
+      margin-bottom: 6px;
     }
 
     .anno-summary-list {
@@ -463,7 +420,7 @@
     }
     .comment-form textarea {
       width: 100%;
-      min-height: 70px;
+      min-height: 68px;
       resize: vertical;
       background: var(--bg);
       color: var(--text);
@@ -488,8 +445,8 @@
     .thread-list {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      margin-top: 14px;
+      gap: 10px;
+      margin-top: 12px;
     }
     .thread-card {
       background: var(--bg-elev);
@@ -593,8 +550,7 @@
     <div class="header-inner">
       <div class="top-row">
         <div class="brand">
-          <h1>AiClipStudio — Compose Preview User Journey & Live Antigravity Workspace</h1>
-          <p>Real Jetpack Compose @Preview renders stitched from first load: type text → expand into 4 beats → clone voice & create avatar once → speak & animate clip → export MP4.</p>
+          <h1>AiClipStudio — User Journey (Current vs Proposed Compose Previews)</h1>
           <div id="liveStatusText" class="live-status-text">Connecting to live Compose Preview & Antigravity SDK server…</div>
         </div>
         <div class="global-actions">
@@ -605,45 +561,39 @@
         </div>
       </div>
 
-      <div class="toolbar-row">
-        <div class="tool-controls">
-          <div class="underline-tabs" id="layoutModeTabs">
-            <button type="button" data-layout="both" class="active">Journey Strip + Fixes</button>
-            <button type="button" data-layout="strip">Horizontal Journey Only</button>
-            <button type="button" data-layout="fixes">Side-by-Side Fixes Only</button>
-          </div>
-
-          <div class="underline-tabs" id="annoToolTabs">
-            <button type="button" data-tool="arrow" class="active">Draw Arrow</button>
-            <button type="button" data-tool="text">Add Text</button>
-            <button type="button" data-tool="move">Move / Edit</button>
-          </div>
-
-          <div class="color-dots" id="colorPalette">
-            <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
-            <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
-            <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
-            <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
-          </div>
+      <div class="nav-row">
+        <div class="step-nav-wrap">
+          <button id="prevStepBtn" class="btn btn-text" type="button" title="Previous screen">←</button>
+          <nav class="underline-tabs" id="stepJumpTabs"></nav>
+          <button id="nextStepBtn" class="btn btn-text" type="button" title="Next screen">→</button>
         </div>
-
-        <nav class="underline-tabs" id="stepJumpTabs"></nav>
+        <div class="underline-tabs">
+          <button id="toggleAllStepsBtn" type="button">Show All 12</button>
+        </div>
       </div>
     </div>
   </header>
 
   <main>
-    <div class="arch-summary">
-      <div>
-        <strong>Core Persona Architecture Fix Included:</strong> Voice Clone & Avatar Clone are configured once in top-level <strong>Clones</strong> and auto-applied to every 4-beat Spark story (removing per-clip Take Selfie / Pick Photo from Avatar Preview).
+    <div class="anno-toolbar">
+      <div class="anno-tools-left">
+        <div class="underline-tabs" id="annoToolTabs">
+          <button type="button" data-tool="arrow" class="active">Draw Arrow</button>
+          <button type="button" data-tool="text">Add Text</button>
+          <button type="button" data-tool="move">Move / Edit</button>
+        </div>
+        <div class="color-dots" id="colorPalette">
+          <button type="button" class="color-dot active" data-color="#C4F82A" style="background:#C4F82A;" title="Chartreuse"></button>
+          <button type="button" class="color-dot" data-color="#FF5E5B" style="background:#FF5E5B;" title="Coral"></button>
+          <button type="button" class="color-dot" data-color="#38BDF8" style="background:#38BDF8;" title="Cyan"></button>
+          <button type="button" class="color-dot" data-color="#F8FAFC" style="background:#F8FAFC;" title="White"></button>
+        </div>
       </div>
-      <div class="arch-links">
-        <a href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/ux_storybook.html?v=4" target="_blank" rel="noopener">Original Storybook v4</a>
-        <a href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/swarm-review/ALL_SWARM_REVIEWS.md" target="_blank" rel="noopener">All 12 Swarm Docs</a>
+      <div class="anno-hint">
+        Drag on either screen to draw an arrow · Double-click any arrow or text to edit · <a href="https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/ux_storybook.html?v=4" target="_blank" rel="noopener">Prior Swarm Archive</a>
       </div>
     </div>
 
-    <div id="journeyStripContainer" class="journey-strip"></div>
     <div id="detailSectionsContainer"></div>
   </main>
 
@@ -657,90 +607,129 @@
         narrative: "Creator opens Clip Studio on first load, types their story sentence into the top prompt card, and taps Generate.",
         sourceFile: "feature/library/src/main/kotlin/com/clipstudio/feature/library/LibraryScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey01FirstLoadHomePreview",
-        proposedFqn: null, suggestedFix: null
+        proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed01FirstLoadHomePreview",
+        changes: [
+          "Surfaces subtle inline readiness note under Generate confirming saved global Voice & Avatar Clones auto-apply to new stories.",
+          "Adds direct inline Watch and Share actions on completed clips so creators play finished MP4s right from Home.",
+          "Preserves Unified Home layout with top-right ⚙ gear and detached 3-tab Liquid Glass dock."
+        ],
+        suggestedFix: {
+          id: "fix_home_persona_watch",
+          title: "Show global Voice & Avatar auto-apply note + direct Watch/Share on completed clips",
+          summary: "Confirms saved global Clones apply automatically to new Spark stories and exposes inline Watch/Share actions.",
+          prompt: "In feature/library/src/main/kotlin/com/clipstudio/feature/library/LibraryScreen.kt, set `showPersonaAndWatchActions: Boolean = true` by default on `LibraryScreenContent`, and update `Journey01FirstLoadHomePreview`."
+        }
       },
       {
         id: "02_four_beats", step: 2, shortTitle: "4 Beats",
         title: "Spark Story — Expand Into 4 Editable Beats",
-        narrative: "On-device Qwen3 expands the typed sentence into 4 structured beats (Hook, Context, Proof, Takeaway) with inline tone rewrites.",
+        narrative: "On-device Qwen3 expands the typed sentence into 4 structured beats with inline tone rewrites and zero clutter.",
         sourceFile: "feature/spark/src/main/kotlin/com/clipstudio/feature/spark/SparkScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey02SparkFourBeatsPreview",
         proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed02SparkUnifiedContinuePreview",
+        changes: [
+          "Replaces split competing Voice / Avatar / Open Timeline footer buttons with a single primary Continue with My Voice & Avatar CTA.",
+          "Auto-applies saved global Voice & Avatar Clones across all 4 beats so creators flow straight to a voiced timeline.",
+          "Keeps clean ordinal 1–4 beat cards with voiceover script + inline Punchier / Shorter / Add Fact rewrites."
+        ],
         suggestedFix: {
           id: "fix_spark_unified_cta",
           title: "Auto-apply global Voice & Avatar Clones + single full-width Continue CTA",
-          summary: "When global Voice & Avatar Clones are already enrolled in Clones, applies them automatically to all 4 beats so creators flow Spark → Timeline → Export without per-clip enrollment detours.",
-          prompt: "In SparkScreen.kt set unifiedContinueFooter = true by default and update Journey02SparkFourBeatsPreview."
+          summary: "Applies global Voice & Avatar Clones automatically across all 4 beats with a single primary Continue CTA.",
+          prompt: "In feature/spark/src/main/kotlin/com/clipstudio/feature/spark/SparkScreen.kt, set `unifiedContinueFooter: Boolean = true` by default on `SparkScreenContent`, and update `Journey02SparkFourBeatsPreview`."
         }
       },
       {
         id: "03_clone_voice", step: 3, shortTitle: "Clone Voice",
-        title: "Clones — Record & Save Creator Voice",
-        narrative: "Creator records a 7.8-second voice calibration take and saves their neural Ming-3.0 speaker embedding.",
+        title: "Clones — Record & Save Global Creator Voice",
+        narrative: "Creator records a 7.8-second voice calibration take once in Clones and saves their reusable Ming-3.0 speaker embedding.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey03CloneVoicePreview",
         proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed03CloneVoiceNextStepPreview",
+        changes: [
+          "Surfaces a direct Next: Create Avatar forward action immediately after saving the voice clone.",
+          "Keeps inline editable voice clone title, large circular round Mic Record button, and Save Voice active only after capture.",
+          "Speech Engine selection stays relocated in Settings (⚙)."
+        ],
         suggestedFix: {
           id: "fix_voice_next_avatar",
           title: "Surface direct Next: Create Avatar button after voice clone saves",
-          summary: "Once hasVoiceClone is true, displays a direct forward action that switches straight to the Avatar tab without scrolling back to the top underline bar.",
-          prompt: "In CloneStudioScreen.kt set showNextStepActions = true by default and update Journey03CloneVoicePreview."
+          summary: "Once hasVoiceClone is true, displays a direct forward action that switches straight to the Avatar tab.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt, set `showNextStepActions: Boolean = true` by default on `CloneStudioScreenContent`, and update `Journey03CloneVoicePreview`."
         }
       },
       {
         id: "04_create_avatar", step: 4, shortTitle: "Create Avatar",
-        title: "Clones — Capture & Enroll Talking Avatar",
-        narrative: "Creator captures or picks a portrait photo, locks a 256×256 face crop, and enrolls their Ditto TalkingHead avatar profile.",
+        title: "Clones — Capture & Enroll Global Talking Avatar",
+        narrative: "Creator captures or picks a portrait photo once in Clones, locks a 256×256 face crop, and enrolls their global Ditto TalkingHead persona.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey04CreateAvatarPreview",
         proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed04CloneAvatarSingleCtaPreview",
+        changes: [
+          "Eliminates competing dual bright-lime buttons by hiding Save Avatar Clone once enrolled and demoting Preview Talking to secondary.",
+          "Adds a single primary CTA: Use Voice & Avatar in Clip.",
+          "Zero GPU/NPU/CPU hardware toggles and zero status pills."
+        ],
         suggestedFix: {
           id: "fix_avatar_single_cta",
           title: "Eliminate stacked duplicate primary buttons & add Use Voice & Avatar in Clip",
-          summary: "Hides redundant Save Avatar Clone once already enrolled, makes Preview Talking secondary, and provides a single primary Use Voice & Avatar in Clip button.",
-          prompt: "In CloneStudioScreen.kt set showNextStepActions = true by default and update Journey04CreateAvatarPreview."
+          summary: "Hides redundant Save Avatar Clone once enrolled and provides a single primary Use Voice & Avatar in Clip button.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/CloneStudioScreen.kt, set `showNextStepActions: Boolean = true` by default on `CloneStudioScreenContent`, and update `Journey04CreateAvatarPreview`."
         }
       },
       {
         id: "05_speak_beats", step: 5, shortTitle: "Speak Beats",
         title: "Voice Booth — Speak All 4 Beats in Cloned Voice",
-        narrative: "Creator synthesizes all 4 beats of their typed solar-train script in their cloned Ming-3.0 voice with per-beat playback and redo.",
+        narrative: "Creator synthesizes all 4 beats of their typed solar-train script in their cloned Ming-3.0 voice while preserving beat WAV paths.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/VoiceBoothContent.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey05VoiceBoothSpokenPreview",
         proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed05VoiceBoothAvatarStepPreview",
+        changes: [
+          "Prevents FP-24/FP-25 audio-wipe dead end by providing a direct forward CTA out of Voice Booth with all 4 beat WAVs preserved.",
+          "Routes completed 4/4 voiced beats directly into Next: Animate Talking Avatar (with a clean Skip to timeline link)."
+        ],
         suggestedFix: {
           id: "fix_voice_to_avatar_step",
           title: "Route completed Voice Booth directly into Animate Talking Avatar",
-          summary: "Updates the completion card primary button to Next: Animate Talking Avatar with a compact Skip to timeline option below.",
-          prompt: "In VoiceBoothContent.kt set showAvatarStepAction = true by default and update Journey05VoiceBoothSpokenPreview."
+          summary: "Updates the 4/4 voiced completion card primary CTA to Next: Animate Talking Avatar.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/VoiceBoothContent.kt, set `showAvatarStepAction: Boolean = true` by default on `VoiceRecordScreenContent`, and update `Journey05VoiceBoothSpokenPreview`."
         }
       },
       {
         id: "06_talking_avatar", step: 6, shortTitle: "Talking Avatar",
-        title: "Avatar Preview — Lip-Sync Avatar to Typed Script",
-        narrative: "Enrolled avatar speaks the creator's synthesized voiceover at 25 fps with live word-highlighted teleprompter underneath.",
+        title: "Avatar Preview — Global Persona Lip-Sync Across Beats 1–4",
+        narrative: "Global enrolled avatar automatically speaks each beat at 25 fps with live word-highlighted teleprompter—zero per-clip selfie setup.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/AvatarPreviewScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey06AvatarTalkingPreview",
         proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed06AvatarBeatTabsEditorCtaPreview",
+        changes: [
+          "Fixes the core Persona-vs-Clip flaw missed by Story 2: completely removes Take Selfie and Pick Photo from per-clip AvatarPreviewScreen.",
+          "Automatically uses the global Avatar Clone enrolled in Clones across Beat 1–4 underline tabs.",
+          "Leads directly to primary Open in Timeline Editor CTA with a subtle Edit global avatar in Clones link."
+        ],
         suggestedFix: {
           id: "fix_avatar_beat_tabs",
           title: "Strip per-clip Take Selfie / Pick Photo; use Global Persona Clone + Beat 1–4 tabs",
-          summary: "Fixes the core persona-vs-clip separation missed by Story 2: removes Take Selfie & Pick Photo from per-clip AvatarPreviewScreen, uses the global Clones persona across Beat 1–4 tabs, and leads directly to Open in Timeline Editor.",
-          prompt: "In AvatarPreviewScreen.kt set showBeatTabsAndEditorAction = true by default and update Journey06AvatarTalkingPreview."
+          summary: "Removes per-clip selfie capture from AvatarPreviewScreen, uses the global Clones persona across Beat 1–4 tabs, and adds Open in Timeline Editor.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/AvatarPreviewScreen.kt, set `showBeatTabsAndEditorAction: Boolean = true` by default on `AvatarPreviewScreenContent`, and update `Journey06AvatarTalkingPreview`."
         }
       },
       {
         id: "07_timeline_editor", step: 7, shortTitle: "Timeline",
-        title: "Timeline Editor — Assemble Speaking Avatar Clip",
-        narrative: "Expanded preview combines the talking avatar, lower-third headline, 2-row transport, waveform timeline, and bottom action bar.",
+        title: "Timeline Editor — Expanded Preview & Multi-Track Timeline",
+        narrative: "Expanded avatar video preview sits directly above clean 2-row transport, real WAV waveform track, and trimmed single-Export action bar.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey07TimelineEditorPreview",
         proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed07EditorSingleExportHeaderPreview",
+        changes: [
+          "Removes duplicate top-right Export button so the full clip title fits cleanly while keeping a single primary Export CTA at bottom-right.",
+          "Preserves expanded talking-avatar stage, real sampled WAV waveform bars, 2-row transport, and zero stacked chip rows or floating bottom pill bar."
+        ],
         suggestedFix: {
           id: "fix_editor_single_export",
-          title: "Remove duplicate top-right Export pill so full clip title fits cleanly",
-          summary: "Keeps Export anchored in the bottom action bar instead of repeating it in both the top-right header and bottom-right bar.",
-          prompt: "In EditorScreen.kt set singleExportPlacement = true by default and update Journey07TimelineEditorPreview."
+          title: "Remove duplicate top-right Export button so full clip title fits cleanly",
+          summary: "Keeps Export anchored once in the bottom action bar instead of duplicating it in both top and bottom bars.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt, set `singleExportPlacement: Boolean = true` by default on `EditorScreenContent`, and update `Journey07TimelineEditorPreview`."
         }
       },
       {
@@ -749,15 +738,35 @@
         narrative: "Creator optionally captures CameraX video or picks local B-Roll footage to cut over Beat 2 while their cloned voice continues.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/BrollLibraryScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey08BrollLibraryPreview",
-        proposedFqn: null, suggestedFix: null
+        proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed08BrollLibraryPreview",
+        changes: [
+          "Adds a clear primary Done · Return to Timeline CTA once cutaway footage is attached.",
+          "Shows real attached cutaway duration without fake green timeline blocks when zero B-Roll is selected."
+        ],
+        suggestedFix: {
+          id: "fix_broll_return_cta",
+          title: "Add primary Done · Return to Timeline CTA when B-Roll is attached",
+          summary: "Surfaces a direct primary button returning straight to the Timeline Editor after attaching B-Roll.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/BrollLibraryScreen.kt, set `showReturnToTimelineCta: Boolean = true` by default on `BrollLibraryScreenContent`, and update `Journey08BrollLibraryPreview`."
+        }
       },
       {
         id: "09_export_sheet", step: 9, shortTitle: "Export",
-        title: "Export Video Sheet — Select 9:16 & Frame Rate",
-        narrative: "Material 3 ModalBottomSheet confirms Animated Avatar + 4 voiced beat WAV tracks, 9:16 vertical aspect, 30 fps, and Start Render.",
+        title: "Export Video Sheet — Select 9:16, Frame Rate & Captions",
+        narrative: "True Material 3 ModalBottomSheet confirms Animated Avatar + 4 voiced beat WAV tracks, 9:16 vertical aspect, 30 fps, and Start Render.",
         sourceFile: "feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey09ExportSheetPreview",
-        proposedFqn: null, suggestedFix: null
+        proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed09ExportSheetPreview",
+        changes: [
+          "Adds an explicit Burn-in lower-third captions switch inside the Material 3 ModalBottomSheet wired to persisted settings.",
+          "Removes duplicate background top-bar Export button behind the sheet scrim with zero dock overlap."
+        ],
+        suggestedFix: {
+          id: "fix_export_caption_switch",
+          title: "Expose interactive Burn-In Captions switch inside Export ModalBottomSheet",
+          summary: "Lets creators toggle burned-in captions right before tapping Start Render.",
+          prompt: "In feature/editor/src/main/kotlin/com/clipstudio/feature/editor/EditorScreen.kt, set `showSheetCaptionSwitch: Boolean = true` and `singleExportPlacement: Boolean = true` by default on `EditorScreenContent`, and update `Journey09ExportSheetPreview`."
+        }
       },
       {
         id: "10_render_queue", step: 10, shortTitle: "Render MP4",
@@ -765,7 +774,17 @@
         narrative: "Media3 Transformer muxes 25 fps Ditto talking-head frames with cloned Ming-3.0 audio into a ready-to-watch 1080×1920 MP4.",
         sourceFile: "feature/render/src/main/kotlin/com/clipstudio/feature/render/RenderQueueScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey10RenderQueuePreview",
-        proposedFqn: null, suggestedFix: null
+        proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed10RenderQueuePreview",
+        changes: [
+          "Places completed renders at top with a single clean action row: Watch MP4, Save, and Share (fixing FP-33).",
+          "Strips verbose header clutter and keeps thin hairline progress + honest stage readout on active mux jobs."
+        ],
+        suggestedFix: {
+          id: "fix_render_watch_save_share",
+          title: "Streamline Render header & surface single-row Watch MP4 / Save / Share actions",
+          summary: "Makes finished MP4s immediately playable, saveable to Gallery, and shareable in one clean horizontal row.",
+          prompt: "In feature/render/src/main/kotlin/com/clipstudio/feature/render/RenderQueueScreen.kt, set `compactHeaderAndActions: Boolean = true` by default on `RenderQueueScreenContent`, and update `Journey10RenderQueuePreview`."
+        }
       },
       {
         id: "11_settings", step: 11, shortTitle: "Settings",
@@ -773,7 +792,17 @@
         narrative: "Direct in-place App Updates, AI Models switcher link, persisted Speech Engine (Ming 3.0 / Qwen3 / System), and default aspect.",
         sourceFile: "feature/settings/src/main/kotlin/com/clipstudio/feature/settings/SettingsScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey11SettingsPreview",
-        proposedFqn: null, suggestedFix: null
+        proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed11SettingsPreview",
+        changes: [
+          "Adds an inline Test Voice audition action right beneath Speech Engine so engine changes can be heard immediately.",
+          "Preserves one-tap DigitalOcean Spaces APK update check, AI Models switcher row, and default export aspect."
+        ],
+        suggestedFix: {
+          id: "fix_settings_audition_speech",
+          title: "Add inline Test Voice audition action under Speech Engine",
+          summary: "Lets creators hear their selected Speech Engine immediately inside Settings.",
+          prompt: "In feature/settings/src/main/kotlin/com/clipstudio/feature/settings/SettingsScreen.kt, set `showSpeechTestAction: Boolean = true` by default on `SettingsScreenContent`, and update `Journey11SettingsPreview`."
+        }
       },
       {
         id: "12_models", step: 12, shortTitle: "AI Models",
@@ -781,7 +810,17 @@
         narrative: "Clean radio switcher across auto-downloaded Script (Qwen3 0.6B), Voice (Ming-3.0 TTS), and Avatar (Ditto TalkingHead LiteRT) bundles.",
         sourceFile: "feature/settings/src/main/kotlin/com/clipstudio/feature/settings/ModelManagerScreen.kt",
         currentFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey12ModelManagerPreview",
-        proposedFqn: null, suggestedFix: null
+        proposedFqn: "com.clipstudio.previews.StudioJourneyPreviewsKt.Proposed12ModelManagerPreview",
+        changes: [
+          "Replaces raw bundle IDs and file counts with clean human model titles + concise single-line GB storage summary.",
+          "Strictly zero GPU | NPU | CPU backend toggles, zero duplicate catalogs, and silent DigitalOcean Spaces auto-download."
+        ],
+        suggestedFix: {
+          id: "fix_models_clean_titles",
+          title: "Use clean human-readable model titles & compact GB storage footer",
+          summary: "Formats Script, Voice, and Avatar model rows with crisp titles and a single quiet GB storage line.",
+          prompt: "In feature/settings/src/main/kotlin/com/clipstudio/feature/settings/ModelManagerScreen.kt, set `cleanFriendlyLabels: Boolean = true` by default on `ModelManagerScreenContent`, and update `Journey12ModelManagerPreview`."
+        }
       }
     ];
 
@@ -792,16 +831,16 @@
       sidecarConnected: false,
       isRendering: false,
       activeStepId: null,
-      layoutMode: "both",
+      selectedIndex: 0,
+      showAllSteps: false,
       activeTool: "arrow",
       activeColor: "#C4F82A",
       selectedAnnoId: null,
       steps: FALLBACK_STEPS,
       versions: {},
       boundsCache: {},
-      stripVariant: {}, // stepId -> 'current' | 'proposed'
-      annotations: {},  // `${stepId}:${side}` -> [{id, kind:'arrow'|'text', x1,y1,x2,y2, x,y, text, color, hit}]
-      comments: {}      // stepId -> [commentRecord]
+      annotations: {},
+      comments: {}
     };
 
     function loadLocalFallback() {
@@ -831,18 +870,26 @@
       showToast._t = setTimeout(() => el.classList.remove("show"), 2400);
     }
 
+    function escapeHtml(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fqnFor(step, side) {
+      return side === "proposed" && step.proposedFqn ? step.proposedFqn : step.currentFqn;
+    }
+
     function imageSrcFor(step, side) {
-      const fqn = side === "proposed" && step.proposedFqn ? step.proposedFqn : step.currentFqn;
+      const fqn = fqnFor(step, side);
       if (appState.liveServer) {
         const v = appState.versions[fqn] || Date.now();
         return `/api/preview-image/${encodeURIComponent(fqn)}?v=${v}`;
       }
       const suffix = side === "proposed" && step.proposedFqn ? "proposed" : "current";
       return `screens/${step.id}_${suffix}.png`;
-    }
-
-    function fqnFor(step, side) {
-      return side === "proposed" && step.proposedFqn ? step.proposedFqn : step.currentFqn;
     }
 
     function getAnnotations(stepId, side) {
@@ -910,21 +957,13 @@
       cancelBtn.style.display = appState.activeStepId ? "inline-flex" : "none";
 
       if (!appState.liveServer) {
-        el.innerHTML = "Static preview archive · Start <code>tools/journey-review/server.py</code> for live Compose Preview hot-reload & Antigravity SDK.";
+        el.innerHTML = "Static Compose @Preview journey · Start <code>scripts/start-journey-review.sh</code> for live Antigravity SDK & preview hot-reload";
         return;
       }
       const engineText = appState.sidecarConnected ? "Compose Preview sidecar live" : "Roborazzi Compose renderer ready";
       const renderNote = appState.isRendering ? " · <strong>Rendering Compose Previews…</strong>" : "";
-      const agentNote = appState.activeStepId ? ` · <strong>Antigravity working on ${appState.activeStepId}…</strong>` : "";
+      const agentNote = appState.activeStepId ? ` · <strong>Antigravity working on ${escapeHtml(appState.activeStepId)}…</strong>` : "";
       el.innerHTML = `${engineText} · Antigravity SDK: <strong>${escapeHtml(appState.antigravityAuth)}</strong>${renderNote}${agentNote}`;
-    }
-
-    function escapeHtml(s) {
-      return String(s ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
     }
 
     // ========================================================================
@@ -978,6 +1017,13 @@
       }).join("");
 
       return `<svg class="anno-svg" viewBox="0 0 100 100" preserveAspectRatio="none">${defs}${shapes}</svg>`;
+    }
+
+    function renderSvgInStage(stageEl, stepId, side) {
+      const oldSvg = stageEl.querySelector("svg.anno-svg");
+      if (oldSvg) oldSvg.remove();
+      const keyPrefix = `${stepId}_${side}`.replace(/[^a-zA-Z0-9_]/g, "_");
+      stageEl.insertAdjacentHTML("beforeend", buildSvgOverlayMarkup(getAnnotations(stepId, side), keyPrefix));
     }
 
     function attachStageInteractions(stageEl, step, side, readoutEl) {
@@ -1067,7 +1113,6 @@
           return;
         }
 
-        // Default: Draw directional vector arrow
         const newArrow = {
           id: `a_${Date.now().toString(36)}`,
           kind: "arrow",
@@ -1092,12 +1137,11 @@
         const finished = dragState;
         dragState = null;
         try { stageEl.releasePointerCapture(e.pointerId); } catch (_) {}
-        let items = getAnnotations(step.id, side).map(a => ({ ...a }));
+        const items = getAnnotations(step.id, side).map(a => ({ ...a }));
         const target = items.find(a => a.id === finished.id);
         if (target && finished.mode === "drawing_arrow") {
           const dist = Math.hypot(target.x2 - target.x1, target.y2 - target.y1);
           if (dist < 2.2) {
-            // Short click -> turn into a concise arrow pointing cleanly at the clicked spot
             target.x1 = Math.max(3, target.x2 - 14);
             target.y1 = Math.max(4, target.y2 - 10);
           }
@@ -1119,17 +1163,6 @@
         persistAnnotations(step.id, side, items);
       };
     }
-
-    function renderSvgInStage(stageEl, stepId, side) {
-      const oldSvg = stageEl.querySelector("svg.anno-svg");
-      if (oldSvg) oldSvg.remove();
-      const keyPrefix = `${stepId}_${side}_${stageEl.dataset.instance || "main"}`.replace(/[^a-zA-Z0-9_]/g, "_");
-      stageEl.insertAdjacentHTML("beforeend", buildSvgOverlayMarkup(getAnnotations(stepId, side), keyPrefix));
-    }
-
-    // ========================================================================
-    // High-DPI Offscreen Canvas Compositor (Preview PNG + Vector Arrows + Text)
-    // ========================================================================
 
     async function renderAnnotatedPngDataUrl(step, side) {
       const stageImg = document.querySelector(`.stage-wrap[data-step="${step.id}"][data-side="${side}"] img.preview-img`);
@@ -1206,127 +1239,61 @@
     }
 
     // ========================================================================
-    // Full Page Rendering
+    // Clean 2-Up Step Navigation & Rendering
     // ========================================================================
+
+    function selectStep(index) {
+      if (index < 0 || index >= appState.steps.length) return;
+      appState.selectedIndex = index;
+      appState.showAllSteps = false;
+      renderNavigationTabs();
+      renderDetailSections();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
 
     function renderNavigationTabs() {
       const nav = document.getElementById("stepJumpTabs");
       nav.innerHTML = "";
       appState.steps.forEach((step, idx) => {
-        const a = document.createElement("a");
-        a.href = `#step_${step.id}`;
-        a.textContent = `${step.step}. ${step.shortTitle}`;
-        if (idx === 0) a.classList.add("active");
-        a.addEventListener("click", () => {
-          nav.querySelectorAll("a").forEach(n => n.classList.remove("active"));
-          a.classList.add("active");
-        });
-        nav.appendChild(a);
-      });
-    }
-
-    function renderJourneyStrip() {
-      const root = document.getElementById("journeyStripContainer");
-      root.style.display = appState.layoutMode === "fixes" ? "none" : "flex";
-      root.innerHTML = "";
-
-      appState.steps.forEach((step, idx) => {
-        if (idx > 0) {
-          const arrow = document.createElement("div");
-          arrow.className = "journey-connector";
-          arrow.textContent = "→";
-          root.appendChild(arrow);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.stepTab = step.id;
+        btn.textContent = `${step.step}. ${step.shortTitle}`;
+        if (!appState.showAllSteps && idx === appState.selectedIndex) {
+          btn.classList.add("active");
         }
-        const activeSide = (step.proposedFqn && appState.stripVariant[step.id] === "proposed") ? "proposed" : "current";
-        const card = document.createElement("div");
-        card.className = "journey-card";
-        card.dataset.stripCard = step.id;
-
-        const variantToggleHtml = step.proposedFqn ? `
-          <div class="underline-tabs" data-strip-tabs="${step.id}">
-            <button type="button" data-side="current" class="${activeSide === "current" ? "active" : ""}">Current</button>
-            <button type="button" data-side="proposed" class="${activeSide === "proposed" ? "active" : ""}">Suggested Fix</button>
-          </div>
-        ` : `
-          <div class="underline-tabs">
-            <button type="button" class="active">Current Compose Render</button>
-          </div>
-        `;
-
-        card.innerHTML = `
-          <div class="journey-card-head">
-            <h3>${step.step}. ${escapeHtml(step.shortTitle)}</h3>
-            <p>${escapeHtml(step.narrative)}</p>
-          </div>
-          ${variantToggleHtml}
-          <div class="stage-wrap" data-step="${step.id}" data-side="${activeSide}" data-instance="strip">
-            <img class="preview-img" data-fqn="${escapeHtml(fqnFor(step, activeSide))}"
-              src="${escapeHtml(imageSrcFor(step, activeSide))}" alt="${escapeHtml(step.title)}" crossorigin="anonymous" />
-          </div>
-          <div class="composable-readout" data-readout="strip_${step.id}">Drag on screen to draw an arrow</div>
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <a href="#step_${step.id}" style="font-size:12.5px; font-weight:600;">Inspect & Ask Antigravity ↓</a>
-            <button type="button" class="btn-text btn" data-undo-strip="${step.id}" data-side="${activeSide}">Undo</button>
-          </div>
-        `;
-
-        const tabs = card.querySelector(`[data-strip-tabs="${step.id}"]`);
-        if (tabs) {
-          tabs.querySelectorAll("button").forEach(btn => {
-            btn.addEventListener("click", () => {
-              appState.stripVariant[step.id] = btn.dataset.side;
-              renderJourneyStrip();
-            });
-          });
-        }
-
-        card.querySelector(`[data-undo-strip="${step.id}"]`).addEventListener("click", () => {
-          const items = getAnnotations(step.id, activeSide).slice(0, -1);
-          persistAnnotations(step.id, activeSide, items);
-        });
-
-        const stageEl = card.querySelector(".stage-wrap");
-        const readoutEl = card.querySelector(`[data-readout="strip_${step.id}"]`);
-        renderSvgInStage(stageEl, step.id, activeSide);
-        attachStageInteractions(stageEl, step, activeSide, readoutEl);
-
-        root.appendChild(card);
+        btn.addEventListener("click", () => selectStep(idx));
+        nav.appendChild(btn);
       });
+
+      document.getElementById("prevStepBtn").disabled = appState.showAllSteps || appState.selectedIndex <= 0;
+      document.getElementById("nextStepBtn").disabled = appState.showAllSteps || appState.selectedIndex >= appState.steps.length - 1;
+      const allBtn = document.getElementById("toggleAllStepsBtn");
+      allBtn.classList.toggle("active", appState.showAllSteps);
+      allBtn.textContent = appState.showAllSteps ? "Single Pair View" : "Show All 12";
     }
 
     function renderDetailSections() {
       const root = document.getElementById("detailSectionsContainer");
-      root.style.display = appState.layoutMode === "strip" ? "none" : "block";
       root.innerHTML = "";
 
-      appState.steps.forEach((step) => {
+      const visibleSteps = appState.showAllSteps
+        ? appState.steps
+        : [appState.steps[appState.selectedIndex]].filter(Boolean);
+
+      visibleSteps.forEach((step) => {
         const sec = document.createElement("section");
         sec.className = "step-section";
         sec.id = `step_${step.id}`;
 
-        const hasProposed = Boolean(step.proposedFqn);
-        const proposedPaneHtml = hasProposed ? `
-          <div class="render-pane proposed-pane">
-            <div class="pane-bar">
-              <span class="pane-kind">Suggested Fix Compose @Preview</span>
-              <span class="pane-actions">
-                <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="proposed">Undo</button>
-                <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="proposed">Clear</button>
-                <button type="button" class="btn btn-text" data-png="${step.id}" data-side="proposed">Save PNG</button>
-              </span>
-            </div>
-            <div class="stage-wrap" data-step="${step.id}" data-side="proposed" data-instance="detail">
-              <img class="preview-img" data-fqn="${escapeHtml(step.proposedFqn)}"
-                src="${escapeHtml(imageSrcFor(step, "proposed"))}" alt="${escapeHtml(step.title)} suggested fix" crossorigin="anonymous" />
-            </div>
-            <div class="composable-readout" data-readout="detail_${step.id}_proposed">Hover or draw arrow on Suggested Fix view</div>
-          </div>
-        ` : "";
+        const changesBullets = (step.changes || [])
+          .map(item => `<li>${escapeHtml(item)}</li>`)
+          .join("");
 
         const fixCardHtml = step.suggestedFix ? `
           <div class="fix-box">
-            <h3>Agent Suggested Fix — ${escapeHtml(step.suggestedFix.title)}</h3>
-            <p>${escapeHtml(step.suggestedFix.summary)}</p>
+            <h3>Proposed Fix — ${escapeHtml(step.suggestedFix.title)}</h3>
+            ${changesBullets ? `<ul class="changes-list">${changesBullets}</ul>` : `<p>${escapeHtml(step.suggestedFix.summary)}</p>`}
             <button type="button" class="btn btn-primary" data-apply-fix="${step.id}">Apply Fix with Antigravity</button>
           </div>
         ` : "";
@@ -1334,64 +1301,75 @@
         sec.innerHTML = `
           <div class="step-header">
             <div>
-              <h2>${step.step}. ${escapeHtml(step.title)}</h2>
+              <h2>${step.step} / ${appState.steps.length} · ${escapeHtml(step.title)}</h2>
               <p>${escapeHtml(step.narrative)}</p>
             </div>
             <div class="step-file-ref">${escapeHtml(step.sourceFile)}</div>
           </div>
 
-          <div class="step-grid">
-            <div class="renders-pair ${hasProposed ? "" : "single"}">
-              <div class="render-pane current-pane">
-                <div class="pane-bar">
-                  <span class="pane-kind">Current Compose @Preview</span>
-                  <span class="pane-actions">
-                    <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="current">Undo</button>
-                    <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="current">Clear</button>
-                    <button type="button" class="btn btn-text" data-png="${step.id}" data-side="current">Save PNG</button>
-                  </span>
-                </div>
-                <div class="stage-wrap" data-step="${step.id}" data-side="current" data-instance="detail">
-                  <img class="preview-img" data-fqn="${escapeHtml(step.currentFqn)}"
-                    src="${escapeHtml(imageSrcFor(step, "current"))}" alt="${escapeHtml(step.title)} current" crossorigin="anonymous" />
-                </div>
-                <div class="composable-readout" data-readout="detail_${step.id}_current">Drag to draw arrow · Double-click arrow to label</div>
+          <div class="renders-pair">
+            <div class="render-pane current-pane">
+              <div class="pane-bar">
+                <span class="pane-kind">Current</span>
+                <span class="pane-actions">
+                  <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="current">Undo</button>
+                  <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="current">Clear</button>
+                  <button type="button" class="btn btn-text" data-png="${step.id}" data-side="current">Save PNG</button>
+                </span>
               </div>
-              ${proposedPaneHtml}
+              <div class="stage-wrap" data-step="${step.id}" data-side="current">
+                <img class="preview-img" data-fqn="${escapeHtml(step.currentFqn)}"
+                  src="${escapeHtml(imageSrcFor(step, "current"))}" alt="${escapeHtml(step.title)} current" crossorigin="anonymous" />
+              </div>
+              <div class="composable-readout" data-readout="${step.id}_current">Hover or drag arrow on Current Compose @Preview</div>
             </div>
 
-            <div class="side-column">
-              ${fixCardHtml}
-              <div class="agy-box">
-                <h3>Annotations & Google Antigravity SDK Console</h3>
-                <div class="anno-summary-list" data-anno-list="${step.id}"></div>
-
-                <form class="comment-form" data-comment-form="${step.id}">
-                  <textarea name="comment" placeholder="Describe what to change on ${escapeHtml(step.shortTitle)} (arrows & text overlays on this view are attached automatically)…"></textarea>
-                  <div class="comment-form-actions">
-                    <div class="underline-tabs" data-target-side="${step.id}">
-                      <button type="button" data-side="current" class="active">Target: Current</button>
-                      ${hasProposed ? `<button type="button" data-side="proposed">Target: Suggested Fix</button>` : ""}
-                    </div>
-                    <button type="submit" class="btn btn-primary">Send to Antigravity</button>
-                  </div>
-                </form>
-
-                <div class="thread-list" data-thread-list="${step.id}"></div>
+            <div class="render-pane proposed-pane">
+              <div class="pane-bar">
+                <span class="pane-kind">Proposed</span>
+                <span class="pane-actions">
+                  <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="proposed">Undo</button>
+                  <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="proposed">Clear</button>
+                  <button type="button" class="btn btn-text" data-png="${step.id}" data-side="proposed">Save PNG</button>
+                </span>
               </div>
+              <div class="stage-wrap" data-step="${step.id}" data-side="proposed">
+                <img class="preview-img" data-fqn="${escapeHtml(fqnFor(step, "proposed"))}"
+                  src="${escapeHtml(imageSrcFor(step, "proposed"))}" alt="${escapeHtml(step.title)} proposed" crossorigin="anonymous" />
+              </div>
+              <div class="composable-readout" data-readout="${step.id}_proposed">Hover or drag arrow on Proposed Compose @Preview</div>
+            </div>
+          </div>
+
+          <div class="below-pair-grid">
+            ${fixCardHtml}
+            <div class="agy-box">
+              <h3>Annotations & Google Antigravity SDK</h3>
+              <div class="anno-summary-list" data-anno-list="${step.id}"></div>
+
+              <form class="comment-form" data-comment-form="${step.id}">
+                <textarea name="comment" placeholder="Add a comment on ${escapeHtml(step.shortTitle)} — Antigravity responds live here and refreshes Compose Previews without reloading…"></textarea>
+                <div class="comment-form-actions">
+                  <div class="underline-tabs" data-target-side="${step.id}">
+                    <button type="button" data-side="current" class="active">Target: Current</button>
+                    <button type="button" data-side="proposed">Target: Proposed</button>
+                  </div>
+                  <button type="submit" class="btn btn-primary">Send to Antigravity</button>
+                </div>
+              </form>
+
+              <div class="thread-list" data-thread-list="${step.id}"></div>
             </div>
           </div>
         `;
 
-        // Wire stage interactions
-        ["current", ...(hasProposed ? ["proposed"] : [])].forEach((side) => {
+        ["current", "proposed"].forEach((side) => {
           const stageEl = sec.querySelector(`.stage-wrap[data-side="${side}"]`);
-          const readoutEl = sec.querySelector(`[data-readout="detail_${step.id}_${side}"]`);
+          const readoutEl = sec.querySelector(`[data-readout="${step.id}_${side}"]`);
           renderSvgInStage(stageEl, step.id, side);
           attachStageInteractions(stageEl, step, side, readoutEl);
         });
 
-        // Undo / Clear / Save PNG buttons
         sec.querySelectorAll("[data-undo]").forEach(btn => {
           btn.addEventListener("click", () => {
             const side = btn.dataset.side;
@@ -1417,7 +1395,6 @@
           });
         });
 
-        // Target side tabs
         let targetSide = "current";
         const sideTabs = sec.querySelector(`[data-target-side="${step.id}"]`);
         sideTabs.querySelectorAll("button").forEach(btn => {
@@ -1428,19 +1405,17 @@
           });
         });
 
-        // Apply Suggested Fix button -> sends straight to Google Antigravity SDK
         const applyBtn = sec.querySelector(`[data-apply-fix="${step.id}"]`);
         if (applyBtn && step.suggestedFix) {
           applyBtn.addEventListener("click", async () => {
             await submitCommentToAntigravity(step, {
-              text: `Apply suggested fix "${step.suggestedFix.title}": ${step.suggestedFix.prompt}`,
+              text: `Apply proposed fix "${step.suggestedFix.title}": ${step.suggestedFix.prompt}`,
               side: "current",
               suggestedFixId: step.suggestedFix.id
             });
           });
         }
 
-        // Comment form submit
         const form = sec.querySelector(`[data-comment-form="${step.id}"]`);
         const ta = form.querySelector("textarea");
         ta.addEventListener("keydown", (e) => {
@@ -1518,7 +1493,7 @@
           annotations: anns,
           createdAt: new Date().toISOString(),
           agentStatus: "note_only",
-          agentReply: "Saved locally (start tools/journey-review/server.py to execute live with Google Antigravity SDK)."
+          agentReply: "Saved locally (start scripts/start-journey-review.sh to execute live with Google Antigravity SDK)."
         };
         appState.comments[step.id] = appState.comments[step.id] || [];
         appState.comments[step.id].push(localRec);
@@ -1755,14 +1730,28 @@
     // Global Toolbar Wiring & Bootstrap
     // ========================================================================
 
-    document.getElementById("layoutModeTabs").querySelectorAll("button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#layoutModeTabs button").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        appState.layoutMode = btn.dataset.layout;
-        renderJourneyStrip();
-        renderDetailSections();
-      });
+    document.getElementById("prevStepBtn").addEventListener("click", () => {
+      if (appState.selectedIndex > 0) selectStep(appState.selectedIndex - 1);
+    });
+
+    document.getElementById("nextStepBtn").addEventListener("click", () => {
+      if (appState.selectedIndex < appState.steps.length - 1) selectStep(appState.selectedIndex + 1);
+    });
+
+    document.getElementById("toggleAllStepsBtn").addEventListener("click", () => {
+      appState.showAllSteps = !appState.showAllSteps;
+      renderNavigationTabs();
+      renderDetailSections();
+    });
+
+    window.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName || "").toLowerCase();
+      if (tag === "textarea" || tag === "input") return;
+      if (!appState.showAllSteps && e.key === "ArrowLeft" && appState.selectedIndex > 0) {
+        selectStep(appState.selectedIndex - 1);
+      } else if (!appState.showAllSteps && e.key === "ArrowRight" && appState.selectedIndex < appState.steps.length - 1) {
+        selectStep(appState.selectedIndex + 1);
+      }
     });
 
     document.getElementById("annoToolTabs").querySelectorAll("button").forEach(btn => {
@@ -1787,7 +1776,7 @@
 
     document.getElementById("rerenderBtn").addEventListener("click", async () => {
       if (!appState.liveServer) {
-        showToast("Start tools/journey-review/server.py for live Compose Preview rendering");
+        showToast("Start scripts/start-journey-review.sh for live Compose Preview rendering");
         return;
       }
       appState.isRendering = true;
@@ -1873,7 +1862,6 @@
 
       updateStatusHeader();
       renderNavigationTabs();
-      renderJourneyStrip();
       renderDetailSections();
 
       if (appState.liveServer) {
