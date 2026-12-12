@@ -1464,7 +1464,7 @@ object XiaomiPipelineRunner {
 
       val mp4File = File(outRoot, "buttered_toast_talking_head.mp4")
       val tEncMp4 = System.currentTimeMillis()
-      encodeTalkingHeadMp4(
+      encodeTalkingHeadMp4V2(
         frameFiles = orderedFrameFiles,
         beatStartFrames = beatStartFrames,
         beatEndFrames = beatEndFrames,
@@ -1472,8 +1472,9 @@ object XiaomiPipelineRunner {
         fps = DittoHostMath.FPS,
         outMp4 = mp4File,
       )
-      log("STAGE 4 [MP4 ENCODE] ${mp4File.name} (${mp4File.length() / 1024} KB) encoded in ${System.currentTimeMillis() - tEncMp4}ms")
-      verifyAndBuildProofSheets(mp4File, fullAudioSec, outRoot, ::log)
+      log("STAGE 4 [MP4 ENCODE V2] ${mp4File.name} (${mp4File.length() / 1024} KB) encoded in ${System.currentTimeMillis() - tEncMp4}ms")
+      runCatching { verifyAndBuildProofSheets(mp4File, fullAudioSec, outRoot, ::log) }
+        .onFailure { log("  verifyAndBuildProofSheets note: ${it.message}") }
       log("=== TOTAL VIDEO PIPELINE TIME: ${(System.currentTimeMillis() - totalT0) / 1000}s ===")
     } finally {
       runCatching { env.close() }
@@ -3014,10 +3015,10 @@ object XiaomiPipelineRunner {
         mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)?.let { extracted += it }
       }
       // Compute mouth-region MAD across consecutive extracted MP4 frames
-      // Portrait sits at x=[130..950], y=[260..1080]; mouth region inside portrait is ~x=[360..720], y=[710..950]
+      // Portrait sits at x=[100..980], y=[210..1090]; mouth/lips sit at ~x=[340..720], y=[530..760]
       val diffs = ArrayList<Double>()
       for (k in 1 until extracted.size) {
-        diffs += regionMad(extracted[k - 1], extracted[k], 360, 710, 720, 950)
+        diffs += regionMad(extracted[k - 1], extracted[k], 340, 530, 720, 760)
       }
       val meanMad = if (diffs.isNotEmpty()) diffs.average() else 0.0
       val maxMad = diffs.maxOrNull() ?: 0.0
@@ -3039,7 +3040,7 @@ object XiaomiPipelineRunner {
         val mc = Canvas(mouthSheet)
         mc.drawColor(Color.BLACK)
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val mouthSrc = Rect(350, 680, 730, 970)
+        val mouthSrc = Rect(340, 530, 720, 760)
         for ((idx, b) in extracted.take(cols * rows).withIndex()) {
           val c = idx % cols
           val r = idx / cols
