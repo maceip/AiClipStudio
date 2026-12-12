@@ -152,9 +152,9 @@ private fun AtelierBeatSection(beat: ConceptBeat, onRewrite: (Int, String) -> Un
       lineHeight = 23.sp,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-      listOf("PUNCHIER", "CALMER", "SHORTER", "FORMAL").forEach { tone ->
+      listOf("Punchier", "Calmer", "Shorter", "More formal").forEach { tone ->
         Text(
-          tone,
+          tone.uppercase(),
           color = InkSoft,
           fontSize = 10.sp,
           letterSpacing = 1.8.sp,

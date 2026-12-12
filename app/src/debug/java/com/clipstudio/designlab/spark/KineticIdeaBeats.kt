@@ -34,7 +34,7 @@ private val KBlack = Color(0xFF050505)
 private val KWhite = Color(0xFFFAFAFA)
 private val KOrange = Color(0xFFFF4D00)
 
-private val tones = listOf("PUNCHIER", "CALMER", "SHORTER", "FORMAL")
+private val tones = listOf("Punchier", "Calmer", "Shorter", "More formal")
 
 /**
  * Direction B — idea to four beats as kinetic type.
@@ -126,7 +126,7 @@ fun KineticIdeaBeatsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
               tones.forEach { tone ->
                 Text(
-                  tone,
+                  tone.uppercase(),
                   color = KWhite.copy(alpha = 0.55f),
                   fontSize = 11.sp,
                   fontWeight = FontWeight.Bold,

@@ -29,22 +29,22 @@ object SocNpuSmokeRunner {
     println("Device: model=${Build.MODEL} socManufacturer=${Build.SOC_MANUFACTURER} socModel=${Build.SOC_MODEL} board=${Build.BOARD}")
     println("NativeLibDir: $libDir")
 
-    // 1. Verify AOT Ditto TFLite subgraphs on hardware NPU via LiteRT CompiledModel(Accelerator.NPU)
-    val dittoDir = File(modelsRoot, "ditto-talkinghead-litert-mt6991")
-    if (dittoDir.isDirectory) {
+    // 1. Verify AOT Ditto & Ming TFLite subgraphs on hardware NPU via LiteRT CompiledModel(Accelerator.NPU)
+    val tfliteCandidates = listOf(
+      File(modelsRoot, "ditto-talkinghead-litert-mt6991/appearance_extractor_MediaTek_MT6991.tflite"),
+      File(modelsRoot, "ditto-talkinghead-litert-mt6991/motion_extractor_MediaTek_MT6991.tflite"),
+      File(modelsRoot, "ditto-talkinghead-litert-mt6991/lmdm_step_MediaTek_MT6991.tflite"),
+      File(modelsRoot, "ditto-talkinghead-litert-mt6991/decoder_stitch_MediaTek_MT6991.tflite"),
+      File(modelsRoot, "audio-tts-ming-mt6991/spk_wav44k_fp32_MediaTek_MT6991.tflite"),
+    ).filter { it.isFile && it.length() > 0L }
+    if (tfliteCandidates.isNotEmpty()) {
       val env = Environment.create(
         mapOf(Environment.Option.DispatchLibraryDir to libDir),
       )
       println("Available LiteRT accelerators: ${env.getAvailableAccelerators()}")
       try {
-        for (name in listOf(
-          "appearance_extractor_MediaTek_MT6991.tflite",
-          "motion_extractor_MediaTek_MT6991.tflite",
-          "lmdm_step_MediaTek_MT6991.tflite",
-          "decoder_stitch_MediaTek_MT6991.tflite",
-        )) {
-          val f = File(dittoDir, name)
-          if (!f.isFile) continue
+        for (f in tfliteCandidates) {
+          val name = f.name
           val t0 = System.currentTimeMillis()
           val opts = CompiledModel.Options(Accelerator.NPU).apply {
             cpuOptions = CompiledModel.CpuOptions(numThreads = 4, xnnPackFlags = 0x23, xnnPackWeightCachePath = null)

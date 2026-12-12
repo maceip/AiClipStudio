@@ -99,11 +99,13 @@ class EditorDemoState(private val scope: CoroutineScope) {
   fun togglePlaying() {
     playing = !playing
     if (playing) {
+      if (playheadMs >= totalMs) playheadMs = 0L
       scope.launch {
-        while (playing) {
+        while (playing && playheadMs < totalMs) {
           delay(120)
-          playheadMs = (playheadMs + 120) % totalMs.coerceAtLeast(1)
+          playheadMs += 120
         }
+        playing = false
       }
     }
   }
