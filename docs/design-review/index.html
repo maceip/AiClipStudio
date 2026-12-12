@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AiClipStudio — Before / After Design Review</title>
+  <style>
+    :root {
+      --bg: #0b0d0f;
+      --surface: #121519;
+      --surface-2: #181c22;
+      --border: #252b33;
+      --accent: #c4f82a;
+      --text: #f3f6f8;
+      --muted: #8c98a4;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 13, 15, 0.92);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .header-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 14px 20px 0;
+    }
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding-bottom: 12px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    button {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    button:hover { border-color: #3a4452; }
+    button.primary {
+      background: var(--accent);
+      color: #0b0d0f;
+      border-color: var(--accent);
+    }
+    button.primary:hover { filter: brightness(0.95); }
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+      padding: 6px 10px;
+    }
+    button.ghost:hover { color: var(--text); }
+    nav.tabs {
+      display: flex;
+      gap: 18px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    nav.tabs::-webkit-scrollbar { display: none; }
+    nav.tabs a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 10px 0;
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+    }
+    nav.tabs a.active, nav.tabs a:hover {
+      color: var(--text);
+    }
+    nav.tabs a.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    main {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 20px 80px;
+    }
+    section.screen-block {
+      border-bottom: 1px solid var(--border);
+      padding: 32px 0 40px;
+      scroll-margin-top: 112px;
+    }
+    section.screen-block:first-child { padding-top: 8px; }
+    .screen-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+    .screen-head h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .screen-head p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 820px) {
+      .compare-grid { grid-template-columns: 1fr; }
+    }
+    .pane {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .pane-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .pane.proposed .pane-title { color: var(--accent); }
+    .frame-wrap {
+      position: relative;
+      width: 100%;
+      background: #060809;
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: crosshair;
+    }
+    .frame-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .dot {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      margin: -7px 0 0 -7px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #0b0d0f;
+      box-shadow: 0 0 0 2px rgba(196, 248, 42, 0.35);
+      pointer-events: none;
+    }
+    .notes-area {
+      margin-top: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .notes-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .note-list {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .note-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--surface-2);
+      border-radius: 10px;
+      font-size: 14px;
+    }
+    .note-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .note-form {
+      display: flex;
+      gap: 10px;
+      align-items: stretch;
+    }
+    textarea {
+      flex: 1;
+      resize: vertical;
+      min-height: 44px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: inherit;
+      font-size: 14px;
+    }
+    textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 160ms ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="top-bar">
+        <div class="brand">
+          <h1>AiClipStudio — Before / After Design Review</h1>
+          <p>Full-length Current vs Proposed screens. Click anywhere on a screen to target a note, or add general feedback below each pair.</p>
+        </div>
+        <div class="actions">
+          <button id="copyBtn" class="primary" type="button">Copy All Feedback</button>
+          <button id="exportBtn" type="button">Download JSON</button>
+          <button id="clearBtn" class="ghost" type="button">Clear Notes</button>
+        </div>
+      </div>
+      <nav class="tabs" id="navTabs"></nav>
+    </div>
+  </header>
+  <main id="content"></main>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const SCREENS = [
+      { id: "1_home", title: "Home — Spark & Clips", desc: "Unified Spark creator + past clips list with 3-tab Liquid Glass dock and top-right Settings gear." },
+      { id: "2_voice", title: "Clones — Voice Clone", desc: "Top Voice | Avatar underline tabs, inline voice rename, circular mic button, and distinct Save Voice button." },
+      { id: "3_avatar", title: "Clones — Avatar Clone", desc: "Portrait capture and talking avatar preview launch inside the Clones workspace." },
+      { id: "4_beats", title: "Spark Story — 4 Beats", desc: "Clean Generate button and beat cards with voiceover script plus inline rewrites only." },
+      { id: "5_booth", title: "Voice Booth", desc: "Speak all beats in your cloned voice (Ming-3.0) with live progress, cancel, and next-step flow." },
+      { id: "6_talker", title: "Avatar Preview", desc: "Portrait stage with live teleprompter directly below frame and direct animate/playback controls." },
+      { id: "7_editor", title: "Timeline Editor", desc: "Expanded video preview, 2-row transport, timeline tracks directly underneath, zero floating toolbar." },
+      { id: "8_export", title: "Export Video Sheet", desc: "Material 3 ModalBottomSheet with aspect ratio, frame rate, and Start Render CTA." },
+      { id: "9_b_roll", title: "B-Roll Library", desc: "Attach local clips to beats cleanly with direct feedback and toggle controls." },
+      { id: "10_renders", title: "Render Queue", desc: "Active progress bar with Cancel and completed clips with Watch, Save, and Share actions." },
+      { id: "11_settings", title: "Settings", desc: "Direct App Updates, AI Models switcher link, persisted Speech Engine tabs, and default export aspect." },
+      { id: "12_models", title: "AI Models", desc: "Silent launch auto-download with clean Script, Voice, and Avatar radio switcher and local file import." }
+    ];
+
+    const STORAGE_KEY = "aiclipstudio_design_review_notes_v1";
+    const state = loadState();
+    let pendingTarget = {};
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function saveState() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove("show"), 2000);
+    }
+
+    function renderNav() {
+      const nav = document.getElementById("navTabs");
+      nav.innerHTML = "";
+      SCREENS.forEach((s, idx) => {
+        const a = document.createElement("a");
+        a.href = `#${s.id}`;
+        a.textContent = `${idx + 1}. ${s.title.split(" — ")[0]}`;
+        a.dataset.screenId = s.id;
+        if (idx === 0) a.classList.add("active");
+        a.addEventListener("click", () => {
+          document.querySelectorAll("nav.tabs a").forEach(n => n.classList.remove("active"));
+          a.classList.add("active");
+        });
+        nav.appendChild(a);
+      });
+    }
+
+    function renderScreens() {
+      const root = document.getElementById("content");
+      root.innerHTML = "";
+      SCREENS.forEach((s, idx) => {
+        const notes = state[s.id] || [];
+        const target = pendingTarget[s.id] || null;
+        const sec = document.createElement("section");
+        sec.className = "screen-block";
+        sec.id = s.id;
+
+        sec.innerHTML = `
+          <div class="screen-head">
+            <div>
+              <h2>${idx + 1}. ${s.title}</h2>
+              <p>${s.desc}</p>
+            </div>
+          </div>
+          <div class="compare-grid">
+            <div class="pane current">
+              <div class="pane-title"><span>Current (Before)</span><span>Click image to anchor a note</span></div>
+              <div class="frame-wrap" data-screen="${s.id}" data-side="current">
+                <img src="screens/${s.id}_before.png" alt="${s.title} current" loading="lazy" />
+              </div>
+            </div>
+            <div class="pane proposed">
+              <div class="pane-title"><span>Proposed (After)</span><span>Click image to anchor a note</span></div>
+              <div class="frame-wrap" data-screen="${s.id}" data-side="proposed">
+                <img src="screens/${s.id}_after.png" alt="${s.title} proposed" loading="lazy" />
+              </div>
+            </div>
+          </div>
+          <div class="notes-area">
+            <div class="notes-header">
+              <span>${notes.length === 0 ? "No review notes yet" : `${notes.length} note${notes.length === 1 ? "" : "s"}`}</span>
+              <span data-target-hint="${s.id}">${target ? `Anchored on ${target.side} (${target.x}%, ${target.y}%)` : "General note on this screen"}</span>
+            </div>
+            <div class="note-list" data-note-list="${s.id}"></div>
+            <form class="note-form" data-form="${s.id}">
+              <textarea name="text" placeholder="Write feedback for ${s.title}..."></textarea>
+              <button type="submit" class="primary">Add Note</button>
+            </form>
+          </div>
+        `;
+
+        // Draw anchored dots
+        ["current", "proposed"].forEach(side => {
+          const wrap = sec.querySelector(`.frame-wrap[data-side="${side}"]`);
+          notes.filter(n => n.side === side && typeof n.x === "number").forEach(n => {
+            const dot = document.createElement("span");
+            dot.className = "dot";
+            dot.style.left = `${n.x}%`;
+            dot.style.top = `${n.y}%`;
+            wrap.appendChild(dot);
+          });
+          wrap.addEventListener("click", (e) => {
+            const rect = wrap.getBoundingClientRect();
+            const x = Math.round(((e.clientX - rect.left) / rect.width) * 100);
+            const y = Math.round(((e.clientY - rect.top) / rect.height) * 100);
+            pendingTarget[s.id] = { side, x, y };
+            const hint = sec.querySelector(`[data-target-hint="${s.id}"]`);
+            if (hint) hint.textContent = `Anchored on ${side} (${x}%, ${y}%)`;
+            const ta = sec.querySelector("textarea");
+            if (ta) ta.focus();
+          });
+        });
+
+        // Render note rows
+        const listEl = sec.querySelector(`[data-note-list="${s.id}"]`);
+        notes.forEach((n, nIdx) => {
+          const row = document.createElement("div");
+          row.className = "note-item";
+          const loc = n.side ? `${n.side} · ${n.x}%, ${n.y}%` : "General";
+          row.innerHTML = `
+            <div>
+              <div class="note-meta">${loc}</div>
+              <div></div>
+            </div>
+            <button type="button" class="ghost">Delete</button>
+          `;
+          row.children[0].children[1].textContent = n.text;
+          row.querySelector("button").addEventListener("click", () => {
+            state[s.id].splice(nIdx, 1);
+            if (state[s.id].length === 0) delete state[s.id];
+            saveState();
+            renderScreens();
+          });
+          listEl.appendChild(row);
+        });
+
+        // Submit handler
+        sec.querySelector("form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const ta = e.target.querySelector("textarea");
+          const text = ta.value.trim();
+          if (!text) return;
+          const anchor = pendingTarget[s.id] || {};
+          state[s.id] = state[s.id] || [];
+          state[s.id].push({
+            text,
+            side: anchor.side || null,
+            x: typeof anchor.x === "number" ? anchor.x : null,
+            y: typeof anchor.y === "number" ? anchor.y : null,
+            createdAt: new Date().toISOString()
+          });
+          delete pendingTarget[s.id];
+          saveState();
+          renderScreens();
+          showToast("Note saved");
+        });
+
+        root.appendChild(sec);
+      });
+    }
+
+    function buildMarkdownFeedback() {
+      const lines = ["# AiClipStudio Design Review Feedback", ""];
+      let count = 0;
+      SCREENS.forEach((s, idx) => {
+        const notes = state[s.id] || [];
+        if (!notes.length) return;
+        lines.push(`## ${idx + 1}. ${s.title}`);
+        notes.forEach(n => {
+          const where = n.side ? ` (${n.side} @ ${n.x}%, ${n.y}%)` : "";
+          lines.push(`- ${n.text}${where}`);
+          count++;
+        });
+        lines.push("");
+      });
+      return count ? lines.join("\n") : "No review notes recorded yet.";
+    }
+
+    document.getElementById("copyBtn").addEventListener("click", async () => {
+      const md = buildMarkdownFeedback();
+      await navigator.clipboard.writeText(md);
+      showToast("Feedback copied to clipboard");
+    });
+
+    document.getElementById("exportBtn").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "aiclipstudio-design-review-notes.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Downloaded review JSON");
+    });
+
+    document.getElementById("clearBtn").addEventListener("click", () => {
+      if (!confirm("Clear all saved review notes?")) return;
+      Object.keys(state).forEach(k => delete state[k]);
+      saveState();
+      renderScreens();
+      showToast("All notes cleared");
+    });
+
+    renderNav();
+    renderScreens();
+  </script>
+</body>
+</html>
