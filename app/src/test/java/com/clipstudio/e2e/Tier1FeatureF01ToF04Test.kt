@@ -32,6 +32,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -781,15 +782,16 @@ class Tier1FeatureF01ToF04Test {
       }
     }
 
-    composeRule.onNodeWithTag("library_model_badge").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("library_clone_studio_badge").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("library_spark_fab").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("home_spark_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("header_new_spark_button").assertIsDisplayed().performClick()
+    assertTrue(
+      "Unified Home must not render deleted FAB or status badges",
+      composeRule.onAllNodesWithTag("library_spark_fab").fetchSemanticsNodes().isEmpty(),
+    )
 
     scrollUntilNodeExists(composeRule, hasTestTag("clip_card_${clips.first().id}"))
     composeRule.onNodeWithTag("clip_card_${clips.first().id}").assertIsDisplayed().performClick()
 
-    assertTrue(modelManagerOpened)
-    assertTrue(cloneStudioOpened)
     assertTrue(newSparkTriggered)
     assertEquals(clips.first().id, openedClipId)
   }

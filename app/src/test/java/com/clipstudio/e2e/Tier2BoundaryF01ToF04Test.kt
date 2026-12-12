@@ -697,10 +697,10 @@ class Tier2BoundaryF01ToF04Test {
       }
     }
 
-    composeRule.onNodeWithTag("library_spark_fab").assertIsDisplayed()
+    composeRule.onNodeWithTag("header_new_spark_button").assertIsDisplayed()
     assertTrue(
-      "Story 2 (FP-03): Duplicate header_new_spark_button must be removed in favor of single library_spark_fab",
-      composeRule.onAllNodesWithTag("header_new_spark_button").fetchSemanticsNodes().isEmpty(),
+      "Unified Home (AGENTS.md lock #2) must not render legacy library_spark_fab",
+      composeRule.onAllNodesWithTag("library_spark_fab").fetchSemanticsNodes().isEmpty(),
     )
   }
 

@@ -524,12 +524,10 @@ class Tier2BoundaryF09ToF13Test {
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("avatar_accel_0"))
-    composeRule.onNodeWithText("GPU").assertIsDisplayed()
-    composeRule.onNodeWithText("CPU").assertIsDisplayed()
     assertTrue(
-      "Story 2 (FP-28): unsupported NPU accelerator must be hidden on AvatarPreviewScreen",
-      composeRule.onAllNodesWithText("NPU").fetchSemanticsNodes().isEmpty(),
+      "AGENTS.md lock #7: GPU | NPU | CPU hardware backend toggle must not appear on AvatarPreviewScreen",
+      composeRule.onAllNodesWithTag("avatar_accel_0").fetchSemanticsNodes().isEmpty() &&
+        composeRule.onAllNodesWithText("NPU").fetchSemanticsNodes().isEmpty(),
     )
   }
 

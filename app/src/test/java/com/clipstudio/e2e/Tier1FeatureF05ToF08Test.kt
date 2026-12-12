@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -422,20 +423,20 @@ class Tier1FeatureF05ToF08Test {
       }
     }
 
-    composeRule.onNodeWithText("Direct On-Device AI Models").assertIsDisplayed()
-    composeRule.onNodeWithTag("download_hf_demo_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("import_litertlm_button").assertIsDisplayed()
-
-    scrollUntilNodeExists(composeRule, hasTestTag("backend_selector_2"))
-    composeRule.onNodeWithTag("backend_selector_0").assertIsDisplayed()
-    composeRule.onNodeWithTag("backend_selector_1").assertIsDisplayed()
-    composeRule.onNodeWithTag("backend_selector_2").assertIsDisplayed()
+    composeRule.onNodeWithText("AI Models").assertIsDisplayed()
+    assertTrue(
+      "AI Models switcher must not show deleted duplicate download button or hardware backend toggle",
+      composeRule.onAllNodesWithTag("download_hf_demo_button").fetchSemanticsNodes().isEmpty() &&
+        composeRule.onAllNodesWithTag("backend_selector_0").fetchSemanticsNodes().isEmpty(),
+    )
 
     awaitFlowStatePumpingMain(vm.uiState) { it.models.isNotEmpty() }
     composeRule.waitForIdle()
 
     scrollUntilNodeExists(composeRule, hasText("Qwen3 0.6B (Fast Rewriter)"))
     composeRule.onNodeWithText("Qwen3 0.6B (Fast Rewriter)").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("import_litertlm_button"))
+    composeRule.onNodeWithTag("import_litertlm_button").assertIsDisplayed()
   }
 
   // ---- F08: Memory Budget & Neural Inference Lifecycle ----
