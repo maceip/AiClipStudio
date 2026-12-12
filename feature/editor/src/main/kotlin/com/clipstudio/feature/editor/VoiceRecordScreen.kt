@@ -120,8 +120,9 @@ data class VoiceRecordUiState(
 
   val enrollableWavPath: String?
     get() = selectedBeat?.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
-      ?: recorderState.lastRecordedPath?.takeIf { it.isNotBlank() && File(it).isFile }
-      ?: clip?.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
+      ?: recorderState.lastRecordedTake?.takeIf {
+        it.clipId == clip?.id && it.beatId != null && it.beatId == selectedBeat?.id && File(it.filePath).isFile
+      }?.filePath
 }
 
 @HiltViewModel

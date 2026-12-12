@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -103,7 +102,8 @@ import com.clipstudio.core.media.camera.CameraCaptureSession
 import com.clipstudio.core.ml.audio.AudioGenEngine
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.DittoAvatarHarness
-import com.clipstudio.core.ml.avatar.PortraitCropper
+import com.clipstudio.core.ml.avatar.PortraitAcquisition
+import com.clipstudio.core.ml.avatar.PortraitSource
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadStage
@@ -416,6 +416,7 @@ data class CloneStudioUiState(
   val voiceName: String = "",
   val stagedVoiceWavPath: String? = null,
   val stagedVoiceDurationMs: Long = 0L,
+  val takeTranscript: String = READ_ALOUD_SENTENCE,
   val voiceTransferStep: AssetTransferStep = AssetTransferStep.NONE,
   val micPermission: MicPermissionState = MicPermissionState.UNKNOWN,
   val voiceOperation: OperationRecord? = null,
@@ -486,7 +487,7 @@ data class CloneStudioUiState(
   val hasStagedVoiceTake: Boolean get() = !stagedVoiceWavPath.isNullOrBlank()
 
   val hasUsableVoiceTake: Boolean
-    get() = hasStagedVoiceTake && VoiceCaptureValidity.isUsable(stagedVoiceDurationMs)
+    get() = saveVoiceUnavailableReason == null
 
   val hasSavedVoice: Boolean get() = cloneProfile.hasVoiceClone
 
@@ -554,6 +555,7 @@ data class CloneStudioUiState(
 
   val saveVoiceUnavailableReason: String?
     get() = VoiceCaptureValidity.unavailableReason(stagedVoiceDurationMs, hasStagedVoiceTake)
+      ?: if (takeTranscript.isBlank()) "Enter the words spoken in this recording." else null
 
   val activeVoiceSamplePath: String?
     get() = stagedVoiceWavPath ?: cloneProfile.voiceRefWavPath
@@ -640,6 +642,7 @@ class CloneStudioViewModel @Inject constructor(
           currentState.copy(
             cloneProfile = profile,
             recorderState = rec,
+            takeTranscript = if (stagedFromRecorder != null) CloneStudioUiState.READ_ALOUD_SENTENCE else currentState.takeTranscript,
             stagedVoiceWavPath = stagedFromRecorder?.filePath ?: currentState.stagedVoiceWavPath,
             stagedVoiceDurationMs = stagedFromRecorder?.durationMs ?: currentState.stagedVoiceDurationMs,
             savedPortrait = savedPortrait ?: currentState.savedPortrait,
@@ -717,7 +720,7 @@ class CloneStudioViewModel @Inject constructor(
   fun startRecording() {
     if (_uiState.value.recorderState.isRecording) return
     voiceRecorder.stopPreview()
-    voiceRecorder.startRecording(clipId = VOICE_CLONE_CLIP_ID, beatId = "calibration")
+    voiceRecorder.startRecording(clipId = VOICE_CLONE_CLIP_ID, beatId = "calibration", maxDurationMs = VoiceCaptureValidity.MAX_SAMPLE_MS)
     _uiState.update {
       it.copy(
         step = CreatorSetupStep.RECORDING,
@@ -822,7 +825,17 @@ class CloneStudioViewModel @Inject constructor(
           val dest = File(dir, "imported_sample_${System.currentTimeMillis()}.wav")
           try {
             appContext.contentResolver.openInputStream(uri)?.use { input ->
-              FileOutputStream(dest).use { out -> input.copyTo(out) }
+              FileOutputStream(dest).use { out ->
+                val buffer = ByteArray(16384)
+                var total = 0
+                while (true) {
+                  val n = input.read(buffer)
+                  if (n < 0) break
+                  total += n
+                  require(total <= 8 * 1024 * 1024) { "Choose a 4 to 10 second PCM WAV." }
+                  out.write(buffer, 0, n)
+                }
+              }
             } ?: error("The selected file could not be opened.")
             val decoded = PcmAudioResampler.parsePcm16MonoWav(dest)
             dest to decoded.durationMs
@@ -880,6 +893,7 @@ class CloneStudioViewModel @Inject constructor(
             ),
             voiceTransferStep = nextTransferStep(it.voiceTransferStep),
             stagedVoiceWavPath = dest.absolutePath,
+            takeTranscript = "",
             stagedVoiceDurationMs = durationMs,
             step = CreatorSetupStep.NAME_AND_SAVE,
             selectedTab = CloneStudioTab.VOICE,
@@ -906,6 +920,8 @@ class CloneStudioViewModel @Inject constructor(
 
   // ---- naming and saving the voice -------------------------------------------------------
 
+  fun updateTranscript(words: String) { _uiState.update { it.copy(takeTranscript = words) } }
+
   fun updateVoiceName(name: String) {
     _uiState.update { it.copy(voiceName = name) }
   }
@@ -924,7 +940,8 @@ class CloneStudioViewModel @Inject constructor(
   fun saveVoice() {
     val state = _uiState.value
     val wavPath = state.stagedVoiceWavPath
-    if (wavPath.isNullOrBlank()) return
+    if (wavPath.isNullOrBlank() || state.takeTranscript.isBlank()) return
+    val words = state.takeTranscript.trim().replace(Regex("""\s+"""), " ")
     if (!OperationDedupe.canStart(state.voiceOperation)) return
     val opId = "voice-save-${state.revision}"
     val revision = state.revision.toString()
@@ -962,18 +979,19 @@ class CloneStudioViewModel @Inject constructor(
       }
       audioGenEngine.enrollVoiceReference(
         referenceWavPath = wavPath,
-        referenceTranscript = CloneStudioUiState.READ_ALOUD_SENTENCE,
+        referenceTranscript = words,
         profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
       ).onSuccess { speakerBin ->
         if (OperationDedupe.isStaleCompletion(_uiState.value.voiceOperation, opId, revision)) return@onSuccess
-        val ref24k = File(speakerBin.parentFile, "ref_44k.wav").takeIf { it.isFile }?.absolutePath ?: wavPath
+        val reference = File(speakerBin.parentFile, "ref_44k.wav").takeIf { it.isFile } ?: File(wavPath)
+        val actualDuration = withContext(Dispatchers.IO) { PcmAudioResampler.parsePcm16MonoWav(reference).durationMs }
         creatorCloneStore.saveVoiceClone(
           profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
           displayName = displayName,
-          refWavPath = ref24k,
+          refWavPath = reference.absolutePath,
           speakerBinPath = speakerBin.absolutePath,
-          transcript = CloneStudioUiState.READ_ALOUD_SENTENCE,
-          durationMs = sampleMs,
+          transcript = words,
+          durationMs = actualDuration,
           usesNeuralEncoder = true,
         )
         _uiState.update {
@@ -1074,13 +1092,10 @@ class CloneStudioViewModel @Inject constructor(
         )
       }
       val loaded = withContext(Dispatchers.IO) {
-        val preview = decodeScaled(appContext, uri, PORTRAIT_PREVIEW_MAX_DIM)
-        val detected = preview?.let { runCatching { PortraitCropper.cropPortraitWithMetadata(it) }.getOrNull() }
-        val enrollDir = File(appContext.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
-        val persisted = runCatching { PortraitCropper.decodeCropAndPersistSource(appContext, uri, enrollDir) }.getOrNull()
-        Triple(preview, detected, persisted)
+        runCatching { PortraitAcquisition.read(appContext, uri) }.getOrNull()
       }
-      val (preview, detected, persisted) = loaded
+      val preview = loaded?.source
+      val detected = loaded?.crop
       if (OperationDedupe.isStaleCompletion(_uiState.value.portraitOperation, opId, revision)) return@launch
       if (preview == null || detected == null) {
         val message = "That photo could not be read. Choose another one."
@@ -1151,7 +1166,7 @@ class CloneStudioViewModel @Inject constructor(
           portraitFrame = baseFrame,
           portraitPanX = 0,
           portraitPanY = 0,
-          portraitPreview = cropToSquare(preview, baseFrame) ?: persisted?.bitmap256,
+          portraitPreview = detected.bitmap256,
           faceDetected = true,
           step = CreatorSetupStep.CROP,
           selectedTab = CloneStudioTab.AVATAR,
@@ -1172,7 +1187,7 @@ class CloneStudioViewModel @Inject constructor(
         portraitPanX = nextPanX,
         portraitPanY = nextPanY,
         portraitFrame = frame,
-        portraitPreview = cropToSquare(source, frame) ?: current.portraitPreview,
+        portraitPreview = cropToSquare(source, frame) ?: return@update current,
       )
     }
   }
@@ -1222,6 +1237,8 @@ class CloneStudioViewModel @Inject constructor(
    */
   fun savePortrait() {
     val state = _uiState.value
+    val frame = state.portraitFrame ?: return
+    val source = PortraitSource(state.portraitSource ?: return, android.graphics.Rect(frame.left, frame.top, frame.right, frame.bottom))
     val crop = state.portraitPreview
     if (crop == null) return
     if (state.faceDetected != true) return
@@ -1240,7 +1257,8 @@ class CloneStudioViewModel @Inject constructor(
           portraitOperation = it.portraitPending("Building your avatar…"),
         )
       }
-      dittoHarness.enrollPortrait(
+      dittoHarness.enrollCapture(
+        source = source,
         croppedPortraitRgba256 = crop,
         profileId = CreatorCloneProfile.DEFAULT_PROFILE_ID,
         accelerator = com.clipstudio.core.model.AvatarAccelerator.GPU,
@@ -1767,7 +1785,6 @@ class CloneStudioViewModel @Inject constructor(
 
   companion object {
     private const val VOICE_CLONE_CLIP_ID = "creator_voice_clone"
-    private const val PORTRAIT_PREVIEW_MAX_DIM = 1024
   }
 }
 
@@ -1817,26 +1834,6 @@ private fun CloneStudioUiState.portraitPending(message: String): OperationRecord
       message = message,
     )
 
-private suspend fun decodeScaled(context: Context, uri: Uri, maxDim: Int): Bitmap? =
-  withContext(Dispatchers.IO) {
-    runCatching {
-      val source = ImageDecoder.createSource(context.contentResolver, uri)
-      ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        decoder.isMutableRequired = false
-        val width = info.size.width
-        val height = info.size.height
-        val longest = maxOf(width, height)
-        if (longest > maxDim && longest > 0) {
-          decoder.setTargetSize(
-            (width * maxDim / longest).coerceAtLeast(1),
-            (height * maxDim / longest).coerceAtLeast(1),
-          )
-        }
-      }
-    }.getOrNull()
-  }
-
 private fun cropToSquare(source: Bitmap, frame: PortraitFrame): Bitmap? = runCatching {
   val width = frame.width.coerceIn(1, source.width)
   val height = frame.height.coerceIn(1, source.height)
@@ -1864,6 +1861,7 @@ data class CloneStudioActions(
   val onDiscardRecording: () -> Unit = {},
   val onImportWav: () -> Unit = {},
   val onPlayTake: (String?) -> Unit = {},
+  val onTranscriptChange: (String) -> Unit = {},
   val onVoiceNameChange: (String) -> Unit = {},
   val onSaveVoice: () -> Unit = {},
   val onRecordAgain: () -> Unit = {},
@@ -2019,13 +2017,14 @@ fun CloneStudioScreen(
       onDiscardRecording = viewModel::discardRecording,
       onImportWav = { wavPickerLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/*")) },
       onPlayTake = viewModel::playTake,
+      onTranscriptChange = viewModel::updateTranscript,
       onVoiceNameChange = viewModel::updateVoiceName,
       onSaveVoice = viewModel::saveVoice,
       onRecordAgain = viewModel::recordAgain,
       onOfferAvatar = viewModel::offerAvatar,
       onPickPhoto = {
         photoPickerLauncher.launch(
-          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
         )
       },
       onTakeSelfie = {
@@ -2370,6 +2369,12 @@ private fun NameAndSaveStep(uiState: CloneStudioUiState, actions: CloneStudioAct
         )
       }
     }
+    StudioField(
+      value = uiState.takeTranscript,
+      onValueChange = actions.onTranscriptChange,
+      placeholder = "Type exactly what you said",
+      testTag = "clone_take_transcript",
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s24)) {
       StudioTextAction(
         label = "Play take",
@@ -2429,7 +2434,7 @@ private fun ChoosePortraitStep(uiState: CloneStudioUiState, actions: CloneStudio
         .height(280.dp),
     )
     StudioPrimaryAction(
-      label = "Pick photo",
+      label = "Pick photo or video",
       onClick = actions.onPickPhoto,
       testTag = "clone_portrait_pick",
     )

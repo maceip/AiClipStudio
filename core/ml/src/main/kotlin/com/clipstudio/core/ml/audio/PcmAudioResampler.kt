@@ -33,11 +33,11 @@ object PcmAudioResampler {
         String(bytes, 8, 4, Charsets.US_ASCII) == "WAVE",
     ) { "Invalid RIFF/WAVE header: ${file.name}" }
     val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    var sampleRate = 24_000
+    var sampleRate = 0
     var channels = 1
     var audioFormat = 1
     var bitsPerSample = 16
-    var dataOffset = 44
+    var dataOffset = -1
     var dataLength = bytes.size - 44
 
     var pos = 12L
@@ -50,12 +50,13 @@ object PcmAudioResampler {
       if (id == "fmt " && size >= 16L && body + 16L <= totalLen) {
         val bodyInt = body.toInt()
         audioFormat = buf.getShort(bodyInt).toInt() and 0xFFFF
-        channels = buf.getShort(bodyInt + 2).toInt().coerceIn(1, 2)
-        sampleRate = buf.getInt(bodyInt + 4).coerceIn(8_000, 96_000)
+        channels = buf.getShort(bodyInt + 2).toInt()
+        sampleRate = buf.getInt(bodyInt + 4)
         bitsPerSample = buf.getShort(bodyInt + 14).toInt() and 0xFFFF
       } else if (id == "data" && body <= totalLen) {
         dataOffset = body.toInt()
-        dataLength = minOf(size, totalLen - body).toInt()
+        require(size <= totalLen - body) { "The WAV recording is incomplete." }
+        dataLength = size.toInt()
         break
       }
       pos = body + size + (size and 1L)
@@ -64,6 +65,8 @@ object PcmAudioResampler {
       "Unsupported WAV encoding (format=$audioFormat, bits=$bitsPerSample); expected 16-bit PCM"
     }
 
+    require(sampleRate in 8_000..96_000 && channels in 1..2) { "Choose a mono or stereo PCM WAV at 8 to 96 kHz." }
+    require(dataOffset >= 0 && dataLength > 0 && dataLength % (2 * channels) == 0) { "Missing or incomplete WAV audio." }
     val totalFrames = dataLength / (2 * channels)
     val out = FloatArray(totalFrames)
     for (i in 0 until totalFrames) {

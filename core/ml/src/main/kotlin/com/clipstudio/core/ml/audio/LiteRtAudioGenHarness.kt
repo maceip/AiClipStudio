@@ -422,9 +422,6 @@ class LiteRtAudioGenHarness @Inject constructor(
             val wave = MingVoiceEncoder.prepareReferenceWaveform(samples44k, MingVoiceEncoder.SAMPLE_RATE)
 
             val enrollDir = File(context.filesDir, "enrollments/voice/$profileId").apply { mkdirs() }
-            val cachedRefWav = File(enrollDir, "ref_44k.wav")
-            val tmpRefWav = File(enrollDir, "ref_44k.wav.tmp")
-
             val modelDir = harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS)
             val missing = MingVoiceEncoder.missingFiles(modelDir)
             check(missing.isEmpty()) {
@@ -432,47 +429,45 @@ class LiteRtAudioGenHarness @Inject constructor(
             }
             // Encode to temporary files so a failed run never leaves a half-written clone behind.
             val outBin = File(enrollDir, MING_VOICE_BIN)
-            val outTxt = File(enrollDir, MING_VOICE_TXT)
-            val tmpBin = File(enrollDir, "$MING_VOICE_BIN.tmp")
-            val tmpTxt = File(enrollDir, "$MING_VOICE_TXT.tmp")
-            _state.update { it.copy(voiceEnrollProgress = 0f) }
-            val xnnCacheDir = File(persistentCacheRoot(), "litert_xnnpack").apply { mkdirs() }
-            try {
-              PcmAudioResampler.writePcm16MonoWav(tmpRefWav, MingVoiceEncoder.SAMPLE_RATE, wave)
-              MingVoiceEncoder.encode(
-                env = sharedEnv,
-                dir = modelDir,
-                wave = wave,
-                transcript = referenceTranscript.trim().replace(Regex("\\s+"), " "),
-                outBin = tmpBin,
-                outTxt = tmpTxt,
-                xnnPackCacheDir = xnnCacheDir,
-                onProgress = { p -> _state.update { it.copy(voiceEnrollProgress = p) } },
-              )
-              check(tmpBin.renameTo(outBin) && tmpTxt.renameTo(outTxt)) { "Could not save your voice clone." }
-              tmpRefWav.renameTo(cachedRefWav)
-              // When the exported Qwen3-TTS speaker encoder is installed on device, also enroll the
-              // 1024-d x-vector beside Ming's clone so Qwen3-TTS zero-shot cloning uses the same recording.
-              resolveSpeakerEncoderFile()?.let { qwenEncoder ->
-                runCatching {
-                  val xvec = Qwen3VoiceEncoder.enrollSpeakerEmbedding(
-                    env = sharedEnv,
-                    speakerEncoderFile = qwenEncoder,
-                    samples = wave,
-                    sampleRateHz = MingVoiceEncoder.SAMPLE_RATE,
-                  )
-                  Qwen3VoiceEncoder.writeEmbeddingBin(File(enrollDir, QWEN3_XVECTOR_BIN), xvec)
+            val required = setOf(MING_VOICE_BIN, MING_VOICE_TXT, "ref_44k.wav", "ref_transcript.txt")
+            val words = referenceTranscript.trim().replace(Regex("""\s+"""), " ")
+            require(words.isNotEmpty()) { "Enter the words spoken in this recording." }
+            com.clipstudio.core.ml.EnrollmentFiles(enrollDir, required + QWEN3_XVECTOR_BIN).use { files ->
+              val tmpBin = File(files.stage, MING_VOICE_BIN)
+              val tmpTxt = File(files.stage, MING_VOICE_TXT)
+              val tmpRefWav = File(files.stage, "ref_44k.wav")
+              _state.update { it.copy(voiceEnrollProgress = 0f) }
+              val xnnCacheDir = File(persistentCacheRoot(), "litert_xnnpack").apply { mkdirs() }
+              try {
+                PcmAudioResampler.writePcm16MonoWav(tmpRefWav, MingVoiceEncoder.SAMPLE_RATE, wave)
+                MingVoiceEncoder.encode(
+                  env = sharedEnv,
+                  dir = modelDir,
+                  wave = wave,
+                  transcript = words,
+                  outBin = tmpBin,
+                  outTxt = tmpTxt,
+                  xnnPackCacheDir = xnnCacheDir,
+                  onProgress = { p -> _state.update { it.copy(voiceEnrollProgress = p) } },
+                )
+                File(files.stage, "ref_transcript.txt").writeText(words)
+                // When the exported Qwen3-TTS speaker encoder is installed on device, also enroll the
+                // 1024-d x-vector beside Ming's clone so Qwen3-TTS zero-shot cloning uses the same recording.
+                resolveSpeakerEncoderFile()?.let { qwenEncoder ->
+                  runCatching {
+                    val xvec = Qwen3VoiceEncoder.enrollSpeakerEmbedding(
+                      env = sharedEnv,
+                      speakerEncoderFile = qwenEncoder,
+                      samples = wave,
+                      sampleRateHz = MingVoiceEncoder.SAMPLE_RATE,
+                    )
+                    Qwen3VoiceEncoder.writeEmbeddingBin(File(files.stage, QWEN3_XVECTOR_BIN), xvec)
+                  }.onFailure { File(files.stage, QWEN3_XVECTOR_BIN).delete() }
                 }
+                files.publish(required)
+              } finally {
+                _state.update { it.copy(voiceEnrollProgress = null) }
               }
-            } finally {
-              tmpBin.delete()
-              tmpTxt.delete()
-              tmpRefWav.delete()
-              _state.update { it.copy(voiceEnrollProgress = null) }
-            }
-
-            if (referenceTranscript.isNotBlank()) {
-              File(enrollDir, "ref_transcript.txt").writeText(referenceTranscript.trim())
             }
             _state.update {
               it.copy(

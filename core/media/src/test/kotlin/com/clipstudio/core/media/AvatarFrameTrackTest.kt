@@ -11,6 +11,16 @@ class AvatarFrameTrackTest {
   private fun frames(prefix: String, count: Int) = List(count) { File("$prefix$it.jpg") }
 
   @Test
+  fun preservesAudioTrimInsideAFrameAndStopsAtExactEnd() {
+    val track = AvatarFrameTrack(25, listOf(AvatarFrameSegment(100L, frames("a", 5), 75L, 41L)))
+    assertNull(track.frameFileAt(99L))
+    assertEquals("a1.jpg", track.frameFileAt(100L)?.name)
+    assertEquals("a2.jpg", track.frameFileAt(105L)?.name)
+    assertEquals("a2.jpg", track.frameFileAt(140L)?.name)
+    assertNull(track.frameFileAt(141L))
+  }
+
+  @Test
   fun picksFrameByTimelinePositionAndFallsSilentBetweenSegments() {
     val track = AvatarFrameTrack(
       fps = 25,
