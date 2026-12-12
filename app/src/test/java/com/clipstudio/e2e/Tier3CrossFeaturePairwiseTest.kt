@@ -21,8 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.state.ToggleableState
+
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -34,7 +33,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -90,13 +88,16 @@ import com.clipstudio.core.model.StudioNavKey
 import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.feature.editor.AvatarPreviewViewModel
 import com.clipstudio.feature.editor.BrollLibraryViewModel
+import com.clipstudio.feature.editor.CloneStudioActions
 import com.clipstudio.feature.editor.CloneStudioScreenContent
 import com.clipstudio.feature.editor.CloneStudioUiState
 import com.clipstudio.feature.editor.CloneStudioViewModel
+import com.clipstudio.feature.editor.EditorExportSheet
 import com.clipstudio.feature.editor.EditorIntent
-import com.clipstudio.feature.editor.EditorScreen
-import com.clipstudio.feature.editor.EditorScreenContent
 import com.clipstudio.feature.editor.EditorViewModel
+import com.clipstudio.feature.editor.ExportReturnIntent
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
 import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordViewModel
@@ -531,41 +532,35 @@ class Tier3CrossFeaturePairwiseTest {
     overlayWithCaptions.release()
     overlayWithoutCaptions.release()
 
+    val dispatchedExportIntents = mutableListOf<ExportReturnIntent>()
     composeRule.setContent {
       E2eThemedSurface {
-        val editorState by editorVm.uiState.collectAsStateWithLifecycle()
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = editorState,
-          onIntent = editorVm::onIntent,
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-          // The export sheet states the auto-caption state with a switch; the shipped
-          // EditorScreen only reports the lower-third burn-in state.
-          showSheetCaptionSwitch = true,
+        EditorExportSheet(
+          uiState = ExportReturnUiState(
+            clipTitle = clip.title,
+            session = ExportSession(projectId = clip.id),
+          ),
+          onIntent = { dispatchedExportIntents.add(it) },
+          onDismiss = {},
         )
       }
     }
-    editorVm.onIntent(EditorIntent.SetExportSheetVisible(true))
     composeRule.waitForIdle()
+    // Story 2 (FP-06): the export sheet keeps the captions decision and states it in plain text.
+    composeRule.onNodeWithTag("export_captions").assertIsDisplayed()
+    composeRule.onNodeWithTag("export_captions_state").assertIsDisplayed()
+    composeRule.onNodeWithTag("export_captions_change").performClick()
     assertTrue(
-      "Story 2 (FP-06): the export sheet must expose the word-synced auto-captions control",
-      composeRule.onAllNodesWithText("Word-synced auto captions", substring = true)
-        .fetchSemanticsNodes()
-        .isNotEmpty(),
+      "Story 2 (FP-06): the export sheet must expose the captions decision",
+      dispatchedExportIntents.contains(ExportReturnIntent.SetCaptions(false)),
     )
-    // The auto-captions switch sits on the same row as its label.
-    val labelBounds = composeRule.onAllNodesWithText("Word-synced auto captions", substring = true)[0]
-      .fetchSemanticsNode()
-      .boundsInWindow
-    composeRule.onNode(
-      SemanticsMatcher("the auto-captions switch next to its label") { node ->
-        val bounds = node.boundsInWindow
-        bounds.top < labelBounds.bottom && bounds.bottom > labelBounds.top
-      } and SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off),
-    ).assertExists()
+    // The captions state and its action sit on the same row.
+    val stateBounds = composeRule.onNodeWithTag("export_captions_state").getUnclippedBoundsInRoot()
+    val changeBounds = composeRule.onNodeWithTag("export_captions_change").getUnclippedBoundsInRoot()
+    assertTrue(
+      "Story 2 (FP-06): the captions action must sit on the same row as its state",
+      changeBounds.top <= stateBounds.bottom && changeBounds.bottom >= stateBounds.top,
+    )
   }
 
   // ---- T3-04: F07 × F08 × F04 ----
@@ -946,26 +941,7 @@ class Tier3CrossFeaturePairwiseTest {
                 entry<StudioNavKey.CloneStudio> {
                   CloneStudioScreenContent(
                     uiState = CloneStudioUiState(),
-                    onSelectTab = {},
-                    onOpenModelManager = {},
-                    onOpenSpark = {},
-                    onToggleRecordVoice = {},
-                    onTogglePauseRecord = {},
-                    onImportWav = {},
-                    onPlayAudioPath = {},
-                    onTranscriptChange = {},
-                    onSaveVoiceClone = {},
-                    onClearVoiceClone = {},
-                    onSelectVoiceEngine = {},
-                    onTestPhraseChange = {},
-                    onSynthesizeAndPlayTest = {},
-                    onToggleCamera = {},
-                    onCaptureSelfie = {},
-                    onPickPhoto = {},
-                    onSelectAccelerator = {},
-                    onEnrollVideoClone = {},
-                    onClearVideoClone = {},
-                    onToggleTalkingPreview = {},
+                    actions = CloneStudioActions(),
                   )
                 }
                 entry<StudioNavKey.Settings> {
@@ -1159,18 +1135,17 @@ class Tier3CrossFeaturePairwiseTest {
 
     composeRule.setContent {
       E2eThemedSurface {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = editorState.copy(showExportSheet = true),
+        EditorExportSheet(
+          uiState = ExportReturnUiState(
+            clipTitle = clip.title,
+            session = ExportSession(projectId = clip.id),
+          ),
           onIntent = {},
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
+          onDismiss = {},
         )
       }
     }
-    composeRule.onNodeWithTag("editor_export_composition_summary", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("export_composition", useUnmergedTree = true).assertIsDisplayed()
   }
 
   // ---- T3-13: F06 × F01 ----
@@ -1589,7 +1564,7 @@ class Tier3CrossFeaturePairwiseTest {
       )
       val gearRect = composeRule.onAllNodes(settingsGearMatcher)[0].fetchSemanticsNode().windowDpRect(density)
       assertTrue("Settings gear must sit in top-right quadrant: $gearRect", gearRect.left >= 200.dp && gearRect.top < 200.dp)
-      // The Unified Home carries the inline Spark Create: home_spark_input + header_new_spark_button.
+      // The Unified Home carries the inline Spark Create: spark_idea_input + spark_generate_button.
       val sparkInputRect = composeRule.onNodeWithTag("spark_idea_input")
         .assertIsDisplayed()
         .fetchSemanticsNode()

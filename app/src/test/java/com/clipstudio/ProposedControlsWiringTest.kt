@@ -18,9 +18,11 @@ import com.clipstudio.feature.editor.AvatarPreviewScreenContent
 import com.clipstudio.feature.editor.AvatarPreviewUiState
 import com.clipstudio.feature.editor.BrollLibraryScreenContent
 import com.clipstudio.feature.editor.BrollLibraryUiState
-import com.clipstudio.feature.editor.EditorIntent
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorUiState
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.EditorExportSheet
+import com.clipstudio.feature.editor.ExportReturnIntent
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordUiState
 import com.clipstudio.feature.settings.SettingsScreenContent
@@ -177,54 +179,57 @@ class ProposedControlsWiringTest {
   }
 
   @Test
-  fun proposedExportSheetCaptionSwitch_dispatchesSetBurnInLowerThirdIntent() {
+  fun proposedExportSheetCaptionDecision_dispatchesSetCaptionsIntent() {
     val (clip, _) = sampleVoicedClip()
-    val dispatchedEditorIntents = mutableListOf<EditorIntent>()
+    val dispatchedExportIntents = mutableListOf<ExportReturnIntent>()
 
     composeRule.setContent {
       ClipStudioTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = EditorUiState(clip = clip, showExportSheet = true, burnInLowerThird = true, autoCaptionsEnabled = true, canUndo = true),
-          onIntent = { dispatchedEditorIntents.add(it) },
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-          singleExportPlacement = true,
-          showSheetCaptionSwitch = true,
+        EditorExportSheet(
+          uiState = ExportReturnUiState(
+            clipTitle = clip.title,
+            session = ExportSession(projectId = clip.id),
+          ),
+          onIntent = { dispatchedExportIntents.add(it) },
+          onDismiss = {},
         )
       }
     }
-    composeRule.onNodeWithText("Burn-in lower-third captions").assertExists()
-    composeRule.onNodeWithText("Word-synced auto captions").assertExists()
-    assertTrue(dispatchedEditorIntents.isEmpty())
+    composeRule.onNodeWithTag("export_composition").assertExists()
+    composeRule.onNodeWithTag("export_captions").assertExists()
+    composeRule.onNodeWithTag("export_graphics").assertExists()
+    composeRule.onNodeWithTag("export_disclosure").assertExists()
+    assertTrue(dispatchedExportIntents.isEmpty())
+
+    // Captions, graphics and the disclosure stay three separate decisions.
+    composeRule.onNodeWithTag("export_captions_change").performClick()
+    assertTrue(dispatchedExportIntents.contains(ExportReturnIntent.SetCaptions(false)))
   }
 
   @Test
-  fun proposedTimelineEditIcons_dispatchUndoSplitAndDeleteIntents() {
-    val (clip, _) = sampleVoicedClip()
-    val dispatchedEditorIntents = mutableListOf<EditorIntent>()
+  fun proposedEditorTools_dispatchRealActions() {
+    var backClicks = 0
+    var exportClicks = 0
+    var pictureAndSoundClicks = 0
 
     composeRule.setContent {
       ClipStudioTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = EditorUiState(clip = clip, showExportSheet = false, canUndo = true, canRedo = true, selectedBeatId = "b1"),
-          onIntent = { dispatchedEditorIntents.add(it) },
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-          singleExportPlacement = true,
+        ClipEditorTools(
+          onBack = { backClicks++ },
+          onExport = { exportClicks++ },
+          onSecondRender = {},
+          onPictureSound = { pictureAndSoundClicks++ },
+          onVoice = {},
+          onAvatar = {},
+          onBroll = {},
         )
       }
     }
-    composeRule.onNodeWithTag("editor_timeline_undo").performClick()
-    composeRule.onNodeWithTag("editor_timeline_split").performClick()
-    composeRule.onNodeWithTag("editor_timeline_delete").performClick()
-    assertTrue(dispatchedEditorIntents.contains(EditorIntent.Undo))
-    assertTrue(dispatchedEditorIntents.contains(EditorIntent.SplitAtPlayhead))
-    assertTrue(dispatchedEditorIntents.any { it is EditorIntent.RippleDeleteBeat })
+    composeRule.onNodeWithTag("editor_back_action").performClick()
+    composeRule.onNodeWithTag("editor_export_button").performClick()
+    composeRule.onNodeWithTag("editor_picture_and_sound").performClick()
+    assertEquals(1, backClicks)
+    assertEquals(1, exportClicks)
+    assertEquals(1, pictureAndSoundClicks)
   }
 }

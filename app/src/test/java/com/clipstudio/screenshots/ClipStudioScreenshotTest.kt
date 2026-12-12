@@ -1,5 +1,6 @@
 package com.clipstudio.screenshots
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -21,15 +22,22 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.clipstudio.core.data.db.StudioSeedCatalog
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
-import com.clipstudio.core.media.player.ClipPlayerState
+import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.MotionPreference
 import com.clipstudio.core.model.StudioNavKey
 import com.clipstudio.core.model.ThemeMode
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorUiState
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.SpeechEditingScreenContent
+import com.clipstudio.feature.editor.SpeechEditingSession
+import com.clipstudio.feature.editor.SpeechEditingStep
+import com.clipstudio.feature.editor.SpeechEditingUiState
+import com.clipstudio.feature.editor.SpeechSentence
+import com.clipstudio.feature.editor.SpeechTake
+import com.clipstudio.feature.editor.TakeOrigin
+import com.clipstudio.feature.editor.TakeStatus
 import com.clipstudio.feature.library.LibraryScreenContent
 import com.clipstudio.feature.library.LibraryUiState
 import com.clipstudio.feature.spark.SparkLivePreviewContent
@@ -52,7 +60,6 @@ class ClipStudioScreenshotTest {
   val composeRule = createComposeRule()
 
   private val starterClips = StudioSeedCatalog.starterClips()
-  private val starterAssets = StudioSeedCatalog.defaultBrollAssets()
   private val readyEngineState = LlmEngineState(
     activeModelId = "gemma-3-1b-it-litertlm",
     activeModelName = "Gemma 3 1B IT (Newsroom Fast)",
@@ -80,21 +87,62 @@ class ClipStudioScreenshotTest {
     )
   }
 
-  private fun sampleEditorState(): EditorUiState {
-    val first = starterClips.first()
-    return EditorUiState(
-      clip = first,
-      playerState = ClipPlayerState(
-        isPlaying = false,
-        positionMs = 7_200L,
-        durationMs = first.totalDurationMs,
-      ),
-      trimRange = first.trimRange,
-      attachedAssets = starterAssets.take(3),
-      zoomScale = 1.5f,
-      isTrimHandleActive = true,
-      selectedBeatId = first.beats.firstOrNull()?.id,
-      canUndo = true,
+  /** The rebuilt editor: the picture and sound tools on top of the speech editing surface. */
+  @Composable
+  private fun RebuiltEditor(clip: ClipProject) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      ClipEditorTools(
+        onBack = {},
+        onExport = {},
+        onSecondRender = {},
+        onPictureSound = {},
+        onVoice = {},
+        onAvatar = {},
+        onBroll = {},
+      )
+      SpeechEditingScreenContent(
+        uiState = SpeechEditingUiState(
+          step = SpeechEditingStep.EDITOR,
+          session = sampleSpeechSession(clip),
+        ),
+        onIntent = {},
+        modifier = Modifier.weight(1f),
+      )
+    }
+  }
+
+  /** One speech session for the clip, with a measured take per beat. */
+  private fun sampleSpeechSession(clip: ClipProject): SpeechEditingSession {
+    val beats = clip.beats.sortedBy { it.orderIndex }
+    val sentences = beats.mapIndexed { index, beat ->
+      SpeechSentence(
+        id = "sentence-${index + 1}",
+        beatId = beat.id,
+        orderIndex = index,
+        captionText = beat.narration,
+      )
+    }
+    val takes = beats.mapIndexed { index, beat ->
+      SpeechTake(
+        id = "sentence-${index + 1}-take-1",
+        sentenceId = "sentence-${index + 1}",
+        number = 1,
+        captionText = beat.narration,
+        audioDurationMs = beat.durationMs.coerceAtLeast(1L),
+        origin = TakeOrigin.SYNTHESIZED,
+        status = TakeStatus.READY,
+        requestId = "render1-sentence-${index + 1}",
+        baseRevision = 1,
+      )
+    }
+    val active = takes.associate { it.sentenceId to it.id }
+    return SpeechEditingSession(
+      projectId = clip.id,
+      revision = 1,
+      sentences = sentences,
+      takes = takes,
+      activeTakeIds = active,
+      firstRenderTakeIds = active,
     )
   }
 
@@ -132,16 +180,7 @@ class ClipStudioScreenshotTest {
           )
         }
         entry<StudioNavKey.Editor>(metadata = ListDetailSceneStrategy.detailPane()) {
-          EditorScreenContent(
-            clipId = first.id,
-            uiState = sampleEditorState(),
-            onIntent = {},
-            onNavigateBack = {},
-            onOpenVoice = {},
-            onOpenAvatar = {},
-            onOpenBroll = {},
-            exoPlayerProvider = null,
-          )
+          RebuiltEditor(first)
         }
       },
       modifier = Modifier.fillMaxSize(),
@@ -233,16 +272,7 @@ class ClipStudioScreenshotTest {
     val first = starterClips.first()
     composeRule.setContent {
       ClipStudioTheme(themeMode = ThemeMode.DARK, dynamicColor = false, motionPreference = MotionPreference.EXPRESSIVE) {
-        EditorScreenContent(
-          clipId = first.id,
-          uiState = sampleEditorState(),
-          onIntent = {},
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-          exoPlayerProvider = null,
-        )
+        RebuiltEditor(first)
       }
     }
     composeRule.onRoot().captureRoboImage("src/test/screenshots/editor_phone.png")
@@ -315,16 +345,7 @@ class ClipStudioScreenshotTest {
     val first = starterClips.first()
     composeRule.setContent {
       ClipStudioTheme(themeMode = ThemeMode.DARK, dynamicColor = false, motionPreference = MotionPreference.EXPRESSIVE) {
-        EditorScreenContent(
-          clipId = first.id,
-          uiState = sampleEditorState(),
-          onIntent = {},
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-          exoPlayerProvider = null,
-        )
+        RebuiltEditor(first)
       }
     }
     composeRule.onRoot().captureRoboImage("src/test/screenshots/editor_tablet.png")

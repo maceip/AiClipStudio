@@ -64,13 +64,12 @@ class EveryFeatureOnDeviceTest {
 
     try {
       step("1 every tab opens") {
+        // The shell has three tabs: Spark, Clones and Render. The Settings gear sits on Home.
+        need(By.res("library_settings_button"), 10_000, "no Settings gear on Home")
         for ((tab, landmark) in listOf(
-          "Library" to By.res("header_new_spark_button"),
           "Spark" to By.res("spark_idea_input"),
-          "Voice" to By.text("Your voice"),
-          "Avatar" to By.text("Your avatar"),
-          "Clip" to By.text("Your videos"),
-          "Settings" to By.textContains("Settings"),
+          "Clones" to By.res("clone_studio_screen"),
+          "Render" to By.res("render_queue_screen"),
         )) {
           tab(tab)
           need(landmark, 10_000, "the $tab tab did not show its screen")
@@ -82,10 +81,10 @@ class EveryFeatureOnDeviceTest {
         val input = need(By.res("spark_idea_input"), 10_000, "no idea field")
         input.text = idea
         hideKeyboard()
-        tapText(listOf("Generate 4 Beats", "Regenerate Beats"), 10_000)
-        scrollUntil(By.res("spark_beat_summary_3"), 300_000, "the model did not finish 4 beats in 5 minutes")
+        need(By.res("spark_generate_button"), 10_000, "no Generate button").click()
+        scrollUntil(By.res("spark_beat_card_3"), 300_000, "the model did not finish 4 beats in 5 minutes")
         for (i in 0..3) {
-          val card = scrollUntil(By.res("spark_beat_summary_$i"), 20_000, "beat ${i + 1} is missing")
+          val card = scrollUntil(By.res("spark_beat_card_$i"), 20_000, "beat ${i + 1} is missing")
           val text = card.children.joinToString(" ") { it.text.orEmpty() } + card.text.orEmpty()
           note("beat ${i + 1}: ${text.take(140)}")
           check(text.trim().length > 20) { "beat ${i + 1} is empty" }
@@ -93,65 +92,66 @@ class EveryFeatureOnDeviceTest {
       }
 
       step("3 rewrite a beat") {
-        scrollUntil(By.res("spark_beat_edit_toggle_0"), 20_000, "no Edit on beat 1").click()
-        if (!device.wait(Until.hasObject(By.res("beat_narration_0")), 3_000)) {
-          note("tapping the Edit tag did not open the beat; tapping the word Edit instead")
-          device.findObject(By.text("Edit"))?.click()
-        }
-        val before = scrollUntil(By.res("beat_narration_0"), 10_000, "beat 1 has no narration field").text.orEmpty()
-        val chip = device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile("rewrite_beat_0_.*"))), 10_000)
+        // A beat's wording is one text, whether it is shown as a field or as a sentence.
+        val narration = By.res(java.util.regex.Pattern.compile("beat_narration_0.*"))
+        val before = scrollUntil(narration, 20_000, "beat 1 has no narration").text.orEmpty()
+        val chip = device.wait(Until.findObject(By.res(java.util.regex.Pattern.compile("rewrite_beat_0_.*"))), 20_000)
           ?: error("no rewrite choices on beat 1")
         chip.click()
-        val changed = waitFor(180_000) {
-          val now = device.findObject(By.res("beat_narration_0"))?.text.orEmpty()
-          now.isNotBlank() && now != before && device.findObject(By.res("cancel_rewrite_beat_0")) == null
+        val proposed = device.wait(Until.hasObject(By.res("spark_rewrite_proposal_0")), 180_000)
+        check(proposed) { "the rewrite never proposed a new wording" }
+        // The proposal stays inert until it is accepted.
+        need(By.res("spark_rewrite_accept_0"), 10_000, "no way to accept the rewrite").click()
+        val changed = waitFor(60_000) {
+          val now = device.findObject(narration)?.text.orEmpty()
+          now.isNotBlank() && now != before
         }
         check(changed) { "the rewrite never changed beat 1" }
-        device.findObject(By.res("spark_beat_edit_toggle_0"))?.click()
       }
 
-      step("4 voice is cloned") {
-        tab("Voice")
-        if (device.wait(Until.hasObject(By.res("voice_clone_done")), 5_000)) {
+      step("4 the creator's voice is cloned") {
+        tab("Clones")
+        need(By.res("clone_studio_screen"), 10_000, "the Clones tab did not open")
+        // The creator line only names a creator that is already saved.
+        if (device.wait(Until.hasObject(By.res("clone_creator_identity")), 3_000)) {
           note("a voice clone already exists; kept (not re-recorded so the owner's voice is not replaced)")
         } else {
           // No clone yet: record real speech (played through the loudspeaker into the microphone).
           val speech = File("/data/local/tmp/clipstudio/testdata/lj_44k.wav")
           check(speech.isFile) { "speech sample for the microphone is missing: $speech" }
-          need(By.res("voice_clone_record"), 10_000, "no Record button").click()
+          need(By.res("clone_voice_record"), 10_000, "no Record button").click()
           val player = MediaPlayer().apply { setDataSource(speech.absolutePath); prepare(); start() }
           Thread.sleep(8_800)
           player.release()
-          device.findObject(By.res("voice_clone_record"))?.click()
-          need(By.res("voice_clone_working"), 15_000, "no 'Cloning your voice' progress was shown")
-          need(By.res("voice_clone_done"), 240_000, "cloning did not finish: " + errorText("voice_clone_error"))
+          device.findObject(By.res("clone_voice_record"))?.click()
+          // The captured take leads to the naming step.
+          need(By.res("clone_voice_name_field"), 30_000, "the recording did not reach the naming step")
+          // The take is named and saved into the creator store.
+          device.findObject(By.res("clone_voice_name_field"))!!.text = "Creator voice"
+          need(By.res("clone_voice_save"), 30_000, "no way to save the voice").click()
         }
         val dir = File(context.filesDir, "enrollments/voice/creator_default")
         check(File(dir, "ming_voice.bin").length() > 896 * 4 && File(dir, "ming_voice.txt").isFile) { "the clone was not saved" }
       }
 
-      step("5 hear my voice") {
-        need(By.res("voice_clone_hear"), 10_000, "no 'Hear my voice' button").click()
-        Thread.sleep(1_500)
-        val done = waitFor(240_000) { device.findObject(By.res("voice_test_working")) == null }
-        check(done) { "speaking the test phrase never finished" }
-        check(device.findObject(By.res("voice_clone_error")) == null) { "hear my voice failed: " + errorText("voice_clone_error") }
-        Thread.sleep(2_000)
-        device.findObject(By.text("Stop"))?.click()
+      step("5 the saved take can be heard") {
+        if (device.hasObject(By.res("clone_voice_play"))) {
+          // The naming step plays the recorded take back.
+          device.findObject(By.res("clone_voice_play"))!!.click()
+          Thread.sleep(2_000)
+        } else {
+          // The creator was already saved, so the take is checked as the file it is.
+          val ref = File(context.filesDir, "enrollments/voice/creator_default/ref_44k.wav")
+          check(ref.isFile && ref.length() > 44) { "the saved take is missing: $ref" }
+        }
       }
 
-      step("6 avatar is set up") {
-        tab("Avatar")
-        check(device.wait(Until.hasObject(By.res("avatar_clone_done")), 8_000)) {
-          "no avatar yet — choose a photo of a face once on the Avatar tab (a test cannot pick a real face for you). " +
-            errorText("avatar_clone_error")
+      step("6 the creator has a portrait too") {
+        // The creator line names the voice and the portrait as two separate facts.
+        check(device.wait(Until.hasObject(By.textContains("Voice and portrait")), 8_000)) {
+          "no portrait yet — choose a photo of a face once on the Avatar tab of Clones " +
+            "(a test cannot pick a real face for you)"
         }
-        val preview = device.findObject(By.res("avatar_preview"))
-        check(preview != null) { "no 'See it talk' button on the avatar" }
-        preview!!.click()
-        Thread.sleep(20_000)
-        check(device.findObject(By.res("avatar_clone_error")) == null) { "talking preview failed: " + errorText("avatar_clone_error") }
-        device.findObject(By.res("avatar_preview"))?.click()
       }
 
       var beatWavs: List<File> = emptyList()
@@ -184,18 +184,19 @@ class EveryFeatureOnDeviceTest {
       var mp4: File? = null
       step("8 export the video") {
         need(By.res("voice_next_button"), 10_000, "no button from the voice step on to the video").click()
-        need(By.desc("Open Export Sheet"), 15_000, "no export button in the editor").click()
+        need(By.res("editor_export_button"), 15_000, "no export button in the editor").click()
         val t0 = System.currentTimeMillis()
-        need(By.res("confirm_enqueue_render_button"), 10_000, "no button to start the export").click()
-        // The app opens the list of exports by itself after the export starts.
-        need(By.text("Your videos"), 15_000, "the list of exports did not open after starting the export")
+        need(By.res("export_start"), 10_000, "no button to start the export").click()
+        // The export runs in the background; the finished video is listed in the Render queue.
+        tab("Render")
+        need(By.res("render_queue_screen"), 15_000, "the render queue did not open after starting the export")
         val exports = File(context.filesDir, "exports")
         // Finished means: a new MP4 exists and nothing in the list is still being made.
         val ok = waitFor(2_400_000) {
           val f = exports.listFiles()?.filter { it.extension == "mp4" && it.lastModified() >= t0 }?.maxByOrNull { it.lastModified() }
           val busy = device.hasObject(By.text("Rendering")) || device.hasObject(By.text("Queued"))
           if (!busy && System.currentTimeMillis() - t0 > 30_000 && (f == null || f.length() == 0L)) {
-            error("the export ended without a video: " + (device.findObject(By.res(java.util.regex.Pattern.compile("render_error_.*")))?.text ?: "see screenshot"))
+            error("the export ended without a video: " + (device.findObject(By.res(java.util.regex.Pattern.compile("job_state_.*")))?.text ?: "see screenshot"))
           }
           if (f != null && !busy && System.currentTimeMillis() - t0 > 5_000 && device.hasObject(By.text("Completed"))) { mp4 = f; true } else false
         }
@@ -233,8 +234,9 @@ class EveryFeatureOnDeviceTest {
       }
 
       step("11 the project is in the library") {
-        tab("Library")
-        need(By.res(java.util.regex.Pattern.compile("clip_card_.*")), 10_000, "the library has no saved project")
+        // Home is the library: the past clips are listed under the create card.
+        tab("Spark")
+        scrollUntil(By.res(java.util.regex.Pattern.compile("clip_card_.*")), 20_000, "the library has no saved project")
         check(device.hasObject(By.textContains("4 beats"))) { "no project with 4 beats is listed in the library" }
       }
     } finally {
@@ -284,10 +286,6 @@ class EveryFeatureOnDeviceTest {
   private fun need(sel: BySelector, timeoutMs: Long, why: String): UiObject2 =
     device.wait(Until.findObject(sel), timeoutMs) ?: error(why)
 
-  private fun tapText(options: List<String>, timeoutMs: Long) {
-    val ok = waitFor(timeoutMs) { options.any { o -> device.findObject(By.text(o))?.also { it.click() } != null } }
-    check(ok) { "none of the buttons $options is on screen" }
-  }
 
   /** Waits for [sel], scrolling the page down a little at a time (long lists, generated content). */
   private fun scrollUntil(sel: BySelector, timeoutMs: Long, why: String): UiObject2 {

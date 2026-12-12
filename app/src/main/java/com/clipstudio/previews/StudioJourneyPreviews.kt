@@ -3,6 +3,7 @@ package com.clipstudio.previews
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -59,11 +60,22 @@ import com.clipstudio.feature.editor.AvatarPreviewScreenContent
 import com.clipstudio.feature.editor.AvatarPreviewUiState
 import com.clipstudio.feature.editor.BrollLibraryScreenContent
 import com.clipstudio.feature.editor.BrollLibraryUiState
+import com.clipstudio.feature.editor.CloneStudioActions
 import com.clipstudio.feature.editor.CloneStudioScreenContent
 import com.clipstudio.feature.editor.CloneStudioTab
 import com.clipstudio.feature.editor.CloneStudioUiState
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorUiState
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.EditorExportSheet
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
+import com.clipstudio.feature.editor.SpeechEditingScreenContent
+import com.clipstudio.feature.editor.SpeechEditingSession
+import com.clipstudio.feature.editor.SpeechEditingStep
+import com.clipstudio.feature.editor.SpeechEditingUiState
+import com.clipstudio.feature.editor.SpeechSentence
+import com.clipstudio.feature.editor.SpeechTake
+import com.clipstudio.feature.editor.TakeOrigin
+import com.clipstudio.feature.editor.TakeStatus
 import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.R as EditorR
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
@@ -455,28 +467,7 @@ private fun CloneVoicePreviewBody(showNextStepActions: Boolean) {
         stagedVoiceWavPath = disk.voiceRefWav.absolutePath,
         voiceStatusMessage = "Voice clone saved (7.8s · Ming-3.0 speaker embedding ready)",
       ),
-      onSelectTab = {},
-      onOpenModelManager = {},
-      onOpenSpark = {},
-      onOpenSettings = {},
-      onToggleRecordVoice = {},
-      onTogglePauseRecord = {},
-      onImportWav = {},
-      onPlayAudioPath = {},
-      onTranscriptChange = {},
-      onSaveVoiceClone = {},
-      onClearVoiceClone = {},
-      onSelectVoiceEngine = {},
-      onTestPhraseChange = {},
-      onSynthesizeAndPlayTest = {},
-      onToggleCamera = {},
-      onCaptureSelfie = {},
-      onPickPhoto = {},
-      onSelectAccelerator = {},
-      onEnrollVideoClone = {},
-      onClearVideoClone = {},
-      onToggleTalkingPreview = {},
-      showNextStepActions = showNextStepActions,
+      actions = CloneStudioActions(),
     )
   }
 }
@@ -531,28 +522,7 @@ private fun CloneAvatarPreviewBody(showNextStepActions: Boolean) {
         faceDetectedInCrop = true,
         avatarStatusMessage = "Avatar enrolled (256×256 portrait locked for Ditto TalkingHead)",
       ),
-      onSelectTab = {},
-      onOpenModelManager = {},
-      onOpenSpark = {},
-      onOpenSettings = {},
-      onToggleRecordVoice = {},
-      onTogglePauseRecord = {},
-      onImportWav = {},
-      onPlayAudioPath = {},
-      onTranscriptChange = {},
-      onSaveVoiceClone = {},
-      onClearVoiceClone = {},
-      onSelectVoiceEngine = {},
-      onTestPhraseChange = {},
-      onSynthesizeAndPlayTest = {},
-      onToggleCamera = {},
-      onCaptureSelfie = {},
-      onPickPhoto = {},
-      onSelectAccelerator = {},
-      onEnrollVideoClone = {},
-      onClearVideoClone = {},
-      onToggleTalkingPreview = {},
-      showNextStepActions = showNextStepActions,
+      actions = CloneStudioActions(),
     )
   }
 }
@@ -737,43 +707,73 @@ private fun EditorJourneyPreviewBody(
     }
   }
   JourneyThemeShell {
-    EditorScreenContent(
-      clipId = clip.id,
-      uiState = EditorUiState(
-        clip = clip,
-        playerState = ClipPlayerState(
-          isPlaying = false,
-          positionMs = 6_400L,
-          durationMs = clip.totalDurationMs,
-          playbackSpeed = 1f,
-          hasMedia = false,
+    // The old timeline editor is gone. This journey step now shows the rebuilt editor: the tools
+    // on top of the speech editing surface, and the Export Video sheet over it when it is open.
+    Column(modifier = Modifier.fillMaxSize()) {
+      ClipEditorTools(
+        onBack = {},
+        onExport = {},
+        onSecondRender = {},
+        onPictureSound = {},
+        onVoice = {},
+        onAvatar = {},
+        onBroll = {},
+      )
+      SpeechEditingScreenContent(
+        uiState = SpeechEditingUiState(
+          step = SpeechEditingStep.EDITOR,
+          session = journeySpeechSession(clip),
         ),
-        trimRange = clip.trimRange,
-        attachedAssets = attachedBroll,
-        zoomScale = 1.25f,
-        isTrimHandleActive = true,
-        selectedBeatId = clip.beats.first().id,
-        canUndo = true,
-        hasUnsavedTrim = false,
-        showExportSheet = showExportSheet,
-        selectedResolution = ExportResolution.HD_1080_VERTICAL,
-        selectedFrameRate = ExportFrameRate.FPS_30,
-        avatarEnrolledOnDisk = true,
-        avatarPortraitBitmap = portrait,
-        voiceCloneReady = true,
-        waveformPeaks = peaks,
-        statusMessage = "4/4 beats voiced in cloned voice · Talking avatar synced",
-      ),
-      onIntent = {},
-      onNavigateBack = {},
-      onOpenVoice = {},
-      onOpenAvatar = {},
-      onOpenBroll = {},
-      exoPlayerProvider = null,
-      singleExportPlacement = singleExportPlacement,
-      showSheetCaptionSwitch = showSheetCaptionSwitch,
+        onIntent = {},
+        modifier = Modifier.weight(1f),
+      )
+    }
+    if (showExportSheet) {
+      EditorExportSheet(
+        uiState = ExportReturnUiState(
+          clipTitle = clip.title,
+          session = ExportSession(projectId = clip.id),
+        ),
+        onIntent = {},
+        onDismiss = {},
+      )
+    }
+  }
+}
+
+/** One speech session for the journey clip, with a measured take per beat. */
+private fun journeySpeechSession(clip: ClipProject): SpeechEditingSession {
+  val beats = clip.beats.sortedBy { it.orderIndex }
+  val sentences = beats.mapIndexed { index, beat ->
+    SpeechSentence(
+      id = "sentence-" + (index + 1),
+      beatId = beat.id,
+      orderIndex = index,
+      captionText = beat.narration,
     )
   }
+  val takes = beats.mapIndexed { index, beat ->
+    SpeechTake(
+      id = "sentence-" + (index + 1) + "-take-1",
+      sentenceId = "sentence-" + (index + 1),
+      number = 1,
+      captionText = beat.narration,
+      audioDurationMs = beat.durationMs.coerceAtLeast(1L),
+      origin = TakeOrigin.SYNTHESIZED,
+      status = TakeStatus.READY,
+      requestId = "render1-sentence-" + (index + 1),
+      baseRevision = 1,
+    )
+  }
+  val active = takes.associate { it.sentenceId to it.id }
+  return SpeechEditingSession(
+    projectId = clip.id,
+    revision = 1,
+    sentences = sentences,
+    takes = takes,
+    activeTakeIds = active,
+    firstRenderTakeIds = active,
+  )
 }
 
 @Preview(

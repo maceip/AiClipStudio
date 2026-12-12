@@ -2,6 +2,7 @@ package com.clipstudio
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -9,14 +10,20 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.SavedStateHandle
 import com.clipstudio.core.data.db.StudioSeedCatalog
+import com.clipstudio.e2e.E2eFixtures
 import com.clipstudio.e2e.E2eStudioContainer
 import com.clipstudio.e2e.E2eThemedSurface
-import com.clipstudio.feature.editor.EditorScreen
-import com.clipstudio.feature.editor.EditorViewModel
+import com.clipstudio.e2e.scrollUntilNodeExists
+import com.clipstudio.feature.editor.SpeechEditingHost
+import com.clipstudio.feature.editor.SpeechEditingStep
+import com.clipstudio.feature.editor.SpeechFlowViewModel
+import com.clipstudio.feature.editor.TakeStatus
 import com.clipstudio.feature.editor.VoiceRecordScreen
 import com.clipstudio.feature.editor.VoiceRecordViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
@@ -109,72 +116,95 @@ class BeatEditingUiFlowTest {
   }
 
   @Test
-  fun editorBeatSheetEditsAndPersistsBeatScriptInRoom() {
-    val wav0 = File(container.context.filesDir, "tts/editor_beat0.wav").apply {
-      parentFile?.mkdirs()
-      writeBytes(ByteArray(128) { 1 })
-    }
-    val wav1 = File(container.context.filesDir, "tts/editor_beat1.wav").apply {
-      parentFile?.mkdirs()
-      writeBytes(ByteArray(128) { 2 })
-    }
+  fun speechEditingSheetEditsTheScriptAndKeepsTheOriginalTake() {
+    val wav0 = E2eFixtures.writeValidPcm16MonoWav(
+      File(container.context.cacheDir, "speech_beat0.wav"),
+      durationMs = 2_000L,
+    )
     val starter = StudioSeedCatalog.starterClips().first()
     val seeded = starter.copy(
-      id = "clip-editor-edit-test",
+      id = "clip-speech-edit-test",
       beats = starter.beats.mapIndexed { idx, beat ->
         when (idx) {
-          0 -> beat.copy(clipId = "clip-editor-edit-test", voiceoverPath = wav0.absolutePath)
-          1 -> beat.copy(clipId = "clip-editor-edit-test", voiceoverPath = wav1.absolutePath)
-          else -> beat.copy(clipId = "clip-editor-edit-test")
+          0 -> beat.copy(clipId = "clip-speech-edit-test", voiceoverPath = wav0.absolutePath)
+          else -> beat.copy(clipId = "clip-speech-edit-test")
         }
       },
     )
     runBlocking { container.clipRepository.saveClip(seeded) }
 
-    val vm = EditorViewModel(
+    val vm = SpeechFlowViewModel(
       clipRepository = container.clipRepository,
       creatorCloneStore = container.creatorCloneStore,
-      settingsRepository = container.settingsRepository,
-      playerController = container.playerController,
-      filmstripExtractor = container.filmstripExtractor,
-      renderScheduler = container.renderScheduler,
       savedStateHandle = SavedStateHandle(),
     )
 
     composeRule.setContent {
       E2eThemedSurface {
-        EditorScreen(
-          clipId = seeded.id,
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-          onOpenRenderQueue = {},
-          viewModel = vm,
-        )
+        SpeechEditingHost(clipId = seeded.id, viewModel = vm)
       }
     }
 
     composeRule.waitUntil(5_000L) {
       ShadowLooper.shadowMainLooper().idle()
-      vm.uiState.value.clip?.id == seeded.id
+      vm.uiState.value.speech != null
     }
 
-    composeRule.onNodeWithTag("editor_beats_chip").assertIsDisplayed().performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("editor_beats_modal_sheet").assertIsDisplayed()
-    composeRule.onNodeWithTag("editor_beat_edit_input_0", useUnmergedTree = true).performTextClearance()
-    composeRule.onNodeWithTag("editor_beat_edit_input_0", useUnmergedTree = true).performTextInput("Edited inside timeline editor")
-    composeRule.onNodeWithTag("editor_save_beats_button").performClick()
-
+    // The first sentence of the script is the one that is edited.
+    scrollUntilNodeExists(composeRule, hasTestTag("editor_sentence_0"))
+    composeRule.onNodeWithTag("editor_sentence_0").assertIsDisplayed().performClick()
     composeRule.waitUntil(5_000L) {
       ShadowLooper.shadowMainLooper().idle()
-      vm.uiState.value.clip?.beats?.firstOrNull()?.narration == "Edited inside timeline editor"
+      vm.uiState.value.speech?.selection?.sentenceId != null
     }
 
+    scrollUntilNodeExists(composeRule, hasTestTag("editor_select_sentence"))
+    composeRule.onNodeWithTag("editor_select_sentence").performClick()
+    composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
+      vm.uiState.value.speechStep == SpeechEditingStep.SENTENCE
+    }
+    scrollUntilNodeExists(composeRule, hasTestTag("sentence_change_wording"))
+    composeRule.onNodeWithTag("sentence_change_wording").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("fix_wording_field").assertIsDisplayed()
+    composeRule.onNodeWithTag("fix_wording_field").performTextClearance()
+    composeRule.onNodeWithTag("fix_wording_field").performTextInput("Edited inside the rebuilt editor")
+    composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
+      vm.uiState.value.draftWording == "Edited inside the rebuilt editor"
+    }
+
+    composeRule.onNodeWithTag("fix_generate_take").performClick()
+    composeRule.waitUntil(5_000L) {
+      ShadowLooper.shadowMainLooper().idle()
+      vm.uiState.value.speech?.candidateTake() != null
+    }
+
+    val session = vm.uiState.value.speech!!
+    val sentenceId = session.selection!!.sentenceId
+    // The script now says the new wording.
+    assertEquals("Edited inside the rebuilt editor", session.scriptText(sentenceId))
+
+    // A candidate is never the active performance: the original keeps playing.
+    val candidate = session.candidateTake()!!
+    assertEquals(TakeStatus.PENDING, candidate.status)
+    assertEquals("Edited inside the rebuilt editor", candidate.captionText)
+    assertNotEquals(candidate.id, session.activeTakeIds[sentenceId])
+    val active = session.activeTake(sentenceId)
+    assertNotNull("The edited sentence keeps its original performance", active)
+    assertNotEquals("Edited inside the rebuilt editor", active!!.captionText)
+
+    // The working revision is not committed yet, and the other sentences keep their take.
+    assertEquals(1, session.revision)
+    session.sentences.filter { it.id != sentenceId }.forEach { other ->
+      assertEquals(session.firstRenderTakeIds[other.id], session.activeTakeIds[other.id])
+    }
+
+    // The work in flight is reported, and the stored project is never silently rewritten.
+    assertNotNull(vm.uiState.value.operation)
     val persisted = runBlocking { container.clipRepository.getClip(seeded.id)!! }
-    assertEquals("Edited inside timeline editor", persisted.beats[0].narration)
-    assertNull("Edited beat must clear stale voiceover audio", persisted.beats[0].voiceoverPath)
-    assertEquals("Untouched beat must keep its voiceover", wav1.absolutePath, persisted.beats[1].voiceoverPath)
+    assertEquals(seeded.beats.first().narration, persisted.beats.first().narration)
   }
 }

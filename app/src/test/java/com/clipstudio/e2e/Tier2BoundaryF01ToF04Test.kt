@@ -426,26 +426,7 @@ class Tier2BoundaryF01ToF04Test {
               entry<StudioNavKey.CloneStudio> {
                 com.clipstudio.feature.editor.CloneStudioScreenContent(
                   uiState = com.clipstudio.feature.editor.CloneStudioUiState(),
-                  onSelectTab = {},
-                  onOpenModelManager = {},
-                  onOpenSpark = {},
-                  onToggleRecordVoice = {},
-                  onTogglePauseRecord = {},
-                  onImportWav = {},
-                  onPlayAudioPath = {},
-                  onTranscriptChange = {},
-                  onSaveVoiceClone = {},
-                  onClearVoiceClone = {},
-                  onSelectVoiceEngine = {},
-                  onTestPhraseChange = {},
-                  onSynthesizeAndPlayTest = {},
-                  onToggleCamera = {},
-                  onCaptureSelfie = {},
-                  onPickPhoto = {},
-                  onSelectAccelerator = {},
-                  onEnrollVideoClone = {},
-                  onClearVideoClone = {},
-                  onToggleTalkingPreview = {},
+                  actions = com.clipstudio.feature.editor.CloneStudioActions(),
                 )
               }
               entry<StudioNavKey.Spark> {

@@ -1,5 +1,6 @@
 package com.clipstudio.screenshots
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -21,6 +22,7 @@ import androidx.navigation3.ui.NavDisplay
 import com.clipstudio.core.data.db.StudioSeedCatalog
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
 import com.clipstudio.core.media.player.ClipPlayerState
+import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
@@ -30,10 +32,18 @@ import com.clipstudio.core.model.ThemeMode
 import com.clipstudio.feature.editor.AvatarPreviewScreenDittoPreview
 import com.clipstudio.feature.editor.CloneStudioVideoPreview
 import com.clipstudio.feature.editor.CloneStudioVoicePreview
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorScreenExportSheetPreview
-import com.clipstudio.feature.editor.EditorScreenFullLayoutPreview
-import com.clipstudio.feature.editor.EditorUiState
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.EditorExportSheet
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
+import com.clipstudio.feature.editor.SpeechEditingScreenContent
+import com.clipstudio.feature.editor.SpeechEditingSession
+import com.clipstudio.feature.editor.SpeechEditingStep
+import com.clipstudio.feature.editor.SpeechEditingUiState
+import com.clipstudio.feature.editor.SpeechSentence
+import com.clipstudio.feature.editor.SpeechTake
+import com.clipstudio.feature.editor.TakeOrigin
+import com.clipstudio.feature.editor.TakeStatus
 import com.clipstudio.feature.editor.VoiceRecordScreenCleanPreview
 import com.clipstudio.feature.spark.SparkScreenContent
 import com.clipstudio.feature.spark.SparkUiState
@@ -58,7 +68,7 @@ class EditorComposePreviewRenderTest {
   @Config(qualifiers = "w412dp-h1520dp-420dpi")
   fun editor_compose_preview_full_layout() {
     composeRule.setContent {
-      EditorScreenFullLayoutPreview()
+      RebuiltEditorFullLayoutPreview()
     }
     composeRule.onRoot().captureRoboImage("src/test/screenshots/preview_editor_full_layout.png")
   }
@@ -67,9 +77,95 @@ class EditorComposePreviewRenderTest {
   @Config(qualifiers = "w412dp-h915dp-420dpi")
   fun editor_compose_preview_export_sheet() {
     composeRule.setContent {
-      EditorScreenExportSheetPreview()
+      RebuiltEditorExportSheetPreview()
     }
     composeRule.onRoot().captureRoboImage("src/test/screenshots/preview_editor_export_sheet.png")
+  }
+
+  /** The rebuilt editor: the picture and sound tools on top of the speech editing surface. */
+  @Composable
+  private fun RebuiltEditorFullLayoutPreview() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    ClipStudioTheme(
+      themeMode = ThemeMode.DARK,
+      dynamicColor = false,
+      motionPreference = MotionPreference.EXPRESSIVE,
+    ) {
+      Column(modifier = Modifier.fillMaxSize()) {
+        ClipEditorTools(
+          onBack = {},
+          onExport = {},
+          onSecondRender = {},
+          onPictureSound = {},
+          onVoice = {},
+          onAvatar = {},
+          onBroll = {},
+        )
+        SpeechEditingScreenContent(
+          uiState = SpeechEditingUiState(
+            step = SpeechEditingStep.EDITOR,
+            session = sampleSpeechSession(clip),
+          ),
+          onIntent = {},
+          modifier = Modifier.weight(1f),
+        )
+      }
+    }
+  }
+
+  /** The Export Video sheet of the rebuilt editor. */
+  @Composable
+  private fun RebuiltEditorExportSheetPreview() {
+    val clip = StudioSeedCatalog.starterClips().first()
+    ClipStudioTheme(
+      themeMode = ThemeMode.DARK,
+      dynamicColor = false,
+      motionPreference = MotionPreference.EXPRESSIVE,
+    ) {
+      EditorExportSheet(
+        uiState = ExportReturnUiState(
+          clipTitle = clip.title,
+          session = ExportSession(projectId = clip.id),
+        ),
+        onIntent = {},
+        onDismiss = {},
+      )
+    }
+  }
+
+  /** One speech session for the clip, with a measured take per beat. */
+  private fun sampleSpeechSession(clip: ClipProject): SpeechEditingSession {
+    val beats = clip.beats.sortedBy { it.orderIndex }
+    val sentences = beats.mapIndexed { index, beat ->
+      SpeechSentence(
+        id = "sentence-${index + 1}",
+        beatId = beat.id,
+        orderIndex = index,
+        captionText = beat.narration,
+      )
+    }
+    val takes = beats.mapIndexed { index, beat ->
+      SpeechTake(
+        id = "sentence-${index + 1}-take-1",
+        sentenceId = "sentence-${index + 1}",
+        number = 1,
+        captionText = beat.narration,
+        audioDurationMs = beat.durationMs.coerceAtLeast(1L),
+        origin = TakeOrigin.SYNTHESIZED,
+        status = TakeStatus.READY,
+        requestId = "render1-sentence-${index + 1}",
+        baseRevision = 1,
+      )
+    }
+    val active = takes.associate { it.sentenceId to it.id }
+    return SpeechEditingSession(
+      projectId = clip.id,
+      revision = 1,
+      sentences = sentences,
+      takes = takes,
+      activeTakeIds = active,
+      firstRenderTakeIds = active,
+    )
   }
 
   @Test

@@ -61,7 +61,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -108,7 +111,6 @@ import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.ActivePipelinePhase
 import com.clipstudio.core.model.AudioGenEngineState
-import com.clipstudio.core.model.AvatarAccelerator
 import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.AudioSynthesisRequest
 import com.clipstudio.core.model.CreatorCloneProfile
@@ -530,6 +532,24 @@ data class CloneStudioUiState(
   val voiceNameToShow: String
     get() = voiceName.ifBlank {
       cloneProfile.voiceDisplayName.takeIf { it.isNotBlank() && it != UNNAMED_VOICE } ?: ""
+    }
+
+  /**
+   * The saved creator's display name, or an empty string when no creator is saved yet.
+   *
+   * The standalone Clones surface names the creator that is already enrolled, so the person
+   * never has to remember what they saved.
+   */
+  val creatorDisplayName: String
+    get() = if (hasSavedVoice || hasSavedPortrait) voiceNameToShow else ""
+
+  /** A plain summary of what the saved creator holds: the voice, the portrait or both. */
+  val creatorSummary: String
+    get() = when {
+      hasSavedVoice && hasSavedPortrait -> "Voice and portrait"
+      hasSavedVoice -> "Voice"
+      hasSavedPortrait -> "Portrait"
+      else -> ""
     }
 
   val saveVoiceUnavailableReason: String?
@@ -2137,6 +2157,7 @@ fun CloneStudioScreenContent(
     } else {
       // Entry 077: standalone Clones stays in its own tab and offers the second project. Inside a
       // clip setup the only way out is the named return to that clip, so this never shows there.
+      CreatorIdentityLine(uiState)
       StudioTextAction(
         label = "Use in a new clip",
         onClick = actions.onOpenSpark,
@@ -2154,6 +2175,32 @@ fun CloneStudioScreenContent(
       CreatorSetupStep.AUDITION -> AuditionStep(uiState, actions)
     }
   }
+}
+
+/**
+ * Entry 077: the saved creator, named in plain type.
+ *
+ * The name and a short summary of what is saved are one line of text. It is never a label, a
+ * chip, a badge or a callout box.
+ */
+@Composable
+private fun CreatorIdentityLine(uiState: CloneStudioUiState) {
+  val colors = studioColors()
+  val name = uiState.creatorDisplayName
+  if (name.isBlank()) return
+  val summary = uiState.creatorSummary
+  val text = buildAnnotatedString {
+    withStyle(SpanStyle(color = colors.ink)) { append(name) }
+    if (summary.isNotBlank()) {
+      append(" · ")
+      withStyle(SpanStyle(color = colors.muted)) { append(summary) }
+    }
+  }
+  Text(
+    text = text,
+    style = StudioType.title,
+    modifier = Modifier.testTag("clone_creator_identity"),
+  )
 }
 
 @Composable
@@ -2653,71 +2700,3 @@ private fun CropGuides(modifier: Modifier = Modifier) {
     )
   }
 }
-
-/**
- * The old creator setup surface.
- *
- * The journey previews in the app module still call the creator setup with the previous
- * parameter list. This shim keeps them compiling while they are moved to the new state. It
- * renders the new screen and forwards the actions it still knows.
- *
- * @deprecated use [CloneStudioScreenContent] with a [CloneStudioUiState].
- */
-@Deprecated("Use CloneStudioScreenContent(uiState, actions)")
-@Composable
-fun CloneStudioScreenContent(
-  uiState: CloneStudioUiState,
-  onSelectTab: (CloneStudioTab) -> Unit,
-  onOpenModelManager: () -> Unit,
-  onOpenSpark: () -> Unit,
-  onOpenSettings: () -> Unit = {},
-  onToggleRecordVoice: () -> Unit,
-  onTogglePauseRecord: () -> Unit,
-  onImportWav: () -> Unit,
-  onPlayAudioPath: (String?) -> Unit,
-  onTranscriptChange: (String) -> Unit,
-  onSaveVoiceClone: () -> Unit,
-  onClearVoiceClone: () -> Unit,
-  onSelectVoiceEngine: (NeuralVoiceOption) -> Unit,
-  onTestPhraseChange: (String) -> Unit,
-  onSynthesizeAndPlayTest: () -> Unit,
-  onToggleCamera: () -> Unit,
-  onCaptureSelfie: () -> Unit,
-  onPickPhoto: () -> Unit,
-  onSelectAccelerator: (AvatarAccelerator) -> Unit,
-  onEnrollVideoClone: () -> Unit,
-  onClearVideoClone: () -> Unit,
-  onToggleTalkingPreview: () -> Unit,
-  showNextStepActions: Boolean = false,
-  cameraViewContent: (@Composable () -> Unit)? = null,
-) {
-  CloneStudioScreenContent(
-    uiState = uiState.asCreatorSetupState(),
-    actions = CloneStudioActions(
-      onSelectTab = { tab ->
-        onSelectTab(if (tab == CloneStudioTab.AVATAR) CloneStudioTab.VIDEO else tab)
-      },
-      onOpenSettings = onOpenSettings,
-      onRecordTapped = onToggleRecordVoice,
-      onImportWav = onImportWav,
-      onPlayTake = onPlayAudioPath,
-      onSaveVoice = onSaveVoiceClone,
-      onPickPhoto = onPickPhoto,
-      onTakeSelfie = onToggleCamera,
-      onCaptureSelfie = onCaptureSelfie,
-      onSavePortrait = onEnrollVideoClone,
-      onStartAudition = onSynthesizeAndPlayTest,
-    ),
-    cameraViewContent = cameraViewContent,
-  )
-}
-
-/** Maps the legacy fields of the old state onto the creator setup state. */
-@Suppress("DEPRECATION")
-private fun CloneStudioUiState.asCreatorSetupState(): CloneStudioUiState = copy(
-  message = message ?: voiceStatusMessage ?: avatarStatusMessage,
-  savedPortrait = savedPortrait ?: portraitCropBitmap,
-  faceDetected = faceDetected ?: faceDetectedInCrop,
-  auditionSamplePath = auditionSamplePath ?: lastSynthesizedTestWavPath,
-  step = if (selectedTab == CloneStudioTab.VIDEO) CreatorSetupStep.CHOOSE_PORTRAIT else step,
-)

@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -32,6 +34,7 @@ import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.AvatarEnrollmentProfile
 import com.clipstudio.core.model.AvatarStyle
 import com.clipstudio.core.model.BundleDiskStatus
+import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.DittoSubgraphSlot
@@ -52,10 +55,20 @@ import com.clipstudio.feature.editor.CreatorSetupStep
 import com.clipstudio.feature.editor.CloneStudioTab
 import com.clipstudio.feature.editor.CloneStudioUiState
 import com.clipstudio.feature.editor.CloneStudioViewModel
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.EditorExportSheet
 import com.clipstudio.feature.editor.EditorIntent
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorUiState
 import com.clipstudio.feature.editor.EditorViewModel
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
+import com.clipstudio.feature.editor.SpeechEditingScreenContent
+import com.clipstudio.feature.editor.SpeechEditingSession
+import com.clipstudio.feature.editor.SpeechEditingStep
+import com.clipstudio.feature.editor.SpeechEditingUiState
+import com.clipstudio.feature.editor.SpeechSentence
+import com.clipstudio.feature.editor.SpeechTake
+import com.clipstudio.feature.editor.TakeOrigin
+import com.clipstudio.feature.editor.TakeStatus
 import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordUiState
@@ -701,58 +714,111 @@ class Tier1FeatureF09ToF13Test {
   }
 
   @Test
-  fun t1_f12_05_editorScreenContentRendersPreviewTransportTimelineAndExportSheet() {
+  fun t1_f12_05_rebuiltEditorRendersPreviewTransportAndSentences() {
     val clip = StudioSeedCatalog.starterClips().first()
-    val initial = EditorUiState(
-      clip = clip,
-      trimRange = clip.trimRange,
-      showExportSheet = false,
-      selectedBeatId = clip.beats.first().id,
-      compositionSummary = StudioFrameCanvasGenerator.buildCompositionPlan(clip),
-    )
 
     composeRule.setContent {
-      var uiState by remember { mutableStateOf(initial) }
       E2eThemedSurface {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = uiState,
-          onIntent = { intent ->
-            if (intent is EditorIntent.SetExportSheetVisible) {
-              uiState = uiState.copy(showExportSheet = intent.visible)
-            }
-          },
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+          ClipEditorTools(
+            onBack = {},
+            onExport = {},
+            onSecondRender = {},
+            onPictureSound = {},
+            onVoice = {},
+            onAvatar = {},
+            onBroll = {},
+          )
+          SpeechEditingScreenContent(
+            uiState = SpeechEditingUiState(
+              step = SpeechEditingStep.EDITOR,
+              session = sampleSpeechSession(clip),
+            ),
+            onIntent = {},
+            modifier = Modifier.weight(1f),
+          )
+        }
       }
     }
 
-    composeRule.onNodeWithTag("editor_back_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_back_action").assertIsDisplayed()
     composeRule.onNodeWithTag("editor_export_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("editor_play_pause_button").assertIsDisplayed()
-    composeRule.onNodeWithTag("editor_speed_0").assertIsDisplayed()
-    composeRule.onNodeWithTag("editor_speed_1").assertIsDisplayed()
-    composeRule.onNodeWithTag("editor_speed_2").assertIsDisplayed()
+    composeRule.onNodeWithTag("speech_editing_screen").assertIsDisplayed()
+    // The preview, the waveform and the script share the one playhead.
+    composeRule.onNodeWithTag("editor_preview").assertIsDisplayed()
+    composeRule.onNodeWithTag("editor_preview_waveform").assertIsDisplayed()
 
-    scrollUntilNodeExists(composeRule, hasTestTag("editor_timeline_card"))
-    composeRule.onNodeWithTag("editor_timeline_card").assertIsDisplayed()
-    composeRule.onNodeWithTag("timeline_scrub_canvas").assertIsDisplayed()
-    composeRule.onNodeWithTag("timeline_broll_slot").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("editor_sentence_0"))
+    composeRule.onNodeWithTag("editor_sentence_0").assertIsDisplayed()
 
     // The retired single-canvas trimmer must not come back.
     assertTrue(
       "Retired timeline_trimmer_canvas must not be rendered",
       composeRule.onAllNodesWithTag("timeline_trimmer_canvas").fetchSemanticsNodes().isEmpty(),
     )
+    assertTrue(
+      "Retired timeline card must not be rendered",
+      composeRule.onAllNodesWithTag("editor_timeline_card").fetchSemanticsNodes().isEmpty(),
+    )
+  }
 
-    composeRule.onNodeWithTag("editor_export_button").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("editor_export_composition_summary", useUnmergedTree = true).assertIsDisplayed()
+  @Test
+  fun t1_f12_06_rebuiltEditorExportSheetOffersCompositionAndStart() {
+    val clip = StudioSeedCatalog.starterClips().first()
+
+    composeRule.setContent {
+      E2eThemedSurface {
+        EditorExportSheet(
+          uiState = ExportReturnUiState(
+            clipTitle = clip.title,
+            session = ExportSession(projectId = clip.id),
+          ),
+          onIntent = {},
+          onDismiss = {},
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("editor_export_sheet").assertExists()
+    composeRule.onNodeWithTag("export_composition", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("Export Video").assertIsDisplayed()
-    composeRule.onNodeWithTag("confirm_enqueue_render_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("export_start", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("export_back_to_editor", useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  /** One speech session for the clip, with a measured take per beat. */
+  private fun sampleSpeechSession(clip: ClipProject): SpeechEditingSession {
+    val beats = clip.beats.sortedBy { it.orderIndex }
+    val sentences = beats.mapIndexed { index, beat ->
+      SpeechSentence(
+        id = "sentence-${index + 1}",
+        beatId = beat.id,
+        orderIndex = index,
+        captionText = beat.narration,
+      )
+    }
+    val takes = beats.mapIndexed { index, beat ->
+      SpeechTake(
+        id = "sentence-${index + 1}-take-1",
+        sentenceId = "sentence-${index + 1}",
+        number = 1,
+        captionText = beat.narration,
+        audioDurationMs = beat.durationMs.coerceAtLeast(1L),
+        origin = TakeOrigin.SYNTHESIZED,
+        status = TakeStatus.READY,
+        requestId = "render1-sentence-${index + 1}",
+        baseRevision = 1,
+      )
+    }
+    val active = takes.associate { it.sentenceId to it.id }
+    return SpeechEditingSession(
+      projectId = clip.id,
+      revision = 1,
+      sentences = sentences,
+      takes = takes,
+      activeTakeIds = active,
+      firstRenderTakeIds = active,
+    )
   }
 
   // ---- F13: Animated Ditto Export, Render Queue & Post-Export Share ----

@@ -277,6 +277,17 @@ fun ExportReturnHost(
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   LaunchedEffect(clipId) { viewModel.bind(clipId) }
 
+  // The encoder finishing begins validation: the verification surfaces take over while the job
+  // is being checked, and the export surface comes back once the checks are done.
+  if (state.session.job?.phase == ExportJobPhase.VERIFYING) {
+    ExportVerificationHost(
+      projectId = clipId,
+      onBack = onBack,
+      modifier = modifier,
+    )
+    return
+  }
+
   ExportReturnScreenContent(
     uiState = state,
     onIntent = { intent ->

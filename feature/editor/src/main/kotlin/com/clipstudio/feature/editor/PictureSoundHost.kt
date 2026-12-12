@@ -121,7 +121,7 @@ class FootageImporter @Inject constructor(
 }
 
 /** Which surface the rebuilt editor is showing. */
-enum class EditorSurface { SPEECH, PICTURE_SOUND }
+enum class EditorSurface { SPEECH, PICTURE_SOUND, REVIEW }
 
 data class ClipEditorUiState(
   val clipId: String = "",
@@ -419,7 +419,15 @@ fun ClipEditorHost(
       .statusBarsPadding()
       .testTag("rebuilt_editor"),
   ) {
-    if (surface == EditorSurface.PICTURE_SOUND) {
+    if (surface == EditorSurface.REVIEW) {
+      ReviewHost(
+        clipId = clipId,
+        onBack = { surface = EditorSurface.SPEECH },
+        modifier = Modifier
+          .weight(1f)
+          .consumeWindowInsets(WindowInsets.statusBars),
+      )
+    } else if (surface == EditorSurface.PICTURE_SOUND) {
       PictureSoundHost(
         clipId = clipId,
         viewModel = pictureViewModel,
@@ -454,6 +462,7 @@ fun ClipEditorHost(
         onAvatar = { onOpenAvatar(clipId) },
         onBroll = { onOpenBroll(clipId) },
         onRenderQueue = { onOpenRenderQueue() },
+        onCleanup = { surface = EditorSurface.REVIEW },
       )
       val speech = speechState.speech
       if (speech != null) {
@@ -524,6 +533,7 @@ fun ClipEditorTools(
   onAvatar: () -> Unit,
   onBroll: () -> Unit,
   onRenderQueue: () -> Unit = {},
+  onCleanup: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   Column(modifier = modifier.fillMaxWidth()) {
@@ -557,6 +567,11 @@ fun ClipEditorTools(
         label = "Second render",
         onClick = onSecondRender,
         testTag = "editor_open_second_render",
+      )
+      StudioTextAction(
+        label = "Clean up",
+        onClick = onCleanup,
+        testTag = "editor_open_cleanup",
       )
       StudioTextAction(
         label = "Picture and sound",

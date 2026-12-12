@@ -2,6 +2,9 @@ package com.clipstudio.e2e
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -44,10 +47,20 @@ import com.clipstudio.feature.editor.CreatorSetupStep
 import com.clipstudio.feature.editor.CloneStudioTab
 import com.clipstudio.feature.editor.CloneStudioUiState
 import com.clipstudio.feature.editor.CloneStudioViewModel
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.EditorExportSheet
 import com.clipstudio.feature.editor.EditorIntent
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorUiState
 import com.clipstudio.feature.editor.EditorViewModel
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
+import com.clipstudio.feature.editor.SpeechEditingScreenContent
+import com.clipstudio.feature.editor.SpeechEditingSession
+import com.clipstudio.feature.editor.SpeechEditingStep
+import com.clipstudio.feature.editor.SpeechEditingUiState
+import com.clipstudio.feature.editor.SpeechSentence
+import com.clipstudio.feature.editor.SpeechTake
+import com.clipstudio.feature.editor.TakeOrigin
+import com.clipstudio.feature.editor.TakeStatus
 import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordUiState
@@ -568,25 +581,30 @@ class Tier2BoundaryF09ToF13Test {
 
   @Test
   @Config(sdk = [35], application = Application::class, qualifiers = "w360dp-h780dp-420dpi")
-  fun t2_f12_01_compactPhoneEditorLayoutNoFloatingToolbarPinnedSaveTrimNoTransportOverlap() {
+  fun t2_f12_01_compactPhoneRebuiltEditorLayoutNoFloatingToolbarNoToolOverlap() {
     val clip = StudioSeedCatalog.starterClips().first()
 
     composeRule.setContent {
       E2eThemedSurface(fontScale = 1.5f) {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = EditorUiState(
-            clip = clip,
-            trimRange = TrimRange(1_000L, 20_000L),
-            hasUnsavedTrim = true,
-            selectedBeatId = clip.beats.first().id,
-          ),
-          onIntent = {},
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+          ClipEditorTools(
+            onBack = {},
+            onExport = {},
+            onSecondRender = {},
+            onPictureSound = {},
+            onVoice = {},
+            onAvatar = {},
+            onBroll = {},
+          )
+          SpeechEditingScreenContent(
+            uiState = SpeechEditingUiState(
+              step = SpeechEditingStep.EDITOR,
+              session = sampleSpeechSession(clip),
+            ),
+            onIntent = {},
+            modifier = Modifier.weight(1f),
+          )
+        }
       }
     }
 
@@ -596,19 +614,51 @@ class Tier2BoundaryF09ToF13Test {
       composeRule.onAllNodesWithTag("editor_floating_toolbar").fetchSemanticsNodes().isEmpty(),
     )
 
-    // 2. Transport bar play/timecode/speed bounds do not overlap at 360dp @ fontScale=1.5f
-    val playBounds = composeRule.onNodeWithTag("editor_play_pause_button").getUnclippedBoundsInRoot()
-    val speed0 = composeRule.onNodeWithTag("editor_speed_0").getUnclippedBoundsInRoot()
-    val speed1 = composeRule.onNodeWithTag("editor_speed_1").getUnclippedBoundsInRoot()
-    val speed2 = composeRule.onNodeWithTag("editor_speed_2").getUnclippedBoundsInRoot()
-    assertFalse("Play button overlapped speed selector", dpRectsOverlap(playBounds, speed0))
-    assertFalse("Speed 0 and 1 overlapped", dpRectsOverlap(speed0, speed1))
-    assertFalse("Speed 1 and 2 overlapped", dpRectsOverlap(speed1, speed2))
-    assertTrue("Speed 2 clipped past 360dp: $speed2", speed2.right <= 360.dp)
+    // 2. The editor tools do not overlap and stay inside 360dp @ fontScale=1.5f
+    val backBounds = composeRule.onNodeWithTag("editor_back_action").getUnclippedBoundsInRoot()
+    val exportBounds = composeRule.onNodeWithTag("editor_export_button").getUnclippedBoundsInRoot()
+    assertFalse("Back overlapped export", dpRectsOverlap(backBounds, exportBounds))
+    assertTrue("Back clipped left of the viewport: $backBounds", backBounds.left >= 0.dp)
+    assertTrue("Export clipped past 360dp: $exportBounds", exportBounds.right <= 360.dp)
 
-    // 3. Pinned "Save Trim" visible when timeline card is scrolled into view without horizontal LazyRow swipe
-    scrollUntilNodeExists(composeRule, hasTestTag("editor_timeline_card"))
-    composeRule.onNodeWithTag("editor_save_trim_button").assertIsDisplayed()
+    // 3. The script is reachable without a horizontal swipe.
+    scrollUntilNodeExists(composeRule, hasTestTag("editor_sentence_0"))
+    composeRule.onNodeWithTag("editor_sentence_0").assertIsDisplayed()
+  }
+
+  /** One speech session for the clip, with a measured take per beat. */
+  private fun sampleSpeechSession(clip: ClipProject): SpeechEditingSession {
+    val beats = clip.beats.sortedBy { it.orderIndex }
+    val sentences = beats.mapIndexed { index, beat ->
+      SpeechSentence(
+        id = "sentence-${index + 1}",
+        beatId = beat.id,
+        orderIndex = index,
+        captionText = beat.narration,
+      )
+    }
+    val takes = beats.mapIndexed { index, beat ->
+      SpeechTake(
+        id = "sentence-${index + 1}-take-1",
+        sentenceId = "sentence-${index + 1}",
+        number = 1,
+        captionText = beat.narration,
+        audioDurationMs = beat.durationMs.coerceAtLeast(1L),
+        origin = TakeOrigin.SYNTHESIZED,
+        status = TakeStatus.READY,
+        requestId = "render1-sentence-${index + 1}",
+        baseRevision = 1,
+      )
+    }
+    val active = takes.associate { it.sentenceId to it.id }
+    return SpeechEditingSession(
+      projectId = clip.id,
+      revision = 1,
+      sentences = sentences,
+      takes = takes,
+      activeTakeIds = active,
+      firstRenderTakeIds = active,
+    )
   }
 
   @Test
@@ -638,25 +688,38 @@ class Tier2BoundaryF09ToF13Test {
 
     composeRule.setContent {
       E2eThemedSurface {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = EditorUiState(
-            clip = clip,
-            attachedAssets = emptyList(),
-            trimRange = clip.trimRange,
-          ),
-          onIntent = {},
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+          ClipEditorTools(
+            onBack = {},
+            onExport = {},
+            onSecondRender = {},
+            onPictureSound = {},
+            onVoice = {},
+            onAvatar = {},
+            onBroll = {},
+          )
+          SpeechEditingScreenContent(
+            uiState = SpeechEditingUiState(
+              step = SpeechEditingStep.EDITOR,
+              session = sampleSpeechSession(clip),
+            ),
+            onIntent = {},
+            modifier = Modifier.weight(1f),
+          )
+        }
       }
     }
 
-    scrollUntilNodeExists(composeRule, hasTestTag("timeline_broll_slot"))
-    composeRule.onNodeWithText("No B-Roll clip attached", substring = true, ignoreCase = true)
-      .assertIsDisplayed()
+    // The rebuilt editor has no timeline track at all, so no fake B-Roll slot is drawn.
+    assertTrue(
+      "Story 2 (FP-31): the retired B-Roll track must not be rendered",
+      composeRule.onAllNodesWithTag("timeline_broll_slot").fetchSemanticsNodes().isEmpty(),
+    )
+    assertTrue(
+      "Story 2 (FP-31): the retired B-Roll track copy must not be rendered",
+      composeRule.onAllNodesWithText("No B-Roll clip attached", substring = true, ignoreCase = true)
+        .fetchSemanticsNodes().isEmpty(),
+    )
   }
 
   @Test
@@ -760,24 +823,18 @@ class Tier2BoundaryF09ToF13Test {
 
     composeRule.setContent {
       E2eThemedSurface {
-        EditorScreenContent(
-          clipId = clip.id,
-          uiState = EditorUiState(
-            clip = clip,
-            trimRange = clip.trimRange,
-            showExportSheet = true,
-            avatarEnrolledOnDisk = true,
+        EditorExportSheet(
+          uiState = ExportReturnUiState(
+            clipTitle = clip.title,
+            session = ExportSession(projectId = clip.id),
           ),
           onIntent = {},
-          onNavigateBack = {},
-          onOpenVoice = {},
-          onOpenAvatar = {},
-          onOpenBroll = {},
+          onDismiss = {},
         )
       }
     }
 
-    composeRule.onNodeWithTag("editor_export_composition_summary", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("export_composition", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("Export Video").assertIsDisplayed()
     // Story 2 (FP-32): without Ditto 6/6 animated frames, must NOT falsely say "Ditto Enrolled"
     assertTrue(

@@ -99,21 +99,26 @@ import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.RenderStatus
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StudioNavKey
-import com.clipstudio.core.model.TrimRange
 import com.clipstudio.core.model.VideoAvatarHarnessState
 import com.clipstudio.feature.editor.AvatarPreviewScreenContent
 import com.clipstudio.feature.editor.AvatarPreviewUiState
 import com.clipstudio.feature.editor.AvatarPreviewViewModel
 import com.clipstudio.feature.editor.BrollLibraryViewModel
+import com.clipstudio.feature.editor.CloneStudioActions
 import com.clipstudio.feature.editor.CloneStudioScreenContent
 import com.clipstudio.feature.editor.CloneStudioTab
 import com.clipstudio.feature.editor.CloneStudioUiState
 import com.clipstudio.feature.editor.CloneStudioViewModel
+import com.clipstudio.feature.editor.ClipEditorTools
+import com.clipstudio.feature.editor.EditorExportSheet
 import com.clipstudio.feature.editor.EditorIntent
-import com.clipstudio.feature.editor.EditorScreen
-import com.clipstudio.feature.editor.EditorScreenContent
-import com.clipstudio.feature.editor.EditorUiState
 import com.clipstudio.feature.editor.EditorViewModel
+import com.clipstudio.feature.editor.ExportReturnUiState
+import com.clipstudio.feature.editor.ExportSession
+import com.clipstudio.feature.editor.SpeechEditingIntent
+import com.clipstudio.feature.editor.SpeechEditingScreenContent
+import com.clipstudio.feature.editor.SpeechEditingUiState
+import com.clipstudio.feature.editor.SpeechFlowViewModel
 import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordUiState
@@ -214,6 +219,12 @@ class Tier4RealWorldScenariosTest {
     harnessRegistry = container.harnessRegistry,
   )
 
+  private fun createSpeechFlowVm(): SpeechFlowViewModel = SpeechFlowViewModel(
+    clipRepository = container.clipRepository,
+    creatorCloneStore = container.creatorCloneStore,
+    savedStateHandle = SavedStateHandle(),
+  )
+
   private fun createEditorVm(): EditorViewModel = EditorViewModel(
     clipRepository = container.clipRepository,
     creatorCloneStore = container.creatorCloneStore,
@@ -250,26 +261,21 @@ class Tier4RealWorldScenariosTest {
         )
       }
     }
-    // The rebuilt editor owns the new sheet; the journeys that still render the old editor
-    // screen keep its own tags, so this helper accepts either surface.
+    // The rebuilt editor owns the sheet: only the rebuilt surface is accepted here.
     assertTrue(
       "Export sheet must render its Material 3 ModalBottomSheet content",
-      (
-        composeRule.onAllNodesWithTag("export_composition").fetchSemanticsNodes().isNotEmpty() ||
-          composeRule.onAllNodesWithTag("editor_export_composition_summary").fetchSemanticsNodes().isNotEmpty()
-        ) &&
+      composeRule.onAllNodesWithTag("export_composition").fetchSemanticsNodes().isNotEmpty() &&
         composeRule.onAllNodesWithText("Export Video").fetchSemanticsNodes().isNotEmpty(),
     )
 
-    val startMatcher = hasTestTag("export_start") or hasTestTag("confirm_enqueue_render_button")
+    val startMatcher = hasTestTag("export_start")
     val startRender = composeRule.onAllNodes(startMatcher)[0]
       .assertIsDisplayed()
       .assertIsEnabled()
       .assertHasClickAction()
       .assertHeightIsAtLeast(48.dp)
 
-    val cancelMatcher = hasTestTag("export_back_to_editor") or
-      hasTestTag("editor_export_cancel_button") or (hasText("Cancel") and hasClickAction())
+    val cancelMatcher = hasTestTag("export_back_to_editor")
     val cancelNodes = composeRule.onAllNodes(cancelMatcher).fetchSemanticsNodes()
     assertTrue("Cancel button must exist in Export ModalBottomSheet", cancelNodes.isNotEmpty())
     val cancelNode = composeRule.onAllNodes(cancelMatcher)[0]
@@ -491,26 +497,10 @@ class Tier4RealWorldScenariosTest {
           0 -> ModelManagerScreen(onBack = {}, viewModel = modelVm)
           1 -> CloneStudioScreenContent(
             uiState = cloneVm.uiState.collectAsStateWithLifecycle().value,
-            onSelectTab = cloneVm::selectTab,
-            onOpenModelManager = {},
-            onOpenSpark = {},
-            onToggleRecordVoice = {},
-            onTogglePauseRecord = {},
-            onImportWav = {},
-            onPlayAudioPath = {},
-            onTranscriptChange = {},
-            onSaveVoiceClone = cloneVm::saveVoiceClone,
-            onClearVoiceClone = {},
-            onSelectVoiceEngine = cloneVm::selectVoiceEngine,
-            onTestPhraseChange = {},
-            onSynthesizeAndPlayTest = {},
-            onToggleCamera = {},
-            onCaptureSelfie = {},
-            onPickPhoto = {},
-            onSelectAccelerator = {},
-            onEnrollVideoClone = {},
-            onClearVideoClone = {},
-            onToggleTalkingPreview = {},
+            actions = CloneStudioActions(
+              onSelectTab = cloneVm::selectTab,
+              onSaveVoice = cloneVm::saveVoice,
+            ),
           )
           2 -> SparkScreenContent(
             uiState = generatedSpark.copy(
@@ -531,20 +521,13 @@ class Tier4RealWorldScenariosTest {
             uiState = VoiceRecordUiState(clip = coldClip, selectedBeatId = coldClip.beats.first().id),
             onBack = {},
           )
-          4 -> EditorScreenContent(
-            clipId = coldClip.id,
-            uiState = EditorUiState(
-              clip = coldClip,
-              trimRange = coldClip.trimRange,
-              hasUnsavedTrim = true,
-              showExportSheet = true,
-              avatarEnrolledOnDisk = false,
+          4 -> EditorExportSheet(
+            uiState = ExportReturnUiState(
+              clipTitle = coldClip.title,
+              session = ExportSession(projectId = coldClip.id),
             ),
             onIntent = {},
-            onNavigateBack = {},
-            onOpenVoice = {},
-            onOpenAvatar = {},
-            onOpenBroll = {},
+            onDismiss = {},
           )
           else -> RenderQueueScreen(onOpenClip = {}, viewModel = renderVm)
         }
@@ -987,26 +970,7 @@ class Tier4RealWorldScenariosTest {
           )
           1 -> CloneStudioScreenContent(
             uiState = CloneStudioUiState(selectedTab = CloneStudioTab.VOICE),
-            onSelectTab = {},
-            onOpenModelManager = {},
-            onOpenSpark = {},
-            onToggleRecordVoice = {},
-            onTogglePauseRecord = {},
-            onImportWav = {},
-            onPlayAudioPath = {},
-            onTranscriptChange = {},
-            onSaveVoiceClone = {},
-            onClearVoiceClone = {},
-            onSelectVoiceEngine = {},
-            onTestPhraseChange = {},
-            onSynthesizeAndPlayTest = {},
-            onToggleCamera = {},
-            onCaptureSelfie = {},
-            onPickPhoto = {},
-            onSelectAccelerator = {},
-            onEnrollVideoClone = {},
-            onClearVideoClone = {},
-            onToggleTalkingPreview = {},
+            actions = CloneStudioActions(),
           )
           2 -> SparkScreenContent(
             uiState = SparkUiState(
@@ -1030,20 +994,13 @@ class Tier4RealWorldScenariosTest {
             onBack = {},
           )
           4 -> SettingsScreen(onOpenModelManager = {}, viewModel = settingsVm)
-          else -> EditorScreenContent(
-            clipId = clip.id,
-            uiState = EditorUiState(
-              clip = clip,
-              trimRange = TrimRange(1_000L, 18_000L),
-              hasUnsavedTrim = true,
-              showExportSheet = true,
-              selectedBeatId = clip.beats.first().id,
+          else -> EditorExportSheet(
+            uiState = ExportReturnUiState(
+              clipTitle = clip.title,
+              session = ExportSession(projectId = clip.id),
             ),
             onIntent = {},
-            onNavigateBack = {},
-            onOpenVoice = {},
-            onOpenAvatar = {},
-            onOpenBroll = {},
+            onDismiss = {},
           )
         }
       }
@@ -1136,14 +1093,9 @@ class Tier4RealWorldScenariosTest {
     assertFalse("Settings export aspect tabs overlapped", dpRectsOverlap(fps0, fps1))
     assertTrue("Settings export aspect 1 clipped past 360dp", fps1.right <= 360.dp)
 
-    // EditorScreen + Export ModalBottomSheet @ 360dp fontScale=1.5f
+    // The rebuilt editor + Export ModalBottomSheet @ 360dp fontScale=1.5f
     screenIndex = 5
     composeRule.waitForIdle()
-    val playRect = composeRule.onNodeWithTag("editor_play_pause_button").getUnclippedBoundsInRoot()
-    val speed0Rect = composeRule.onNodeWithTag("editor_speed_0").getUnclippedBoundsInRoot()
-    val speed2Rect = composeRule.onNodeWithTag("editor_speed_2").getUnclippedBoundsInRoot()
-    assertFalse("Editor play overlapped speed", dpRectsOverlap(playRect, speed0Rect))
-    assertTrue("Editor speed clipped past 360dp: $speed2Rect", speed2Rect.right <= 360.dp)
     assertExportModalNonOverlapping(360, 780)
   }
 
@@ -1269,36 +1221,16 @@ class Tier4RealWorldScenariosTest {
           )
           1 -> CloneStudioScreenContent(
             uiState = CloneStudioUiState(selectedTab = CloneStudioTab.VOICE),
-            onSelectTab = {},
-            onOpenModelManager = {},
-            onOpenSpark = {},
-            onToggleRecordVoice = {},
-            onTogglePauseRecord = {},
-            onImportWav = {},
-            onPlayAudioPath = {},
-            onTranscriptChange = {},
-            onSaveVoiceClone = {},
-            onClearVoiceClone = {},
-            onSelectVoiceEngine = {},
-            onTestPhraseChange = {},
-            onSynthesizeAndPlayTest = {},
-            onToggleCamera = {},
-            onCaptureSelfie = {},
-            onPickPhoto = {},
-            onSelectAccelerator = {},
-            onEnrollVideoClone = {},
-            onClearVideoClone = {},
-            onToggleTalkingPreview = {},
+            actions = CloneStudioActions(),
           )
           2 -> RenderQueueScreen(onOpenClip = {}, viewModel = renderVm)
-          else -> EditorScreenContent(
-            clipId = clip.id,
-            uiState = EditorUiState(clip = clip, trimRange = clip.trimRange, showExportSheet = true),
+          else -> EditorExportSheet(
+            uiState = ExportReturnUiState(
+              clipTitle = clip.title,
+              session = ExportSession(projectId = clip.id),
+            ),
             onIntent = {},
-            onNavigateBack = {},
-            onOpenVoice = {},
-            onOpenAvatar = {},
-            onOpenBroll = {},
+            onDismiss = {},
           )
         }
       }
@@ -1358,7 +1290,7 @@ class Tier4RealWorldScenariosTest {
       ),
     )
     var activeSparkVm: SparkViewModel? = null
-    var editorVmHolder: EditorViewModel? = null
+    var editorVmHolder: SpeechFlowViewModel? = null
     var editorViewModelStore by mutableStateOf(ViewModelStore())
     var showEditorDiscardHarness by mutableStateOf(false)
     var navToVoiceId by mutableStateOf<String?>(null)
@@ -1410,26 +1342,7 @@ class Tier4RealWorldScenariosTest {
                   entry<StudioNavKey.CloneStudio> {
                     CloneStudioScreenContent(
                       uiState = CloneStudioUiState(),
-                      onSelectTab = {},
-                      onOpenModelManager = {},
-                      onOpenSpark = {},
-                      onToggleRecordVoice = {},
-                      onTogglePauseRecord = {},
-                      onImportWav = {},
-                      onPlayAudioPath = {},
-                      onTranscriptChange = {},
-                      onSaveVoiceClone = {},
-                      onClearVoiceClone = {},
-                      onSelectVoiceEngine = {},
-                      onTestPhraseChange = {},
-                      onSynthesizeAndPlayTest = {},
-                      onToggleCamera = {},
-                      onCaptureSelfie = {},
-                      onPickPhoto = {},
-                      onSelectAccelerator = {},
-                      onEnrollVideoClone = {},
-                      onClearVideoClone = {},
-                      onToggleTalkingPreview = {},
+                      actions = CloneStudioActions(),
                     )
                   }
                   entry<StudioNavKey.Settings> {
@@ -1478,20 +1391,37 @@ class Tier4RealWorldScenariosTest {
             }
           }
           androidx.compose.runtime.CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-            val edVm = viewModel(viewModelStoreOwner = owner) { createEditorVm() }
+            val edVm = viewModel(viewModelStoreOwner = owner) { createSpeechFlowVm() }
             editorVmHolder = edVm
-            EditorScreen(
-              clipId = navToVoiceId!!,
-              onNavigateBack = {
-                // Immediately destroy ViewModelStore on navigation back to test NonCancellable trim commit
-                editorViewModelStore.clear()
-              },
-              onOpenVoice = {},
-              onOpenAvatar = {},
-              onOpenBroll = {},
-              onOpenRenderQueue = {},
-              viewModel = edVm,
-            )
+            val speechState by edVm.uiState.collectAsStateWithLifecycle()
+            Column(modifier = Modifier.fillMaxSize()) {
+              ClipEditorTools(
+                onBack = {
+                  // Immediately destroy ViewModelStore on navigation back: an interrupted
+                  // working revision must never reach the stored project.
+                  editorViewModelStore.clear()
+                },
+                onExport = {},
+                onSecondRender = {},
+                onPictureSound = {},
+                onVoice = {},
+                onAvatar = {},
+                onBroll = {},
+              )
+              val speech = speechState.speech
+              if (speech != null) {
+                SpeechEditingScreenContent(
+                  uiState = SpeechEditingUiState(
+                    step = speechState.speechStep,
+                    session = speech,
+                    draftWording = speechState.draftWording,
+                    playheadMs = speechState.playheadMs,
+                  ),
+                  onIntent = edVm::onSpeechIntent,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+            }
           }
         }
       }
@@ -1543,60 +1473,51 @@ class Tier4RealWorldScenariosTest {
     assertEquals(wavPaths, postReturnClip.beats.map { it.voiceoverPath })
     assertEquals(ClipStatus.VOICED, postReturnClip.status)
 
-    // 4. Editor Discard vs Save & Exit with immediate ViewModelStore.clear()
+    // 4. The rebuilt editor: an interrupted working revision never reaches the stored project.
     showEditorDiscardHarness = true
-    // The editor binds its clip from a LaunchedEffect on the compose clock and a ViewModel
-    // coroutine on the main looper: run the composition first, then pump the looper.
     composeRule.waitForIdle()
-    // The screen binds the clip from a LaunchedEffect; its coroutine never reaches the
-    // Robolectric main looper in this harness, so the test issues the same intent.
-    editorVmHolder?.onIntent(EditorIntent.BindClip(clipId))
-    pumpMainUntil(timeoutMs = 5_000L, description = "Editor binds the clip") {
-      editorVmHolder?.uiState?.value?.clip?.id == clipId
+    // The speech session is read on a ViewModel coroutine on the main looper, so the test
+    // binds the clip itself and then pumps the looper.
+    editorVmHolder?.bind(clipId)
+    pumpMainUntil(timeoutMs = 5_000L, description = "The rebuilt editor binds the clip") {
+      editorVmHolder?.uiState?.value?.speech != null
     }
-    val originalTrim = editorVmHolder!!.uiState.value.trimRange
+    val originalScript = runSuspendingPumpingMain { container.clipRepository.getClip(clipId) }!!
+      .beats.map { it.narration }
 
-    // Test Discard preserves original trim
-    editorVmHolder!!.onIntent(EditorIntent.UpdateTrimRange(1_500L, 19_000L, recordUndo = true))
-    editorVmHolder!!.onIntent(EditorIntent.SetTrimHandleActive(false))
-    awaitFlowStatePumpingMain(editorVmHolder!!.uiState) { it.hasUnsavedTrim && !it.isTrimHandleActive }
-    composeRule.onNodeWithTag("editor_back_button").performClick()
-    composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithText("Discard").fetchSemanticsNodes().isNotEmpty() }
-    composeRule.onNodeWithText("Discard").performClick()
+    // The wording of the first sentence changes: the new take is only a candidate.
+    val sentenceId = editorVmHolder!!.uiState.value.speech!!.sentences.first().id
+    editorVmHolder!!.onSpeechIntent(SpeechEditingIntent.TapSentence(sentenceId))
+    editorVmHolder!!.onSpeechIntent(SpeechEditingIntent.ChangeWording("Interrupted before the commit"))
+    editorVmHolder!!.onSpeechIntent(SpeechEditingIntent.GenerateNewTake)
+    pumpMainUntil(timeoutMs = 5_000L, description = "The new take is a candidate") {
+      editorVmHolder?.uiState?.value?.speech?.candidateTake() != null
+    }
+
+    // Leaving the editor destroys the ViewModelStore at once: the working revision is lost
+    // and the stored project is not.
+    composeRule.onNodeWithTag("editor_back_action").performClick()
     composeRule.waitForIdle()
-    assertEquals(originalTrim, runSuspendingPumpingMain { container.clipRepository.getClip(clipId) }!!.trimRange)
+    val afterInterruption = runSuspendingPumpingMain { container.clipRepository.getClip(clipId) }!!
+    assertEquals(originalScript, afterInterruption.beats.map { it.narration })
+    assertEquals(wavPaths, afterInterruption.beats.map { it.voiceoverPath })
 
-    // Re-open with fresh ViewModelStore, edit trim, tap Save & Exit (which immediately clears ViewModelStore!)
+    // Re-open with a fresh ViewModelStore: the script is the stored one again.
     editorViewModelStore = ViewModelStore()
     composeRule.waitForIdle()
-    // The editor binds its clip from a LaunchedEffect on the compose clock and a ViewModel
-    // coroutine on the main looper: run the composition first, then pump the looper.
     composeRule.waitForIdle()
-    // The screen binds the clip from a LaunchedEffect; its coroutine never reaches the
-    // Robolectric main looper in this harness, so the test issues the same intent.
-    editorVmHolder?.onIntent(EditorIntent.BindClip(clipId))
-    pumpMainUntil(timeoutMs = 5_000L, description = "Editor binds the clip") {
-      editorVmHolder?.uiState?.value?.clip?.id == clipId
+    editorVmHolder?.bind(clipId)
+    pumpMainUntil(timeoutMs = 5_000L, description = "The rebuilt editor rebinds the clip") {
+      editorVmHolder?.uiState?.value?.speech != null
     }
-    editorVmHolder!!.onIntent(EditorIntent.UpdateTrimRange(1_500L, 19_000L, recordUndo = true))
-    editorVmHolder!!.onIntent(EditorIntent.SetTrimHandleActive(false))
-    awaitFlowStatePumpingMain(editorVmHolder!!.uiState) { it.hasUnsavedTrim && !it.isTrimHandleActive }
-    // The editor snaps the trim to its frame grid, so the committed range is the snapped one.
-    val committedTrim = editorVmHolder!!.uiState.value.trimRange
-    assertTrue(
-      "Story 2 (FP-33): the edited trim must differ from the original range",
-      committedTrim != originalTrim && committedTrim.startMs > 0L,
+    assertFalse(
+      "The abandoned wording must not survive the interruption",
+      editorVmHolder!!.uiState.value.speech!!.sentences
+        .any { it.captionText.contains("Interrupted before the commit") },
     )
 
-    composeRule.onNodeWithTag("editor_back_button").performClick()
-    composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithText("Save & Exit").fetchSemanticsNodes().isNotEmpty() }
-    composeRule.onNodeWithText("Save & Exit").performClick()
-    pumpMainUntil(timeoutMs = 3_000L, description = "NonCancellable trim commit persists after Save & Exit") {
-      runSuspendingPumpingMain { container.clipRepository.getClip(clipId) }?.trimRange == committedTrim
-    }
-
     val finalClip = runSuspendingPumpingMain { container.clipRepository.getClip(clipId) }!!
-    assertEquals(committedTrim, finalClip.trimRange)
+    assertEquals(originalScript, finalClip.beats.map { it.narration })
     assertEquals(wavPaths, finalClip.beats.map { it.voiceoverPath })
   }
 
