@@ -13,6 +13,8 @@ import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
 import com.clipstudio.core.model.AvatarEnrollmentProfile
+import com.clipstudio.core.model.BeatRole
+import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.LlmBackend
@@ -678,6 +680,172 @@ class SparkViewModelTest {
       cancelAndIgnoreRemainingEvents()
     }
   }
+
+  // ---- 076 Make the next clip ----------------------------------------------------------
+
+  @Test
+  fun theNextClipStartsASecondProjectWithTheSavedCreatorAndNoPreviousWords() = runTest(testDispatcher) {
+    fakeLlmEngine.setState(LlmEngineState(isReady = true))
+    creatorStore.profileState.value = CreatorCloneProfile(
+      voiceRefWavPath = "/tmp/ref.wav",
+      voiceSpeakerBinPath = "/tmp/ming_voice.bin",
+      avatarFRefPath = "/tmp/f.bin",
+      avatarMRefPath = "/tmp/m.bin",
+    )
+    advanceUntilIdle()
+
+    generate()
+    advanceUntilIdle()
+    val previous = viewModel.uiState.value
+    assertEquals(4, previous.beats.size)
+
+    // The second script is a different one, so the two projects can be told apart.
+    fakeLlmEngine.sparkDeltaChunks = listOf("HOOK | Heat pumps | A heat pump moves heat. | House cutaway")
+    fakeLlmEngine.sparkCompletedOverride = """
+      HOOK | Heat pumps | A heat pump moves heat instead of making it. | House cutaway
+      CONTEXT | One compressor | Every room shares one machine. | Compressor close-up
+      PROOF | Warm all winter | The house stays warm all winter. | Thermostat
+      TAKEAWAY | One machine | One machine, four rooms. | Anchor wrap
+    """.trimIndent()
+
+    viewModel.onIntent(SparkIntent.OpenNextClip)
+    viewModel.onIntent(SparkIntent.UpdateNextClipIdea("How a heat pump heats a whole house"))
+    viewModel.onIntent(SparkIntent.StartNextProject)
+    advanceUntilIdle()
+
+    val next = viewModel.uiState.value
+    assertFalse(next.draftClipId == previous.draftClipId)
+    assertEquals("How a heat pump heats a whole house", next.ideaInput)
+    // The saved creator comes with the second project; no enrollment happens again.
+    assertEquals(CreatorCloneProfile.DEFAULT_PROFILE_ID, next.creatorId)
+    assertEquals(4, next.beats.size)
+    assertTrue(next.beats.none { it.narration == previous.beats.first().narration })
+    assertTrue(next.beats.all { it.clipId == next.draftClipId })
+  }
+
+  @Test
+  fun aMissingCreatorOpensOnlyThatRepairAndTheReturnComesBackToThisProject() = runTest(testDispatcher) {
+    fakeLlmEngine.setState(LlmEngineState(isReady = true))
+    advanceUntilIdle()
+
+    viewModel.onIntent(SparkIntent.OpenNextClip)
+    viewModel.onIntent(SparkIntent.UpdateNextClipIdea("What changed in the harbour"))
+    val projectBefore = viewModel.uiState.value.draftClipId
+
+    viewModel.entryEffects.test {
+      viewModel.onIntent(SparkIntent.StartNextProject)
+      advanceUntilIdle()
+
+      val effect = awaitItem()
+      assertTrue(effect is SparkEntryEffect.OpenRepair)
+      val repairEffect = effect as SparkEntryEffect.OpenRepair
+      assertEquals(SparkEntryDependency.CREATOR_VOICE, repairEffect.repair.dependency)
+      assertEquals(SparkRepairRoute.CREATOR_SETUP, repairEffect.repair.route)
+      assertEquals(projectBefore, repairEffect.projectId)
+      // The named return of the detour is part of the request.
+      assertTrue(repairEffect.repair.returnLabel.isNotBlank())
+      cancelAndIgnoreRemainingEvents()
+    }
+
+    // The project was not replaced: the repair opens first and comes back here.
+    assertEquals(projectBefore, viewModel.uiState.value.draftClipId)
+    assertEquals(SparkEntryDependency.CREATOR_VOICE, viewModel.uiState.value.nextClipRepair?.dependency)
+  }
+
+  @Test
+  fun continuingADraftFromTheNextClipNeverResetsTheScript() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+    val before = viewModel.uiState.value
+
+    viewModel.onIntent(SparkIntent.OpenNextClip)
+    viewModel.onIntent(SparkIntent.ContinueDraft)
+
+    val after = viewModel.uiState.value
+    assertFalse(after.nextClipVisible)
+    assertEquals(before.ideaInput, after.ideaInput)
+    assertEquals(before.beats, after.beats)
+    assertTrue(draftStore.hasActiveDraft())
+  }
+
+  // ---- 080 Start from an Android request -------------------------------------------------
+
+  @Test
+  fun theAppFunctionEntryOpensThatExactProjectAndNeverStartsRecordingExportOrSharing() = runTest(testDispatcher) {
+    val clip = ClipProject(
+      id = "clip_external",
+      title = "Harbor ferries go electric",
+      ideaPrompt = "Harbor ferries go electric",
+      deskTag = "CLIMATE",
+      status = ClipStatus.SCRIPTED,
+      beats = listOf(
+        StoryBeat(
+          id = "external-beat-1",
+          clipId = "clip_external",
+          orderIndex = 0,
+          role = BeatRole.HOOK,
+          headline = "Electric harbour",
+          narration = "The first electric ferry leaves at dawn.",
+          visualCue = "Harbour drone",
+        ),
+      ),
+    )
+    clipRepository.saveClip(clip)
+
+    viewModel.onIntent(SparkIntent.OpenAppFunctionEntry("clip_external"))
+    advanceUntilIdle()
+
+    val entry = viewModel.uiState.value.appFunctionEntry
+    assertNotNull(entry)
+    assertEquals("clip_external", entry!!.clipId)
+    assertEquals("Harbor ferries go electric", entry.title)
+    assertEquals(1, entry.beats.size)
+    assertTrue(entry.isScriptOnly)
+
+    // The project is a script: nothing was recorded, exported or shared.
+    val persisted = clipRepository.getClip("clip_external")
+    assertNotNull(persisted)
+    assertNull(persisted!!.voiceoverPath)
+    assertTrue(persisted.beats.all { it.voiceoverPath.isNullOrBlank() })
+    assertEquals(ClipStatus.SCRIPTED, persisted.status)
+
+    viewModel.entryEffects.test {
+      viewModel.onIntent(SparkIntent.ReviewAppFunctionDraft)
+      advanceUntilIdle()
+
+      val effect = awaitItem()
+      assertTrue(effect is SparkEntryEffect.OpenAppFunctionProject)
+      assertEquals("clip_external", (effect as SparkEntryEffect.OpenAppFunctionProject).clipId)
+      cancelAndIgnoreRemainingEvents()
+    }
+  }
+
+  // ---- the draft survives leaving the tab --------------------------------------------------
+
+  @Test
+  fun leavingAndReturningToTheSparkTabKeepsTheDraftTheSelectionAndTheScroll() = runTest(testDispatcher) {
+    generate()
+    advanceUntilIdle()
+
+    val beatId = viewModel.uiState.value.beats.first().id
+    viewModel.onIntent(SparkIntent.BeginSentenceEdit(beatId, 0))
+    viewModel.onIntent(SparkIntent.UpdateScrollOffset(420))
+
+    val before = viewModel.uiState.value
+    assertEquals(beatId, before.sentenceEdit?.beatId)
+    assertEquals(420, before.scrollOffsetPx)
+
+    // A new Spark view model is what a tab switch or a re-entry creates.
+    val recreated = SparkViewModel(fakeLlmEngine, clipRepository, SavedStateHandle(), draftStore, creatorStore)
+    advanceUntilIdle()
+
+    val restored = recreated.uiState.value
+    assertEquals(before.ideaInput, restored.ideaInput)
+    assertEquals(before.beats, restored.beats)
+    assertEquals(beatId, restored.sentenceEdit?.beatId)
+    assertEquals(420, restored.scrollOffsetPx)
+    assertTrue(draftStore.hasActiveDraft())
+  }
 }
 
 private class FakeCreatorCloneStore : CreatorCloneStore {
@@ -715,7 +883,13 @@ private class FakeCreatorCloneStore : CreatorCloneStore {
 }
 
 private class FakeLlmEngine : LlmEngine {
-  override val state: StateFlow<LlmEngineState> = MutableStateFlow(LlmEngineState())
+  private val mutableState = MutableStateFlow(LlmEngineState())
+  override val state: StateFlow<LlmEngineState> = mutableState
+
+  /** The test sets the engine state through this, because [state] is a read-only flow. */
+  fun setState(next: LlmEngineState) {
+    mutableState.value = next
+  }
   var cancelled = false
   var tokenDelayMs: Long = 0L
   val rewriteCalls = mutableListOf<Pair<String, RewriteTone>>()

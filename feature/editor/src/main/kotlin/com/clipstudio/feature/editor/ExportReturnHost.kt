@@ -10,7 +10,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.ExportJobStore
 import com.clipstudio.core.model.ClipProject
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
 import com.clipstudio.core.model.OperationAction
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +41,7 @@ import javax.inject.Inject
 @HiltViewModel
 class ExportReturnViewModel @Inject constructor(
   private val clipRepository: ClipRepository,
+  private val exportJobStore: ExportJobStore,
   savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -136,11 +140,16 @@ class ExportReturnViewModel @Inject constructor(
     )
   }
 
+  /** The fork request was handed to the host; it is offered exactly once. */
+  fun clearForkRequest() {
+    _uiState.update { it.copy(forkRequest = null) }
+  }
+
   fun onIntent(intent: ExportReturnIntent) {
     val state = _uiState.value
     val session = state.session
     var reportOpen = state.reportOpen
-    var editCopyRequest = state.editCopyRequest
+    var forkRequest = state.forkRequest
 
     val next = when (intent) {
       is ExportReturnIntent.OpenSheet -> {
@@ -168,9 +177,15 @@ class ExportReturnViewModel @Inject constructor(
       ExportReturnIntent.WatchExport -> session.watchExport()
       ExportReturnIntent.ShareExport -> session.openShare()
       ExportReturnIntent.EditACopy -> {
-        editCopyRequest = session.delivered?.revision ?: session.expectation?.revision
+        // The session names the exact project, version and revision the copy starts from. The
+        // host decides which route opens; nothing is created here.
+        forkRequest = session.forkRequest()
         session
       }
+      is ExportReturnIntent.FileWriteFailed ->
+        session.failFileWrite(intent.reason, intent.requiredBytes, intent.availableBytes)
+      ExportReturnIntent.RetryFileWrite -> session.retryFileWrite()
+      ExportReturnIntent.ChangeOutput -> session.changeOutput()
       ExportReturnIntent.ShowReport -> {
         reportOpen = true
         session
@@ -187,6 +202,8 @@ class ExportReturnViewModel @Inject constructor(
       ExportReturnIntent.DismissMessage -> session.dismissOperation()
       ExportReturnIntent.Back -> session
       ExportReturnIntent.BackToSpark -> session
+      // Leaving the surface is the host's decision, so the session itself does nothing here.
+      ExportReturnIntent.ReturnToProject -> session
       is ExportReturnIntent.Operation -> when (intent.action) {
         OperationAction.CANCEL -> session.cancelExport()
         OperationAction.RETRY -> session.retry()
@@ -196,9 +213,45 @@ class ExportReturnViewModel @Inject constructor(
     }
 
     _uiState.update {
-      it.copy(session = next, reportOpen = reportOpen, editCopyRequest = editCopyRequest)
+      it.copy(session = next, reportOpen = reportOpen, forkRequest = forkRequest)
     }
+    publishJobRecord(next)
   }
+
+  /**
+   * Publishes the job of this session to the durable job store, so the Render queue can show it
+   * and a notification or a cold launch can resolve its ID to the exact project and revision.
+   *
+   * Only the record is written; the encoder, the measurements and the file write stay outside this
+   * host, so no record ever claims an output the session has not verified.
+   */
+  private fun publishJobRecord(session: ExportSession) {
+    val job = session.job ?: return
+    val record = ExportJobRecord(
+      id = job.id,
+      projectId = session.projectId,
+      projectTitle = _uiState.value.clipTitle.ifBlank { session.projectId },
+      versionId = job.config.versionId,
+      versionLabel = job.config.versionId,
+      revision = job.revision,
+      status = job.phase.toJobStatus(),
+      resolution = job.config.resolution,
+      frameRate = job.config.frameRate,
+      captions = job.config.captions,
+      graphics = job.config.graphics,
+      disclosure = job.config.disclosure,
+      outputPath = session.lastWorkingExport?.path,
+      candidatePath = job.candidate?.path,
+      failure = job.failure,
+      retryLabel = ExportSession.retryLabel(job.retryScope),
+      attempt = job.attempt,
+      createdAtEpochMs = jobRecordCreatedAt,
+      updatedAtEpochMs = System.currentTimeMillis(),
+    )
+    viewModelScope.launch { exportJobStore.upsert(record) }
+  }
+
+  private var jobRecordCreatedAt: Long = System.currentTimeMillis()
 
   private companion object {
     const val KEY_CLIP_ID = "export_return_clip_id"
@@ -217,6 +270,7 @@ fun ExportReturnHost(
   clipId: String,
   onBack: () -> Unit = {},
   onBackToSpark: () -> Unit = {},
+  onOpenFork: (ExportForkRequest) -> Unit = {},
   viewModel: ExportReturnViewModel = hiltViewModel(),
   modifier: Modifier = Modifier,
 ) {
@@ -229,11 +283,32 @@ fun ExportReturnHost(
       when (intent) {
         ExportReturnIntent.Back -> onBack()
         ExportReturnIntent.BackToSpark -> onBackToSpark()
+        // Returning to the project is the same decision as leaving the export surface.
+        ExportReturnIntent.ReturnToProject -> onBack()
         else -> viewModel.onIntent(intent)
       }
     },
     modifier = modifier,
   )
+
+  // "Edit a copy" reaches the host once the session named the exact revision to fork from.
+  val fork = state.forkRequest
+  LaunchedEffect(fork) {
+    if (fork != null) {
+      viewModel.clearForkRequest()
+      onOpenFork(fork)
+    }
+  }
+}
+
+/** Maps the session's job phase onto the durable status the queue groups by. */
+private fun ExportJobPhase.toJobStatus(): ExportJobStatus = when (this) {
+  ExportJobPhase.IDLE, ExportJobPhase.QUEUED -> ExportJobStatus.QUEUED
+  ExportJobPhase.ENCODING, ExportJobPhase.ENCODED -> ExportJobStatus.RUNNING
+  ExportJobPhase.VERIFYING -> ExportJobStatus.VERIFYING
+  ExportJobPhase.VERIFIED -> ExportJobStatus.COMPLETED
+  ExportJobPhase.FAILED -> ExportJobStatus.FAILED
+  ExportJobPhase.CANCELED -> ExportJobStatus.CANCELED
 }
 
 /** The name a gallery copy gets: "Solar after dark.mp4". */

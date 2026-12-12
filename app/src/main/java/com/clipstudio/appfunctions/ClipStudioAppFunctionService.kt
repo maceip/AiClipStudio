@@ -8,6 +8,7 @@ import androidx.appfunctions.AppFunctionSerializable
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
 import com.clipstudio.core.model.ClipProject
@@ -15,7 +16,9 @@ import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.LlmTokenEvent
 import com.clipstudio.core.model.TrimRange
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
@@ -46,6 +49,13 @@ data class CreatedSparkClip(
   val beatHeadlines: List<String>,
   /** Total estimated runtime of the 4 beats in milliseconds. */
   val totalDurationMs: Long,
+  /**
+   * The saved creator the project starts with, when one exists.
+   *
+   * A new project starts with the saved creator and never with the previous project's words or
+   * footage.
+   */
+  val creatorId: String? = null,
 )
 
 /**
@@ -67,8 +77,21 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
   internal lateinit var clipRepository: ClipRepository
 
   /**
+   * The saved creator.
+   *
+   * A headless call may run before the service finished injecting, so a missing creator is not an
+   * error: the project simply starts without one.
+   */
+  @Inject
+  internal lateinit var creatorCloneStore: CreatorCloneStore
+
+  /**
    * Creates a new 4-beat Clip Studio news clip from a single-sentence idea using the on-device
    * LiteRT-LM engine and saves it to the local Clip Studio library.
+   *
+   * The function saves a scripted clip and nothing else. It never starts recording, export or
+   * sharing on its own: the saved project holds a script, no recorded audio and no render job.
+   * Opening that exact project is the job of the caller that asks for it.
    *
    * @param params The story idea and optional newsroom desk category.
    * @return Metadata and the 4 generated broadcast beat headlines for the saved clip.
@@ -140,6 +163,8 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
       trimRange = TrimRange(startMs = 0L, endMs = totalDurationMs),
       attachedOverlayIds = listOf("overlay-lower-third-breaking"),
       accentSeed = clipId.hashCode(),
+      // A new project starts with the saved creator and never with a new enrollment.
+      avatarProfileId = savedCreatorId(),
     )
     clipRepository.saveClip(clip)
 
@@ -149,6 +174,28 @@ abstract class BaseClipStudioAppFunctionService : AppFunctionService() {
       deskTag = clip.deskTag,
       beatHeadlines = clip.beats.map { it.headline },
       totalDurationMs = totalDurationMs,
+      creatorId = clip.avatarProfileId,
     )
+  }
+
+  /**
+   * The saved creator profile, when the process injected one.
+   *
+   * The reading is guarded because a headless app-function call may run before the members
+   * injector has run; a project without a creator is still a valid scripted project.
+   */
+  private suspend fun savedCreatorId(): String? {
+    val store = try {
+      creatorCloneStore
+    } catch (notInjected: UninitializedPropertyAccessException) {
+      return null
+    }
+    return try {
+      store.profile.first().avatarProfileId
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (unavailable: Exception) {
+      null
+    }
   }
 }

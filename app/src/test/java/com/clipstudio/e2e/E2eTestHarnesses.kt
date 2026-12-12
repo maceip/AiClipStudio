@@ -49,6 +49,8 @@ import com.clipstudio.core.data.prefs.StudioPreferencesDataStore
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
+import com.clipstudio.core.data.repository.DataStoreExportJobStore
+import com.clipstudio.core.data.repository.DataStoreSessionCheckpointStore
 import com.clipstudio.core.data.repository.ModelRepository
 import com.clipstudio.core.data.repository.RenderQueueRepository
 import com.clipstudio.core.data.repository.SettingsRepository
@@ -297,6 +299,23 @@ object E2eTestEnv {
       }
     }
 
+  /**
+   * Empties the durable stores the app shell owns: the session checkpoint and the export jobs.
+   *
+   * They live in the app's own DataStore, which no other reset reaches, and a test that simulates
+   * a cold start has to begin from a clean install: a checkpoint left behind by an earlier journey
+   * would offer the restore surface instead of the Home surface, and an old job would sit in the
+   * Render queue.
+   */
+  fun resetDurableStores() {
+    val appContext = ApplicationProvider.getApplicationContext<Application>()
+    runSuspendingPumpingMain(timeoutMs = 15_000L) {
+      DataStoreSessionCheckpointStore(appContext).clear()
+      val jobs = DataStoreExportJobStore(appContext)
+      jobs.jobs.first().forEach { record -> jobs.delete(record.id) }
+    }
+  }
+
   fun resetAll(context: E2eStableContextWrapper = acquireStableAppContext()) {
     ShadowStatFs.reset()
     ShadowAudioRecord.clearSource()
@@ -319,6 +338,7 @@ object E2eTestEnv {
       store.clearVoiceClone()
       store.clearAvatarClone()
     }
+    resetDurableStores()
     context.clearAppFilesPreservingInfra()
   }
 }

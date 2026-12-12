@@ -1,173 +1,212 @@
 package com.clipstudio.feature.render
 
-import android.app.Application
-import com.clipstudio.core.data.db.StudioSeedCatalog
-import com.clipstudio.core.model.RenderJob
-import com.clipstudio.core.model.RenderStatus
+import com.clipstudio.core.data.repository.InMemoryExportJobStore
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
-import java.io.File
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class)
+/**
+ * The view model of the Render surface.
+ *
+ * The store is the only source of truth: every transition writes a durable record and nothing
+ * else is invented.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 class RenderQueueViewModelTest {
 
-  private lateinit var container: RenderTestContainer
-
-  @Before
-  fun setUp() {
-    val ctx = RenderTestEnv.acquireContext()
-    ctx.resetFiles()
-    container = RenderTestContainer(ctx)
-    runSuspendingPumpingMain {
-      RenderTestEnv.resetPreferencesDefaults(container.settingsRepository)
-    }
-  }
-
   @Test
-  fun enqueueLatestClipForwardsClipPlaybackSpeedAndSettingsAutoCaptions() {
-    val clip = StudioSeedCatalog.starterClips().first().copy(playbackSpeed = 1.5f)
-    runSuspendingPumpingMain {
-      container.clipRepository.saveClip(clip)
-      container.settingsRepository.setAutoCaptions(false)
-    }
-
-    val vm = container.createViewModel()
-    val ready = awaitFlowStatePumpingMain(vm.uiState) {
-      it.latestClip?.id == clip.id && !it.autoCaptionsEnabled
-    }
-    assertFalse(ready.autoCaptionsEnabled)
-
-    vm.enqueueLatestClip()
-
-    val afterEnqueue = awaitFlowStatePumpingMain(vm.uiState) { it.jobs.isNotEmpty() }
-    val job = afterEnqueue.jobs.first()
-    assertEquals(clip.id, job.clipId)
-    assertEquals(RenderStatus.QUEUED, job.status)
-    assertEquals(1.5f, job.playbackSpeed, 0.001f)
-  }
-
-  @Test
-  fun retryJobForwardsClipPlaybackSpeedAndUpdatesQueue() {
-    val clip = StudioSeedCatalog.starterClips().first().copy(playbackSpeed = 1.25f)
-    val failedJob = RenderJob(
-      id = "job_retry_1",
-      clipId = clip.id,
-      clipTitle = clip.title,
-      status = RenderStatus.FAILED,
-      errorMessage = "Transient codec reset",
-      playbackSpeed = 1.0f,
-      createdAtEpochMs = 1_000L,
-    )
-    runSuspendingPumpingMain {
-      container.clipRepository.saveClip(clip)
-      container.renderQueueRepository.upsertJob(failedJob)
-    }
-
-    val vm = container.createViewModel()
-    awaitFlowStatePumpingMain(vm.uiState) { it.jobs.size == 1 }
-
-    vm.retryJob(failedJob)
-
-    val afterRetry = awaitFlowStatePumpingMain(vm.uiState) { it.jobs.size == 2 }
-    val retriedJob = afterRetry.jobs.first { it.id != failedJob.id }
-    assertEquals(RenderStatus.QUEUED, retriedJob.status)
-    assertEquals(1.25f, retriedJob.playbackSpeed, 0.001f)
-  }
-
-  @Test
-  fun deleteJobAndCancelJobUpdateRepositoryState() {
-    val queuedJob = runSuspendingPumpingMain {
-      container.renderScheduler.enqueueRender(
-        clipId = "clip-cancel-del",
-        clipTitle = "Cancel & Delete",
-        resolution = com.clipstudio.core.model.ExportResolution.HD_1080_VERTICAL,
-        frameRate = com.clipstudio.core.model.ExportFrameRate.FPS_30,
+  fun theRecordsOfTheStoreAreShownInSeparateGroups() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val store = InMemoryExportJobStore(
+        listOf(
+          record(id = "a", status = ExportJobStatus.RUNNING),
+          record(id = "b", status = ExportJobStatus.FAILED, failure = "Sentence 6 could not finish."),
+          record(id = "c", status = ExportJobStatus.COMPLETED, outputPath = "/exports/c.mp4"),
+        ),
       )
-    }
+      val viewModel = RenderQueueViewModel(store)
+      advanceUntilIdle()
 
-    val vm = container.createViewModel()
-    awaitFlowStatePumpingMain(vm.uiState) { it.jobs.any { j -> j.id == queuedJob.id } }
+      val state = viewModel.uiState.value
 
-    vm.cancelJob(queuedJob)
-    val afterCancel = awaitFlowStatePumpingMain(vm.uiState) {
-      it.jobs.firstOrNull { j -> j.id == queuedJob.id }?.status == RenderStatus.CANCELLED
+      assertEquals(listOf("a"), state.active.map { it.id })
+      assertEquals(listOf("b"), state.failed.map { it.id })
+      assertEquals(listOf("c"), state.completed.map { it.id })
+    } finally {
+      Dispatchers.resetMain()
     }
-    assertEquals(RenderStatus.CANCELLED, afterCancel.jobs.first().status)
-
-    vm.deleteJob(queuedJob.id)
-    val afterDelete = awaitFlowStatePumpingMain(vm.uiState) {
-      it.jobs.none { j -> j.id == queuedJob.id }
-    }
-    assertTrue(afterDelete.jobs.isEmpty())
   }
 
   @Test
-  fun isAnimatedDittoReadyReflectsSixOfSixDiskWeights() {
-    val clip = StudioSeedCatalog.starterClips().first()
-    runSuspendingPumpingMain { container.clipRepository.saveClip(clip) }
+  fun stoppingAJobKeepsTheRecordAndTheFinishedSentences() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val store = InMemoryExportJobStore(
+        listOf(
+          record(
+            id = "a",
+            status = ExportJobStatus.RUNNING,
+            candidatePath = "/exports/a.candidate.mp4",
+            completedSentenceIds = listOf("sentence-1", "sentence-2"),
+          ),
+        ),
+      )
+      val viewModel = RenderQueueViewModel(store)
+      advanceUntilIdle()
 
-    val vm1 = container.createViewModel()
-    val stateWithoutDitto = awaitFlowStatePumpingMain(vm1.uiState) { it.latestClip?.id == clip.id }
-    assertFalse(stateWithoutDitto.isAnimatedDittoReady)
+      viewModel.onIntent(RenderQueueIntent.StopJob("a"))
+      advanceUntilIdle()
 
-    RenderTestEnv.stageDitto6Of6Weights(container.context)
-    vm1.refreshReadiness()
-
-    val refreshedOnExistingVm = awaitFlowStatePumpingMain(vm1.uiState) {
-      it.latestClip?.id == clip.id && it.isAnimatedDittoReady
+      val stored = store.get("a")
+      assertNotNull("Stopping a job never removes its record", stored)
+      assertEquals(ExportJobStatus.CANCELED, stored!!.status)
+      assertNull("The unfinished output is removed", stored.candidatePath)
+      assertEquals("The checkpoint stays", listOf("sentence-1", "sentence-2"), stored.completedSentenceIds)
+    } finally {
+      Dispatchers.resetMain()
     }
-    assertTrue(refreshedOnExistingVm.isAnimatedDittoReady)
-
-    val vm2 = container.createViewModel()
-    val stateWithDitto = awaitFlowStatePumpingMain(vm2.uiState) {
-      it.latestClip?.id == clip.id && it.isAnimatedDittoReady
-    }
-    assertTrue(stateWithDitto.isAnimatedDittoReady)
   }
 
   @Test
-  fun saveExportToGalleryAndWatchExportUpdateActionFeedbackCleanly() {
-    val exportDir = File(container.context.filesDir, "exports").apply { mkdirs() }
-    val mp4File = File(exportDir, "vm_export.mp4").apply {
-      writeBytes(ByteArray(512) { 0x42 })
+  fun removingARecordLeavesTheOtherJobsAlone() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val store = InMemoryExportJobStore(listOf(record(id = "a"), record(id = "b")))
+      val viewModel = RenderQueueViewModel(store)
+      advanceUntilIdle()
+
+      viewModel.onIntent(RenderQueueIntent.RemoveRecord("a"))
+      advanceUntilIdle()
+
+      assertNull(store.get("a"))
+      assertNotNull(store.get("b"))
+    } finally {
+      Dispatchers.resetMain()
     }
-    val completedJob = RenderJob(
-      id = "job_completed_fb",
-      clipId = "clip-1",
-      clipTitle = "Completed Render",
-      status = RenderStatus.COMPLETED,
-      progressPercent = 100,
-      outputPath = mp4File.absolutePath,
-    )
-    val missingJob = completedJob.copy(
-      id = "job_missing_fb",
-      outputPath = File(exportDir, "deleted.mp4").absolutePath,
-    )
-
-    val vm = container.createViewModel()
-    awaitFlowStatePumpingMain(vm.uiState) { true }
-
-    vm.saveExportToGallery(container.context, completedJob)
-    val savedFeedback = awaitFlowStatePumpingMain(vm.uiState) { it.actionFeedback != null }
-    assertTrue(
-      "Expected Movies/AiClipStudio confirmation, got ${savedFeedback.actionFeedback}",
-      savedFeedback.actionFeedback!!.contains("Movies/AiClipStudio"),
-    )
-
-    vm.clearActionFeedback()
-    awaitFlowStatePumpingMain(vm.uiState) { it.actionFeedback == null }
-
-    vm.watchExport(container.context, missingJob)
-    val missingFeedback = awaitFlowStatePumpingMain(vm.uiState) { it.actionFeedback != null }
-    assertNotNull(missingFeedback.actionFeedback)
-    assertTrue(missingFeedback.actionFeedback!!.contains("missing", ignoreCase = true))
   }
+
+  @Test
+  fun aStaleNotificationOpensRecoveryAndNeverADifferentProject() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val store = InMemoryExportJobStore(listOf(record(id = "other", projectId = "other-project")))
+      val viewModel = RenderQueueViewModel(store)
+      advanceUntilIdle()
+
+      viewModel.openNotification(RenderQueueNotification("gone", "solar", 16))
+      advanceUntilIdle()
+
+      val state = viewModel.uiState.value
+      assertEquals(RenderQueueStep.GONE, state.step)
+      assertNull(state.selected)
+      assertNull(state.closestParent)
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aRetryWritesOnlyTheSmallestIncompleteUnit() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val store = InMemoryExportJobStore(
+        listOf(
+          record(
+            id = "a",
+            status = ExportJobStatus.FAILED,
+            failure = "Sentence 6 could not finish.",
+            completedSentenceIds = listOf("sentence-1", "sentence-2", "sentence-3", "sentence-4", "sentence-5"),
+            failedSentenceId = "sentence-6",
+          ),
+        ),
+      )
+      val viewModel = RenderQueueViewModel(store)
+      advanceUntilIdle()
+
+      viewModel.onIntent(RenderQueueIntent.RetrySentence("a"))
+      advanceUntilIdle()
+
+      val stored = store.get("a")!!
+      assertEquals(2, stored.attempt)
+      assertEquals("sentence-6", stored.failedSentenceId)
+      assertEquals(
+        "The finished sentences stay untouched",
+        listOf("sentence-1", "sentence-2", "sentence-3", "sentence-4", "sentence-5"),
+        stored.completedSentenceIds,
+      )
+      assertEquals(1, store.jobs.first().size)
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aJobThatFinishesAfterLeavingUpdatesTheOriginAndNeverForcesNavigation() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val store = InMemoryExportJobStore(listOf(record(id = "a", status = ExportJobStatus.RUNNING)))
+      val viewModel = RenderQueueViewModel(store)
+      advanceUntilIdle()
+
+      viewModel.onIntent(RenderQueueIntent.OpenJob("a"))
+      viewModel.onIntent(RenderQueueIntent.Back)
+      advanceUntilIdle()
+
+      store.upsert(record(id = "a", status = ExportJobStatus.COMPLETED, outputPath = "/exports/a.mp4"))
+      advanceUntilIdle()
+
+      val state = viewModel.uiState.value
+      assertTrue(state.originUpdatedJobIds.contains("a"))
+      // The person is not taken away from where they are.
+      assertEquals(RenderQueueStep.JOB, state.step)
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  private fun record(
+    id: String = "export-solar",
+    projectId: String = "solar",
+    projectTitle: String = "Solar after dark",
+    versionLabel: String = "Version 2",
+    revision: Int = 16,
+    status: ExportJobStatus = ExportJobStatus.RUNNING,
+    outputPath: String? = null,
+    candidatePath: String? = null,
+    failure: String? = null,
+    completedSentenceIds: List<String> = emptyList(),
+    failedSentenceId: String? = null,
+    skippedSentenceIds: List<String> = emptyList(),
+    attempt: Int = 1,
+  ): ExportJobRecord = ExportJobRecord(
+    id = id,
+    projectId = projectId,
+    projectTitle = projectTitle,
+    versionId = "version-2",
+    versionLabel = versionLabel,
+    revision = revision,
+    status = status,
+    outputPath = outputPath,
+    candidatePath = candidatePath,
+    failure = failure,
+    completedSentenceIds = completedSentenceIds,
+    failedSentenceId = failedSentenceId,
+    skippedSentenceIds = skippedSentenceIds,
+    attempt = attempt,
+    createdAtEpochMs = 1_000L,
+    updatedAtEpochMs = 2_000L,
+  )
 }

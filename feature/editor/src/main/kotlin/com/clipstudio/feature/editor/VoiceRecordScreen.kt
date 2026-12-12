@@ -1,79 +1,43 @@
 package com.clipstudio.feature.editor
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.PersonPin
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
 import com.clipstudio.core.data.repository.SettingsRepository
-import com.clipstudio.core.designsystem.components.ExpressiveButtonGroupSelector
-import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.StudioHairlineCard
-import com.clipstudio.core.designsystem.components.WaveformVisualizer
-import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.StudioDanger
-import com.clipstudio.core.designsystem.theme.StudioInfo
-import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import com.clipstudio.core.designsystem.theme.StudioWarning
 import com.clipstudio.core.media.audio.OnDeviceTtsEngine
@@ -88,6 +52,7 @@ import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.model.OperationAction
 import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StoryBeat
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -102,7 +67,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import javax.inject.Inject
 
 enum class NeuralVoiceOption(
@@ -137,6 +101,13 @@ data class VoiceRecordUiState(
   val speakTotal: Int = 0,
   val speakingBeatId: String? = null,
   val speakError: String? = null,
+  /**
+   * The recovery of entry 089 for the voice.
+   *
+   * The microphone permission is rechecked when the screen comes back and the recorder is
+   * restored idle: nothing ever starts recording on its own.
+   */
+  val permissionRecovery: PermissionRecoveryUiState = PermissionRecoveryUiState(),
 ) {
   /** A clone counts only when the files the speech model reads really exist. */
   val clonedVoicePath: String?
@@ -651,6 +622,41 @@ class VoiceRecordViewModel @Inject constructor(
     }
   }
 
+  // ---- entry 089: recover from a denial --------------------------------------------------------
+
+  /**
+   * Android answered the microphone request.
+   *
+   * A granted permission does not start the recorder: the work starts on a new tap only.
+   */
+  fun onPermissionResult(granted: Boolean, canAskAgain: Boolean) {
+    updatePermissionRecovery { it.onPermissionResult(granted, canAskAgain) }
+  }
+
+  /**
+   * The screen came back and the permission was checked again.
+   *
+   * The recorder is restored idle, so nothing starts without a new tap.
+   */
+  fun onPermissionRechecked(granted: Boolean, canAskAgain: Boolean) {
+    updatePermissionRecovery { it.recheckOnResume(granted, canAskAgain) }
+  }
+
+  /**
+   * Applies one transition to the permission recovery session.
+   *
+   * The rules live in the session; this only moves the session forward.
+   */
+  fun updatePermissionRecovery(transform: (PermissionRecoverySession) -> PermissionRecoverySession) {
+    _uiState.update { current ->
+      current.copy(
+        permissionRecovery = current.permissionRecovery.copy(
+          session = transform(current.permissionRecovery.session),
+        ),
+      )
+    }
+  }
+
   override fun onCleared() {
     speakJob?.cancel()
     audioGenEngine.cancelSynthesis()
@@ -676,23 +682,104 @@ fun VoiceRecordScreen(
   onOpenCloneStudio: () -> Unit = {},
   onOpenAvatar: (String) -> Unit = {},
   onNext: (String) -> Unit = {},
+  /**
+   * Notified when the file route of entry 089 opens for the voice.
+   *
+   * The screen itself opens the document picker and reports every stage of the import through
+   * [VoiceRecordViewModel.updatePermissionRecovery]; this hook only lets a host observe it.
+   */
+  onChooseWavFile: () -> Unit = {},
   viewModel: VoiceRecordViewModel = hiltViewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val importScope = rememberCoroutineScope()
   var pendingRecordBeat by remember { mutableStateOf<StoryBeat?>(null) }
+
+  // Entry 089: the file route of the voice. The four stages of an import are distinct facts, so
+  // each one is reported on its own. Nothing is claimed that did not happen: a file that could not
+  // be copied or read back never reaches "applied", and the previous take stays in place.
+  val wavPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri: Uri? ->
+    if (uri == null) {
+      // The person cancelled the picker. The previous asset is untouched.
+      viewModel.updatePermissionRecovery { it.importCancelled() }
+      return@rememberLauncherForActivityResult
+    }
+    viewModel.updatePermissionRecovery { it.importSelected() }
+    importScope.launch {
+      val target = File(context.filesDir, "voice-imports").apply { mkdirs() }
+      val copy = File(target, "voice-" + System.currentTimeMillis() + ".wav")
+      val copied = withContext(Dispatchers.IO) {
+        runCatching {
+          val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("The file could not be opened.")
+          input.use { source -> copy.outputStream().use { sink -> source.copyTo(sink) } }
+        }.isSuccess
+      }
+      if (!copied) {
+        viewModel.updatePermissionRecovery {
+          it.importFailed("The file could not be copied. The original is kept.")
+        }
+        return@launch
+      }
+      viewModel.updatePermissionRecovery { it.importCopied(copy.absolutePath) }
+      // Reading the copy back is what makes it verified. A copy that cannot be read is not usable.
+      val verified = withContext(Dispatchers.IO) {
+        copy.isFile && copy.length() > 0L &&
+          runCatching { copy.inputStream().use { source -> source.read() } }.getOrDefault(-1) >= 0
+      }
+      if (!verified) {
+        viewModel.updatePermissionRecovery {
+          it.importFailed("The file could not be read back. The original is kept.")
+        }
+        return@launch
+      }
+      viewModel.updatePermissionRecovery { it.importVerified() }
+      viewModel.updatePermissionRecovery { it.importApplied(copy.absolutePath) }
+    }
+  }
+
+  val chooseWavFile: () -> Unit = {
+    viewModel.updatePermissionRecovery { it.startImport(requestedBy = "Voice take") }
+    onChooseWavFile()
+    wavPickerLauncher.launch(arrayOf("audio/wav", "audio/x-wav"))
+  }
 
   val micPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     val beat = pendingRecordBeat
     pendingRecordBeat = null
+    // The permission is a precondition, not a trigger. The recorder stays idle and waits for a
+    // new tap, so a granted permission never starts a recording on its own.
+    viewModel.onPermissionResult(
+      granted = granted,
+      canAskAgain = context.canAskForPermissionAgain(Manifest.permission.RECORD_AUDIO),
+    )
     if (granted && beat != null) {
       viewModel.selectBeat(beat.id)
-      viewModel.startOrStopRecording(clipId)
-    } else if (!granted) {
-      viewModel.reportPermissionError("Microphone permission is required to record a beat directly.")
     }
+  }
+
+  // The permission is rechecked when the screen comes back, and the recorder is restored idle.
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        val granted = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.onPermissionRechecked(
+          granted = granted,
+          canAskAgain = context.canAskForPermissionAgain(Manifest.permission.RECORD_AUDIO),
+        )
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
   LaunchedEffect(clipId) {
@@ -710,6 +797,25 @@ fun VoiceRecordScreen(
     onUpdateBeatNarration = viewModel::updateBeatNarration,
     onNext = { onNext(clipId) },
     onOpenAvatar = { onOpenAvatar(clipId) },
+    onPermissionRecoveryIntent = { intent ->
+      when (intent) {
+        PermissionRecoveryIntent.RequestPermission ->
+          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        PermissionRecoveryIntent.OpenSystemSettings ->
+          openStudioAppSettings(context)
+        PermissionRecoveryIntent.ChooseFile -> chooseWavFile()
+        PermissionRecoveryIntent.Cancel ->
+          viewModel.updatePermissionRecovery { it.cancel() }
+        PermissionRecoveryIntent.TapToResume ->
+          viewModel.updatePermissionRecovery { it.tapToResume() }
+        is PermissionRecoveryIntent.Operation -> when (intent.action) {
+          OperationAction.CANCEL ->
+            viewModel.updatePermissionRecovery { it.importCancelled() }
+          OperationAction.RETRY -> chooseWavFile()
+          else -> Unit
+        }
+      }
+    },
     onRecordBeat = { beat ->
       if (uiState.recorderState.isRecording) {
         viewModel.startOrStopRecording(clipId)
@@ -728,6 +834,19 @@ fun VoiceRecordScreen(
       }
     },
   )
+}
+
+/**
+ * Opens the settings page of this app.
+ *
+ * This is the only way a permanent denial can be changed, so the recovery offers it by name.
+ */
+internal fun openStudioAppSettings(context: Context) {
+  val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+    data = Uri.fromParts("package", context.packageName, null)
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  runCatching { context.startActivity(intent) }
 }
 
 @Composable

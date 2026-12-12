@@ -13,7 +13,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,25 +36,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Face
-import androidx.compose.material.icons.outlined.FaceRetouchingNatural
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,6 +72,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,26 +85,20 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.clipstudio.core.data.repository.ClipRepository
 import com.clipstudio.core.data.repository.CreatorCloneStore
-import com.clipstudio.core.designsystem.components.ExpressiveLoadingBadge
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioTextAction
 import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
-import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
-import com.clipstudio.core.designsystem.theme.StudioSuccess
-import com.clipstudio.core.designsystem.theme.StudioWarning
 import com.clipstudio.core.media.audio.OnDeviceTtsEngine
 import com.clipstudio.core.media.avatar.AvatarMedia3EffectFactory
 import com.clipstudio.core.media.camera.CameraCaptureSession
-import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.AvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.DittoAvatarHarness
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadStage
-import com.clipstudio.core.ml.avatar.LiteRtAvatarLipSyncPipeline
 import com.clipstudio.core.ml.avatar.PortraitCropResult
 import com.clipstudio.core.ml.avatar.PortraitCropper
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
@@ -128,9 +110,7 @@ import com.clipstudio.core.model.AvatarFrameState
 import com.clipstudio.core.model.AvatarStyle
 import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.ClipProject
-import com.clipstudio.core.model.DittoSubgraphSlot
-import com.clipstudio.core.model.DittoSubgraphStatus
-import com.clipstudio.core.model.ModelLifecycleStage
+import com.clipstudio.core.model.OperationAction
 import com.clipstudio.core.model.VideoAvatarHarnessState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -151,8 +131,6 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
-import kotlin.math.abs
-import kotlin.math.sin
 
 data class AvatarPreviewUiState(
   val clip: ClipProject? = null,
@@ -178,6 +156,21 @@ data class AvatarPreviewUiState(
   val isDrivingDitto: Boolean = false,
   val selectedBeatId: String? = null,
   val dittoStatusMessage: String? = null,
+  /**
+   * The recovery of entry 089 for the avatar.
+   *
+   * The camera permission is rechecked when the screen comes back and the camera is restored
+   * idle: nothing ever starts capturing on its own.
+   */
+  val permissionRecovery: PermissionRecoveryUiState = PermissionRecoveryUiState(
+    session = PermissionRecoverySession(kind = RecoveryMediaKind.AVATAR_PHOTO),
+  ),
+  /**
+   * The recovery of entry 090: no clear face was found.
+   *
+   * The previous enrollment stays usable and is never cleared by a failed enrollment.
+   */
+  val faceRecovery: FaceRecoveryUiState = FaceRecoveryUiState(),
 )
 
 @HiltViewModel
@@ -316,6 +309,50 @@ class AvatarPreviewViewModel @Inject constructor(
     _uiState.update { it.copy(isCameraActive = active, isCapturingSelfie = false) }
   }
 
+  // ---- entry 089: recover from a denial --------------------------------------------------------
+
+  /**
+   * Android answered the camera request.
+   *
+   * A granted permission does not start the camera: the work starts on a new tap only.
+   */
+  fun onPermissionResult(granted: Boolean, canAskAgain: Boolean) {
+    updatePermissionRecovery { it.onPermissionResult(granted, canAskAgain) }
+  }
+
+  /**
+   * The screen came back and the permission was checked again.
+   *
+   * The camera is restored idle, so nothing starts without a new tap.
+   */
+  fun onPermissionRechecked(granted: Boolean, canAskAgain: Boolean) {
+    updatePermissionRecovery { it.recheckOnResume(granted, canAskAgain) }
+  }
+
+  /** Applies one transition to the permission recovery session. */
+  fun updatePermissionRecovery(transform: (PermissionRecoverySession) -> PermissionRecoverySession) {
+    _uiState.update { current ->
+      current.copy(
+        permissionRecovery = current.permissionRecovery.copy(
+          session = transform(current.permissionRecovery.session),
+        ),
+      )
+    }
+  }
+
+  // ---- entry 090: keep the saved face ----------------------------------------------------------
+
+  /** Applies one transition to the face recovery session. */
+  fun updateFaceRecovery(transform: (FaceRecoverySession) -> FaceRecoverySession) {
+    _uiState.update { current ->
+      current.copy(
+        faceRecovery = current.faceRecovery.copy(
+          session = transform(current.faceRecovery.session),
+        ),
+      )
+    }
+  }
+
   fun setCapturingSelfie(capturing: Boolean) {
     _uiState.update { it.copy(isCapturingSelfie = capturing) }
   }
@@ -420,6 +457,26 @@ class AvatarPreviewViewModel @Inject constructor(
         }
       }
       cropResult.onSuccess { res ->
+        if (!res.faceDetected) {
+          // No clear face was found. The previous enrollment stays usable: the crop that found
+          // no face never replaces the portrait that is already enrolled.
+          _uiState.update { current ->
+            current.copy(
+              lastCropFaceDetected = false,
+              faceRecovery = current.faceRecovery.copy(
+                session = FaceRecoverySession(
+                  reason = FaceFailureReason.NO_FACE_FOUND,
+                  previousPortraitPath = current.enrolledProfile?.portraitPngPath
+                    ?: current.enrolledProfile?.fRefPath,
+                  requestedInClipContext = current.clip != null,
+                  clipId = current.clip?.id,
+                ),
+              ),
+              dittoStatusMessage = null,
+            )
+          }
+          return@onSuccess
+        }
         _uiState.update {
           it.copy(
             enrolledCropBitmap = res.bitmap256,
@@ -842,7 +899,42 @@ fun AvatarPreviewScreen(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasCameraPermission = granted
-    if (granted) viewModel.setCameraActive(true)
+    // The permission is a precondition, not a trigger. The camera stays closed and waits for a
+    // new tap, so a granted permission never opens the camera on its own.
+    viewModel.onPermissionResult(
+      granted = granted,
+      canAskAgain = context.canAskForPermissionAgain(Manifest.permission.CAMERA),
+    )
+  }
+
+  // The permission is rechecked when the screen comes back, and the camera is restored idle.
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        val granted = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = granted
+        viewModel.onPermissionRechecked(
+          granted = granted,
+          canAskAgain = context.canAskForPermissionAgain(Manifest.permission.CAMERA),
+        )
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val toggleCamera = {
+    if (uiState.isCameraActive) {
+      cameraSession.unbind()
+      viewModel.setCameraActive(false)
+    } else if (hasCameraPermission) {
+      viewModel.setCameraActive(true)
+    } else {
+      cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
   }
 
   val modelPicker = rememberLauncherForActivityResult(
@@ -870,16 +962,7 @@ fun AvatarPreviewScreen(
     onSelectAccelerator = viewModel::selectAccelerator,
     onSelectStyle = viewModel::selectStyle,
     onSelectBeatForDitto = viewModel::selectBeatForDitto,
-    onToggleCamera = {
-      if (uiState.isCameraActive) {
-        cameraSession.unbind()
-        viewModel.setCameraActive(false)
-      } else if (hasCameraPermission) {
-        viewModel.setCameraActive(true)
-      } else {
-        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-      }
-    },
+    onToggleCamera = toggleCamera,
     onCaptureSelfie = {
       viewModel.setCapturingSelfie(true)
       val outDir = File(context.filesDir, "enrollments/avatar/${clipId}")
@@ -912,6 +995,38 @@ fun AvatarPreviewScreen(
     onLoadTfliteModel = { modelPicker.launch(arrayOf("*/*")) },
     onToggleLipSyncPreview = viewModel::toggleLipSyncPreview,
     onOpenEditor = { onOpenEditor(clipId) },
+    onPermissionRecoveryIntent = { intent ->
+      when (intent) {
+        PermissionRecoveryIntent.RequestPermission ->
+          cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        PermissionRecoveryIntent.OpenSystemSettings ->
+          openStudioAppSettings(context)
+        PermissionRecoveryIntent.ChooseFile ->
+          photoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+          )
+        PermissionRecoveryIntent.Cancel ->
+          viewModel.updatePermissionRecovery { it.cancel() }
+        PermissionRecoveryIntent.TapToResume ->
+          viewModel.updatePermissionRecovery { it.tapToResume() }
+        is PermissionRecoveryIntent.Operation -> when (intent.action) {
+          OperationAction.CANCEL ->
+            viewModel.updatePermissionRecovery { it.importCancelled() }
+          OperationAction.RETRY ->
+            photoPicker.launch(
+              PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+          else -> Unit
+        }
+      }
+    },
+    onFaceRecoveryIntent = { intent ->
+      when (intent) {
+        FaceRecoveryIntent.PickAnother -> toggleCamera()
+        FaceRecoveryIntent.ReturnToClip -> onBack()
+        FaceRecoveryIntent.ReturnToClones -> onOpenCloneStudio()
+      }
+    },
     portraitPlayerViewContent = {
       AndroidView(
         factory = { ctx ->
@@ -970,6 +1085,10 @@ fun AvatarPreviewScreenContent(
   onOpenEditor: () -> Unit = {},
   portraitPlayerViewContent: (@Composable () -> Unit)? = null,
   cameraPreviewContent: (@Composable () -> Unit)? = null,
+  /** The recovery of entry 089 for the camera. */
+  onPermissionRecoveryIntent: (PermissionRecoveryIntent) -> Unit = {},
+  /** The recovery of entry 090 for the face that could not be enrolled. */
+  onFaceRecoveryIntent: (FaceRecoveryIntent) -> Unit = {},
 ) {
   val ditto = uiState.dittoState
 
@@ -1111,6 +1230,27 @@ fun AvatarPreviewScreenContent(
         }
       }
 
+      // Entry 089: the camera permission was declined. The person may change it in Android
+      // settings or choose a photo instead.
+      if (uiState.permissionRecovery.session.visible) {
+        item {
+          PermissionRecoveryScreenContent(
+            uiState = uiState.permissionRecovery,
+            onIntent = onPermissionRecoveryIntent,
+          )
+        }
+      }
+
+      // Entry 090: no clear face was found. The previous portrait is safe.
+      if (uiState.faceRecovery.session.visible) {
+        item {
+          FaceRecoveryScreenContent(
+            uiState = uiState.faceRecovery,
+            onIntent = onFaceRecoveryIntent,
+          )
+        }
+      }
+
       // Teleprompter card directly below Portrait Stage matching 6_talker_after.png
       if (showBeatTabsAndEditorAction && !uiState.clip?.beats.isNullOrEmpty()) {
         item {
@@ -1172,14 +1312,14 @@ fun AvatarPreviewScreenContent(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
             ) {
-              ExpressivePrimaryButton(
-                text = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
+              StudioPrimaryAction(
+                label = if (uiState.isCapturingSelfie) "Capturing…" else "Capture Selfie",
                 enabled = !uiState.isCapturingSelfie,
                 onClick = onCaptureSelfie,
                 modifier = Modifier.weight(1f),
               )
-              ExpressiveOutlinedPillButton(
-                text = "Close",
+              StudioTextAction(
+                label = "Close",
                 onClick = onToggleCamera,
                 modifier = Modifier.weight(1f),
               )
@@ -1189,19 +1329,17 @@ fun AvatarPreviewScreenContent(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
             ) {
-              ExpressiveOutlinedPillButton(
-                text = "Take Selfie",
+              StudioTextAction(
+                label = "Take Selfie",
                 onClick = onToggleCamera,
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("avatar_take_selfie_button"),
+                modifier = Modifier.weight(1f),
+                testTag = "avatar_take_selfie_button",
               )
-              ExpressiveOutlinedPillButton(
-                text = "Pick Photo",
+              StudioTextAction(
+                label = "Pick Photo",
                 onClick = onPickPhoto,
-                modifier = Modifier
-                  .weight(1f)
-                  .testTag("ditto_pick_photo_button"),
+                modifier = Modifier.weight(1f),
+                testTag = "ditto_pick_photo_button",
               )
             }
           }
@@ -1215,24 +1353,22 @@ fun AvatarPreviewScreenContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm),
           ) {
-            ExpressivePrimaryButton(
-              text = "Open in Timeline Editor",
+            StudioPrimaryAction(
+              label = "Open in Timeline Editor",
               onClick = onOpenEditor,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("avatar_open_editor_button"),
+              modifier = Modifier.fillMaxWidth(),
+              testTag = "avatar_open_editor_button",
             )
-            ExpressiveOutlinedPillButton(
-              text = when {
+            StudioTextAction(
+              label = when {
                 ditto.isLoading -> "Loading…"
                 uiState.isDrivingDitto -> "Stop Preview"
                 else -> "Play Beat Lip-Sync"
               },
               enabled = !ditto.isLoading,
               onClick = onDriveFromBeatAudio,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("ditto_drive_audio_button"),
+              modifier = Modifier.fillMaxWidth(),
+              testTag = "ditto_drive_audio_button",
             )
             Text(
               text = "Edit global avatar in Clones",
@@ -1245,17 +1381,16 @@ fun AvatarPreviewScreenContent(
             )
           }
         } else {
-          ExpressivePrimaryButton(
-            text = when {
+          StudioPrimaryAction(
+            label = when {
               ditto.isLoading -> "Loading…"
               uiState.isDrivingDitto -> "Stop"
               else -> "Animate Beat & Play Audio"
             },
             enabled = !ditto.isLoading,
             onClick = onDriveFromBeatAudio,
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("ditto_drive_audio_button"),
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "ditto_drive_audio_button",
           )
         }
       }

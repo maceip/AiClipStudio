@@ -169,6 +169,20 @@ class CreatorSetupScreenshotTest {
     }
   }
 
+  // ---- 077 - manage the creator ----------------------------------------------------------------
+
+  @Test
+  fun view_077_clones() {
+    capture("view_077_clones.png") {
+      CloneStudioUiState(
+        selectedTab = CloneStudioTab.VOICE,
+        step = CreatorSetupStep.VOICE_SAMPLE,
+        cloneProfile = savedProfile(),
+        voiceName = "Maya Chen",
+      )
+    }
+  }
+
   // ---- helpers -----------------------------------------------------------------------------------
 
   private fun capture(name: String, state: () -> CloneStudioUiState) {

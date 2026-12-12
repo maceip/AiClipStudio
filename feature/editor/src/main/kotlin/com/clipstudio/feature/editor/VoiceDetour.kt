@@ -248,3 +248,120 @@ object ModelPickerDetour {
       .editCaption(checkpoint.sentenceId, checkpoint.text)
       .select(checkpoint.sentenceId, checkpoint.caretStart, checkpoint.caretEnd)
 }
+
+/**
+ * The detour of entry 094.
+ *
+ * A detour is a promise. The person leaves a screen for a model, a file or a preference, and
+ * comes back to the same sentence, the same playhead and the same working text. The rules this
+ * holds:
+ *
+ * * a detour always offers a visible named return, even when a gesture also works;
+ * * Back never cancels an activation: the pending work survives the gesture;
+ * * a task that completes after the person has left updates its origin and never forces a
+ *   navigation;
+ * * a newly selected default cannot rewrite a saved performance.
+ *
+ * The session is pure. No model is activated here and no file is imported here: the screens
+ * translate the session into intents.
+ */
+data class DetourDemoSession(
+  /** The request the detour issued. It is also the de-duplication key. */
+  val requestId: String,
+  /** The route the detour goes back to. */
+  val originRoute: String,
+  /**
+   * The visible named return.
+   *
+   * A detour always names where it returns to. An empty label is never a valid detour.
+   */
+  val returnLabel: String,
+  /** The session the detour came from. Its sentences and takes are the working text. */
+  val session: SpeechEditingSession,
+  /** The checkpoint that was taken before the detour opened. */
+  val checkpoint: DetourCheckpoint,
+  /** The voice choice behind the detour. */
+  val choice: VoiceChoice,
+  /** True once the person has left the detour. */
+  val personLeft: Boolean = false,
+) {
+
+  /** A detour always offers a visible named return. */
+  val offersNamedReturn: Boolean
+    get() = returnLabel.isNotBlank()
+
+  /** Back never cancels an activation. */
+  val backCancelsActivation: Boolean
+    get() = false
+
+  /** The working text that has to survive the detour. */
+  val workingText: String
+    get() = checkpoint.text
+
+  /** The playhead that has to survive the detour. */
+  val playheadMs: Long
+    get() = checkpoint.playheadMs
+
+  /** The sentence the detour came from. */
+  val sentenceId: String
+    get() = checkpoint.sentenceId
+
+  /** A completion never forces a navigation. */
+  val forcesNavigation: Boolean
+    get() = false
+
+  /** True when the person had already left, so the origin is updated instead of navigated to. */
+  val originUpdated: Boolean
+    get() = personLeft
+
+  /**
+   * The saved performance of the clip.
+   *
+   * A newly selected default cannot rewrite it: the voice choice is a separate model and never
+   * touches the sentences, the takes or the first render.
+   */
+  val savedPerformance: SpeechEditingSession
+    get() = session
+
+  /** The person leaves while the operation runs. The operation is not cancelled. */
+  fun leave(): DetourDemoSession = copy(personLeft = true)
+
+  /** Back leaves the detour alone. The activation keeps running. */
+  fun back(): DetourDemoSession = leave()
+
+  /**
+   * The operation finished.
+   *
+   * When the person had already left, the origin is updated and nothing navigates. A result for
+   * an older request is ignored completely, including its success message.
+   */
+  fun complete(
+    requestId: String,
+    success: Boolean,
+    activatedLabel: String? = null,
+  ): DetourCompletion {
+    val outcome = choice.complete(requestId, success, activatedLabel)
+    return DetourCompletion(
+      session = copy(choice = outcome.choice),
+      outcome = outcome,
+      forcedNavigation = false,
+      originUpdated = personLeft,
+    )
+  }
+
+  /** Restores the sentence and the caret of the checkpoint. The playhead travels in the checkpoint. */
+  fun restored(): SpeechEditingSession = ModelPickerDetour.restore(session, checkpoint)
+}
+
+/** The result of a detour operation that finished. */
+data class DetourCompletion(
+  /** The detour after the completion was applied. */
+  val session: DetourDemoSession,
+  /** What the completion did. */
+  val outcome: ActivationOutcome,
+  /** A completion never forces a navigation. */
+  val forcedNavigation: Boolean,
+  /** True when the person had already left and the origin was updated instead. */
+  val originUpdated: Boolean,
+)
+

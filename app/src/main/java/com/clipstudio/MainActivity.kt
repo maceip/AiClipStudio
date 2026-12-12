@@ -72,6 +72,13 @@ data class StudioWindowConfiguration(
 
 val LocalStudioWindowConfiguration = compositionLocalOf { StudioWindowConfiguration() }
 
+/**
+ * Entry 080: the extra an external request uses to ask for one exact saved project.
+ *
+ * Only the stable project reference travels; the project was already saved by the app function.
+ */
+private const val EXTRA_OPEN_CLIP_ID = "com.clipstudio.OPEN_CLIP_ID"
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
@@ -175,7 +182,8 @@ class MainActivity : ComponentActivity() {
           dynamicColor = settings.dynamicColorEnabled,
           motionPreference = settings.motionPreference,
         ) {
-          ClipStudioAppShell()
+          // Entry 080: an external request may ask for one exact saved project.
+          ClipStudioAppShell(requestedClipId = intent?.getStringExtra(EXTRA_OPEN_CLIP_ID))
         }
       }
     }

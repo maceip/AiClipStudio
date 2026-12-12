@@ -56,6 +56,7 @@ class ClipStudioBackStackController(
   fun tabFor(key: NavKey?): StudioRootTab = when (key) {
     is StudioNavKey.CloneStudio -> StudioRootTab.CLONES
     is StudioNavKey.RenderQueue -> StudioRootTab.RENDER
+    is StudioNavKey.RenderJob -> StudioRootTab.RENDER
     else -> StudioRootTab.SPARK
   }
 

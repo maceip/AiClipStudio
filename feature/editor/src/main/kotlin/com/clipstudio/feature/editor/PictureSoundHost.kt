@@ -45,6 +45,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
+import com.clipstudio.core.model.SessionCheckpoint
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.OperationAction
 import com.clipstudio.core.model.OperationPhase
@@ -342,6 +343,8 @@ fun ClipEditorHost(
   onOpenBroll: (String) -> Unit = {},
   onOpenSecondRender: (String) -> Unit = {},
   onOpenRenderQueue: () -> Unit = {},
+  /** Reports the working state, so an interruption can rehydrate exactly this. */
+  onCheckpoint: (SessionCheckpoint) -> Unit = {},
   pictureViewModel: PictureSoundViewModel = hiltViewModel(),
   speechViewModel: SpeechFlowViewModel = hiltViewModel(),
   exportViewModel: EditorViewModel = hiltViewModel(),
@@ -376,6 +379,36 @@ fun ClipEditorHost(
         EditorEffect.NavigateBack -> Unit
       }
     }
+  }
+
+  // The checkpoint is saved from the state the person is actually looking at: the unsaved text,
+  // the selection, the playhead, the revision and the sheet that is open.
+  val speechSession = speechState.speech
+  val selection = speechSession?.selection
+  LaunchedEffect(
+    clipId,
+    speechSession?.revision,
+    selection?.sentenceId,
+    selection?.start,
+    selection?.end,
+    speechState.draftWording,
+    speechState.playheadMs,
+    exportState.showExportSheet,
+    surface,
+  ) {
+    onCheckpoint(
+      SessionCheckpoint(
+        projectId = clipId,
+        revision = speechSession?.revision ?: 0,
+        unsavedText = speechState.draftWording,
+        sentenceId = selection?.sentenceId,
+        selectionStart = selection?.start,
+        selectionEnd = selection?.end,
+        playheadMs = speechState.playheadMs,
+        activeSheet = if (exportState.showExportSheet) "export" else null,
+        savedAtEpochMs = System.currentTimeMillis(),
+      ),
+    )
   }
 
   // The old timeline editor is not reachable from here or from anywhere else.
@@ -420,6 +453,7 @@ fun ClipEditorHost(
         onVoice = { onOpenVoice(clipId) },
         onAvatar = { onOpenAvatar(clipId) },
         onBroll = { onOpenBroll(clipId) },
+        onRenderQueue = { onOpenRenderQueue() },
       )
       val speech = speechState.speech
       if (speech != null) {
@@ -489,6 +523,7 @@ fun ClipEditorTools(
   onVoice: () -> Unit,
   onAvatar: () -> Unit,
   onBroll: () -> Unit,
+  onRenderQueue: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   Column(modifier = modifier.fillMaxWidth()) {
@@ -542,6 +577,12 @@ fun ClipEditorTools(
         label = "B-roll",
         onClick = onBroll,
         testTag = "editor_open_broll",
+      )
+      // The Render queue is reachable from the editor again; it shows the export session's jobs.
+      StudioTextAction(
+        label = "Render queue",
+        onClick = onRenderQueue,
+        testTag = "editor_open_render_queue",
       )
     }
   }

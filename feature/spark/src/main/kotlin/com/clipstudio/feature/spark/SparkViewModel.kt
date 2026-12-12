@@ -9,6 +9,7 @@ import com.clipstudio.core.data.repository.ModelRepository
 import com.clipstudio.core.data.repository.SettingsRepository
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.llm.SparkScriptParser
+import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmTokenEvent
@@ -109,7 +110,23 @@ data class SparkUiState(
   val creatorReady: Boolean = false,
   val hasSavedCreator: Boolean = false,
   val creatorDisplayName: String = "",
-)
+  // 076 Make the next clip
+  val nextClipVisible: Boolean = false,
+  val nextClipIdea: String = "",
+  val nextClipRepair: SparkRepair? = null,
+  val preparedDraftClipId: String? = null,
+  // 080 Start from an Android request
+  val appFunctionEntry: SparkAppFunctionEntry? = null,
+  val appFunctionLoading: Boolean = false,
+  // The saved creator a second project starts with.
+  val creatorId: String? = null,
+  // The scroll position survives leaving the Spark tab.
+  val scrollOffsetPx: Int = 0,
+) {
+  /** True when there is a draft to continue. */
+  val hasActiveDraft: Boolean
+    get() = ideaInput.isNotBlank() || clipTitle.isNotBlank() || beats.isNotEmpty()
+}
 
 sealed interface SparkIntent {
   data class SetInitialIdea(val idea: String) : SparkIntent
@@ -163,6 +180,24 @@ sealed interface SparkIntent {
   data object SetUpMyVoice : SparkIntent
   data object UseSavedCreator : SparkIntent
   data object BackToScript : SparkIntent
+
+  // 076 Make the next clip
+  data object OpenNextClip : SparkIntent
+  data object CloseNextClip : SparkIntent
+  data class UpdateNextClipIdea(val idea: String) : SparkIntent
+  data object StartNextProject : SparkIntent
+  data object RepairNextClipDependency : SparkIntent
+  data object ContinueDraft : SparkIntent
+  data object ResumePreparedDraft : SparkIntent
+
+  // 080 Start from an Android request
+  data class OpenAppFunctionEntry(val clipId: String) : SparkIntent
+  data object CloseAppFunctionEntry : SparkIntent
+  data object ReviewAppFunctionDraft : SparkIntent
+  data object FindAppFunctionInSpark : SparkIntent
+
+  // The scroll position survives leaving the Spark tab.
+  data class UpdateScrollOffset(val offsetPx: Int) : SparkIntent
 }
 
 sealed interface SparkEffect {
@@ -197,6 +232,9 @@ class SparkViewModel : ViewModel {
 
   private val _effects = MutableSharedFlow<SparkEffect>()
   val effects: SharedFlow<SparkEffect> = _effects.asSharedFlow()
+
+  private val _entryEffects = MutableSharedFlow<SparkEntryEffect>()
+  val entryEffects: SharedFlow<SparkEntryEffect> = _entryEffects.asSharedFlow()
 
   private var sparkGenerationJob: Job? = null
   private var activeRewriteJob: Job? = null
@@ -261,11 +299,14 @@ class SparkViewModel : ViewModel {
     }
     viewModelScope.launch {
       creatorCloneStore?.profile?.collect { profile ->
+        val saved = profile.hasVoiceClone || profile.hasVideoClone
         updateState(persist = false) {
           it.copy(
             creatorReady = profile.hasVoiceClone && profile.hasVideoClone,
-            hasSavedCreator = profile.hasVoiceClone || profile.hasVideoClone,
+            hasSavedCreator = saved,
             creatorDisplayName = profile.voiceDisplayName,
+            // A second project starts with the saved creator, never with a new enrollment.
+            creatorId = if (saved) profile.avatarProfileId else null,
           )
         }
       }
@@ -766,6 +807,122 @@ class SparkViewModel : ViewModel {
         persistAndNavigate(toVoice = true)
       }
       SparkIntent.BackToScript -> updateState(persist = false) { it.copy(identityPromptVisible = false) }
+
+      // 076 Make the next clip -----------------------------------------------------------
+      SparkIntent.OpenNextClip -> {
+        updateState(persist = false) { it.copy(nextClipVisible = true, nextClipRepair = null, error = null) }
+        loadPreparedDraft()
+      }
+      SparkIntent.CloseNextClip ->
+        updateState(persist = false) { it.copy(nextClipVisible = false, nextClipRepair = null) }
+      is SparkIntent.UpdateNextClipIdea ->
+        updateState(persist = false) { it.copy(nextClipIdea = intent.idea, error = null) }
+      SparkIntent.ContinueDraft ->
+        // The draft in progress is never touched: continuing it restores exactly what was there.
+        updateState(persist = false) { it.copy(nextClipVisible = false, nextClipRepair = null) }
+      SparkIntent.StartNextProject -> startNextProject()
+      SparkIntent.RepairNextClipDependency -> {
+        val repair = _uiState.value.nextClipRepair ?: return
+        viewModelScope.launch { _entryEffects.emit(SparkEntryEffect.OpenRepair(repair, _uiState.value.draftClipId)) }
+      }
+      SparkIntent.ResumePreparedDraft -> {
+        val prepared = _uiState.value.preparedDraftClipId ?: return
+        viewModelScope.launch { _entryEffects.emit(SparkEntryEffect.OpenPreparedDraft(prepared)) }
+      }
+
+      // 080 Start from an Android request --------------------------------------------------
+      is SparkIntent.OpenAppFunctionEntry -> {
+        updateState(persist = false) { it.copy(appFunctionEntry = null, appFunctionLoading = true) }
+        viewModelScope.launch {
+          // The exact project the external request saved, and nothing else.
+          val clip = clipRepository.getClip(intent.clipId)
+          updateState(persist = false) {
+            it.copy(
+              appFunctionEntry = clip?.let(SparkAppFunctionEntry::of),
+              appFunctionLoading = false,
+            )
+          }
+        }
+      }
+      SparkIntent.CloseAppFunctionEntry ->
+        updateState(persist = false) { it.copy(appFunctionEntry = null, appFunctionLoading = false) }
+      SparkIntent.ReviewAppFunctionDraft -> {
+        val clipId = _uiState.value.appFunctionEntry?.clipId ?: return
+        viewModelScope.launch { _entryEffects.emit(SparkEntryEffect.OpenAppFunctionProject(clipId)) }
+      }
+      SparkIntent.FindAppFunctionInSpark -> {
+        val clipId = _uiState.value.appFunctionEntry?.clipId ?: return
+        viewModelScope.launch { _entryEffects.emit(SparkEntryEffect.FindInSpark(clipId)) }
+      }
+
+      // The scroll position survives leaving the Spark tab.
+      is SparkIntent.UpdateScrollOffset ->
+        updateState(persist = true) { it.copy(scrollOffsetPx = intent.offsetPx.coerceAtLeast(0)) }
+    }
+  }
+
+  /**
+   * Starts the second project.
+   *
+   * A second project starts with the saved creator and fresh project media: none of the previous
+   * project's words or footage crosses over. If a dependency is missing, only that repair opens
+   * and the named return comes back to this project.
+   */
+  private fun startNextProject() {
+    val state = _uiState.value
+    val modelAvailable = state.engineState.isReady || state.engineState.isLoading
+    val repair = SparkEntryPlan.repairFor(
+      hasSavedCreator = state.hasSavedCreator,
+      hasWritingModel = modelAvailable,
+    )
+    if (repair != null) {
+      updateState(persist = false) { it.copy(nextClipRepair = repair, nextClipVisible = true) }
+      viewModelScope.launch { _entryEffects.emit(SparkEntryEffect.OpenRepair(repair, state.draftClipId)) }
+      return
+    }
+
+    val idea = state.nextClipIdea.trim()
+    if (idea.isBlank()) {
+      updateState(persist = false) { it.copy(error = "Write what you want to explain next.") }
+      return
+    }
+
+    val draft = SparkNextProject.start(
+      projectId = "clip_" + UUID.randomUUID().toString().take(8),
+      savedCreatorId = state.creatorId,
+      previous = SparkPreviousProject(
+        projectId = state.draftClipId,
+        ideaInput = state.ideaInput,
+        clipTitle = state.clipTitle,
+        beats = state.beats,
+        sourceVideoUri = null,
+      ),
+    )
+
+    cancelAllGenerationAndRewrites()
+    narrationModifiedBeatIds.clear()
+    draftStore.clear()
+    updateState {
+      SparkUiState(
+        draftClipId = draft.projectId,
+        ideaInput = idea,
+        engineState = it.engineState,
+        creatorReady = it.creatorReady,
+        hasSavedCreator = it.hasSavedCreator,
+        creatorDisplayName = it.creatorDisplayName,
+        creatorId = it.creatorId,
+      )
+    }
+    generateFourBeats()
+  }
+
+  /** The prepared draft the next clip may resume, if the library holds one. */
+  private fun loadPreparedDraft() {
+    viewModelScope.launch {
+      val prepared = clipRepository.observeClips()
+        .first()
+        .firstOrNull { clip -> clip.status == ClipStatus.SCRIPTED && clip.beats.isNotEmpty() }
+      updateState(persist = false) { it.copy(preparedDraftClipId = prepared?.id) }
     }
   }
 
@@ -1136,6 +1293,10 @@ class SparkViewModel : ViewModel {
     savedStateHandle[KEY_BEATS_JSON] = runCatching {
       json.encodeToString(state.beats)
     }.getOrDefault("[]")
+    // The selection and the scroll position survive leaving the Spark tab.
+    savedStateHandle[KEY_SCROLL_OFFSET] = state.scrollOffsetPx
+    savedStateHandle[KEY_EDITED_BEAT] = state.sentenceEdit?.beatId
+    savedStateHandle[KEY_EDITED_SENTENCE] = state.sentenceEdit?.sentenceIndex
   }
 
   private fun restoreState(
@@ -1159,6 +1320,14 @@ class SparkViewModel : ViewModel {
         deskTag = savedDesk,
         clipTitle = savedTitle,
         beats = savedBeats,
+        scrollOffsetPx = handle.get<Int>(KEY_SCROLL_OFFSET) ?: 0,
+        sentenceEdit = handle.get<String>(KEY_EDITED_BEAT)?.let { beatId ->
+          SentenceEditState(
+            beatId = beatId,
+            sentenceIndex = handle.get<Int>(KEY_EDITED_SENTENCE) ?: 0,
+            baseline = "",
+          )
+        },
       )
     }
 
@@ -1177,7 +1346,6 @@ class SparkViewModel : ViewModel {
         saveOperation = null,
         rewriteOperations = emptyMap(),
         rewriteProposals = emptyMap(),
-        sentenceEdit = null,
         dictation = DictationState(),
         anglesVisible = false,
         angleProposals = emptyList(),
@@ -1231,6 +1399,9 @@ class SparkViewModel : ViewModel {
     const val KEY_DESK_TAG = "spark_desk_tag"
     const val KEY_TITLE = "spark_clip_title"
     const val KEY_BEATS_JSON = "spark_beats_json"
+    const val KEY_SCROLL_OFFSET = "spark_scroll_offset"
+    const val KEY_EDITED_BEAT = "spark_edited_beat"
+    const val KEY_EDITED_SENTENCE = "spark_edited_sentence"
   }
 
   private fun incompleteScriptError(beatCount: Int): String? =

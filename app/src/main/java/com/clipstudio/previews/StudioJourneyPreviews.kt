@@ -23,7 +23,6 @@ import com.clipstudio.core.designsystem.components.StudioNavDestinationItem
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
 import com.clipstudio.core.media.audio.VoiceRecorderState
 import com.clipstudio.core.media.player.ClipPlayerState
-import com.clipstudio.core.media.worker.WorkRenderProgress
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.update.AppUpdateReleaseInfo
 import com.clipstudio.core.ml.update.AppUpdateState
@@ -41,14 +40,14 @@ import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.DittoSubgraphSlot
 import com.clipstudio.core.model.DittoSubgraphStatus
 import com.clipstudio.core.model.ExportFrameRate
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
 import com.clipstudio.core.model.LlmModelStatus
 import com.clipstudio.core.model.MotionPreference
-import com.clipstudio.core.model.RenderJob
-import com.clipstudio.core.model.RenderStatus
 import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StorageQuotaInfo
 import com.clipstudio.core.model.StoryBeat
@@ -72,7 +71,8 @@ import com.clipstudio.feature.editor.VoiceRecordUiState
 import com.clipstudio.feature.library.LibraryScreenContent
 import com.clipstudio.feature.library.LibraryUiState
 import com.clipstudio.feature.render.RenderQueueScreenContent
-import com.clipstudio.feature.render.RenderQueueUiState
+import com.clipstudio.feature.render.RenderQueueSession
+import com.clipstudio.feature.render.RenderQueueStep
 import com.clipstudio.feature.settings.ModelManagerScreenContent
 import com.clipstudio.feature.settings.ModelManagerUiState
 import com.clipstudio.feature.settings.SettingsScreenContent
@@ -894,57 +894,54 @@ fun Proposed09ExportSheetPreview() {
 }
 
 // ============================================================================
-// STEP 10: RENDER QUEUE — Muxing & completed MP4 ready to watch/share
+// STEP 10: RENDER QUEUE — the durable export records of the export session
 // ============================================================================
 
 @Composable
-private fun RenderQueuePreviewBody(compactHeaderAndActions: Boolean) {
+private fun RenderQueuePreviewBody(step: RenderQueueStep) {
   val disk = JourneyPreviewDisk.files
   val clip = journeyClip(voiced = true, status = ClipStatus.RENDERED)
-  val completedJob = RenderJob(
+  val completedRecord = ExportJobRecord(
     id = "job-solar-done",
-    clipId = clip.id,
-    clipTitle = clip.title,
+    projectId = clip.id,
+    projectTitle = clip.title,
+    versionId = "version-solar-done",
+    versionLabel = "1080p vertical",
+    revision = 3,
+    status = ExportJobStatus.COMPLETED,
     resolution = ExportResolution.HD_1080_VERTICAL,
     frameRate = ExportFrameRate.FPS_30,
-    status = RenderStatus.COMPLETED,
-    progressPercent = 100,
     outputPath = disk.renderedMp4.absolutePath,
+    completedSentenceIds = listOf("sentence-1", "sentence-2", "sentence-3"),
+    createdAtEpochMs = 1_000L,
+    updatedAtEpochMs = 9_000L,
   )
-  val activeJob = RenderJob(
+  val activeRecord = ExportJobRecord(
     id = "job-solar-square",
-    clipId = clip.id,
-    clipTitle = "${clip.title} (Square Cut)",
+    projectId = clip.id,
+    projectTitle = "${clip.title} (Square Cut)",
+    versionId = "version-solar-square",
+    versionLabel = "1080p square",
+    revision = 1,
+    status = ExportJobStatus.RUNNING,
     resolution = ExportResolution.SQUARE_1080,
     frameRate = ExportFrameRate.FPS_30,
-    status = RenderStatus.RUNNING,
-    progressPercent = 74,
+    completedSentenceIds = listOf("sentence-1", "sentence-2"),
+    createdAtEpochMs = 2_000L,
+    updatedAtEpochMs = 5_000L,
+  )
+  val session = RenderQueueSession(
+    step = step,
+    jobs = listOf(completedRecord, activeRecord),
+    selectedJobId = if (step == RenderQueueStep.JOB) completedRecord.id else null,
   )
   JourneyThemeShell(showDockTab = "RENDER") {
-    RenderQueueScreenContent(
-      uiState = RenderQueueUiState(
-        jobs = listOf(completedJob, activeJob),
-        workProgressByJobId = mapOf(
-          activeJob.id to WorkRenderProgress(
-            jobId = activeJob.id,
-            progressPercent = 74,
-            stage = "Muxing 25 fps Ditto avatar frames + cloned Ming-3.0 audio",
-            workState = androidx.work.WorkInfo.State.RUNNING,
-          ),
-        ),
-        latestClip = clip,
-        clipsById = mapOf(clip.id to clip),
-        avatarEnrolledClipIds = setOf(clip.id),
-        isAnimatedDittoReady = true,
-      ),
-      notificationsGranted = true,
-      compactHeaderAndActions = compactHeaderAndActions,
-    )
+    RenderQueueScreenContent(uiState = session.uiState())
   }
 }
 
 @Preview(
-  name = "10 · Render Queue — Active Mux & Finished Speaking Clip (Current)",
+  name = "10 · Render Queue — Active Export & Finished Video (Current)",
   widthDp = 412,
   heightDp = 980,
   showBackground = true,
@@ -952,11 +949,11 @@ private fun RenderQueuePreviewBody(compactHeaderAndActions: Boolean) {
 )
 @Composable
 fun Journey10RenderQueuePreview() {
-  RenderQueuePreviewBody(compactHeaderAndActions = false)
+  RenderQueuePreviewBody(step = RenderQueueStep.QUEUE)
 }
 
 @Preview(
-  name = "10 · Render Queue — Proposed (Uncluttered Header & Single-Row Watch/Save/Share)",
+  name = "10 · Render Queue — Proposed (The Exact Job That Finished)",
   widthDp = 412,
   heightDp = 980,
   showBackground = true,
@@ -964,7 +961,7 @@ fun Journey10RenderQueuePreview() {
 )
 @Composable
 fun Proposed10RenderQueuePreview() {
-  RenderQueuePreviewBody(compactHeaderAndActions = true)
+  RenderQueuePreviewBody(step = RenderQueueStep.JOB)
 }
 
 // ============================================================================

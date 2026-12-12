@@ -1835,6 +1835,8 @@ private fun cropToSquare(source: Bitmap, frame: PortraitFrame): Bitmap? = runCat
 data class CloneStudioActions(
   val onSelectTab: (CloneStudioTab) -> Unit = {},
   val onOpenSettings: () -> Unit = {},
+  /** Entry 077: the standalone Clones surface starts the next clip with this creator. */
+  val onOpenSpark: () -> Unit = {},
   val onReturn: () -> Unit = {},
   val onOpenAppSettings: () -> Unit = {},
   val onRecordTapped: () -> Unit = {},
@@ -1977,6 +1979,7 @@ fun CloneStudioScreen(
     actions = CloneStudioActions(
       onSelectTab = viewModel::selectTab,
       onOpenSettings = onOpenSettings,
+      onOpenSpark = onOpenSpark,
       onReturn = onSetupCancelled,
       onOpenAppSettings = { openAppSettings(context) },
       onRecordTapped = {
@@ -2131,6 +2134,14 @@ fun CloneStudioScreenContent(
           testTag = "clone_setup_return",
         )
       }
+    } else {
+      // Entry 077: standalone Clones stays in its own tab and offers the second project. Inside a
+      // clip setup the only way out is the named return to that clip, so this never shows there.
+      StudioTextAction(
+        label = "Use in a new clip",
+        onClick = actions.onOpenSpark,
+        testTag = "clone_use_in_new_clip",
+      )
     }
 
     when (uiState.step) {

@@ -29,8 +29,8 @@ import com.clipstudio.core.model.BundleDiskStatus
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.CreatorCloneProfile
-import com.clipstudio.core.model.RenderJob
-import com.clipstudio.core.model.RenderStatus
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
 import com.clipstudio.core.model.TrimRange
 import com.clipstudio.feature.editor.AvatarPreviewScreenContent
 import com.clipstudio.feature.editor.AvatarPreviewUiState
@@ -52,8 +52,8 @@ import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordUiState
 import com.clipstudio.feature.editor.VoiceRecordViewModel
-import com.clipstudio.feature.render.RenderQueueScreen
-import com.clipstudio.feature.render.RenderQueueViewModel
+import com.clipstudio.feature.render.RenderQueueScreenContent
+import com.clipstudio.feature.render.RenderQueueSession
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -788,46 +788,57 @@ class Tier2BoundaryF09ToF13Test {
   }
 
   @Test
-  fun t2_f13_04_failedAndCancelledRenderJobsHidePostExportShareAndWatchCtas() {
-    val failedJob = RenderJob(
+  fun t2_f13_04_failedAndStoppedExportsOfferNoPlayableResult() {
+    val failedRecord = ExportJobRecord(
       id = "job_fail_1",
-      clipId = "clip-metro-solar",
-      clipTitle = "Failed Render",
-      status = RenderStatus.FAILED,
-      errorMessage = "Encoder failure",
+      projectId = "clip-metro-solar",
+      projectTitle = "Failed Export",
+      versionId = "version-failed-export",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.FAILED,
+      failure = "The encoder could not finish sentence-1",
+      failedSentenceId = "sentence-1",
       createdAtEpochMs = 2_000L,
+      updatedAtEpochMs = 2_000L,
     )
-    val cancelledJob = RenderJob(
-      id = "job_cancel_1",
-      clipId = "clip-ondevice-ai",
-      clipTitle = "Cancelled Render",
-      status = RenderStatus.CANCELLED,
+    val stoppedRecord = ExportJobRecord(
+      id = "job_stop_1",
+      projectId = "clip-ondevice-ai",
+      projectTitle = "Stopped Export",
+      versionId = "version-stopped-export",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.CANCELED,
       createdAtEpochMs = 1_000L,
+      updatedAtEpochMs = 1_000L,
     )
-    runBlocking {
-      container.renderQueueRepository.upsertJob(failedJob)
-      container.renderQueueRepository.upsertJob(cancelledJob)
-    }
-
-    val vm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
-    )
+    val session = RenderQueueSession(jobs = listOf(failedRecord, stoppedRecord))
 
     composeRule.setContent {
       E2eThemedSurface {
-        RenderQueueScreen(onOpenClip = {}, viewModel = vm)
+        RenderQueueScreenContent(uiState = session.uiState())
       }
     }
 
-    composeRule.waitUntil(5_000L) { vm.uiState.value.jobs.size == 2 }
+    // A failed export offers the smallest unfinished unit again, never a playable result.
     scrollUntilNodeExists(composeRule, hasText("Retry"))
     composeRule.onAllNodesWithText("Retry")[0].assertIsDisplayed()
-    assertTrue(composeRule.onAllNodesWithText("Watch MP4", substring = true).fetchSemanticsNodes().isEmpty())
-    assertTrue(composeRule.onAllNodesWithText("Save to Gallery", substring = true).fetchSemanticsNodes().isEmpty())
-    assertTrue(composeRule.onAllNodesWithText("Share", substring = true).fetchSemanticsNodes().isEmpty())
+    scrollUntilNodeExists(composeRule, hasTestTag("job_review_${failedRecord.id}"))
+    composeRule.onNodeWithTag("job_review_${failedRecord.id}").assertIsDisplayed()
+    assertTrue(
+      composeRule.onAllNodesWithTag("job_result_${failedRecord.id}").fetchSemanticsNodes().isEmpty(),
+    )
+
+    // A stopped export has no result action at all; only the record can leave the list.
+    scrollUntilNodeExists(composeRule, hasTestTag("job_row_${stoppedRecord.id}"))
+    composeRule.onNodeWithTag("job_remove_${stoppedRecord.id}").assertIsDisplayed()
+    assertTrue(
+      composeRule.onAllNodesWithTag("job_result_${stoppedRecord.id}").fetchSemanticsNodes().isEmpty(),
+    )
+    assertTrue(
+      composeRule.onAllNodesWithTag("job_review_${stoppedRecord.id}").fetchSemanticsNodes().isEmpty(),
+    )
   }
 
   @Test

@@ -42,6 +42,9 @@ enum class ExportStep {
 
   /** 073 - watch an existing file. */
   WATCH,
+
+  /** 092 - recover an interrupted export. The validated render is kept; only the write retries. */
+  STORAGE,
 }
 
 /** The output configuration. One configuration and one version make exactly one job. */
@@ -192,6 +195,35 @@ data class ShareState(
   val fileName: String? = null,
 )
 
+/**
+ * The file write of an export.
+ *
+ * A validated render is never thrown away because the device ran out of space: the write is a
+ * separate step that can be retried on its own, and no user file is ever removed to make room.
+ */
+enum class FileWritePhase { NONE, FAILED, WRITING, WRITTEN }
+
+data class StorageState(
+  val phase: FileWritePhase = FileWritePhase.NONE,
+  val reason: String? = null,
+  /** The bytes the file needs, when the platform reported them. */
+  val requiredBytes: Long? = null,
+  /** The bytes the device reported as available, when the platform reported them. */
+  val availableBytes: Long? = null,
+) {
+  /** True once enough space exists to retry, when both numbers are known. */
+  val canRetryNow: Boolean
+    get() = requiredBytes == null || availableBytes == null || availableBytes >= requiredBytes
+}
+
+/** The request "Edit a copy" makes: a new project that starts from a delivered revision. */
+data class ExportForkRequest(
+  val projectId: String,
+  val versionId: String,
+  val revision: Int,
+  val sourcePath: String? = null,
+)
+
 data class WatchState(
   val positionMs: Long = 0L,
   /** Where Back returns to, with the position restored. */
@@ -209,6 +241,7 @@ data class ExportSession(
   /** The last file that passed its checks. A later failure never removes it. */
   val lastWorkingExport: DeliveredExport? = null,
   val gallery: GalleryState = GalleryState(),
+  val storage: StorageState = StorageState(),
   val share: ShareState = ShareState(),
   val watch: WatchState = WatchState(),
   val message: String? = null,
@@ -557,6 +590,110 @@ data class ExportSession(
    * Opening a chooser never proves delivery, and no recipient is ever claimed.
    */
   val claimsRecipientReceived: Boolean get() = false
+
+  // ---- 092: recover an interrupted export -------------------------------------------------------
+
+  /**
+   * The file could not be written. The validated render stays exactly where it is: only the write
+   * failed, so nothing has to be generated again and no user file is removed.
+   */
+  fun failFileWrite(
+    reason: String,
+    requiredBytes: Long? = null,
+    availableBytes: Long? = null,
+  ): ExportSession {
+    val current = job ?: return copy(message = "There is nothing to write yet.")
+    // A write failure never downgrades a render that already passed its checks.
+    return copy(
+      step = ExportStep.STORAGE,
+      storage = StorageState(
+        phase = FileWritePhase.FAILED,
+        reason = reason,
+        requiredBytes = requiredBytes,
+        availableBytes = availableBytes,
+      ),
+      message = reason + " Your project is safe.",
+      operation = OperationRecord(
+        id = current.id,
+        targetRevision = current.revision.toString(),
+        phase = OperationPhase.FAILED,
+        verb = "Writing the video file…",
+        message = reason + " Your project is safe.",
+        allowedActions = setOf(OperationAction.RETRY, OperationAction.DISMISS),
+        recoveryDestination = "Export",
+      ),
+    )
+  }
+
+  /** Retries the file write only. Nothing is generated again. */
+  fun retryFileWrite(): ExportSession {
+    val current = job ?: return this
+    if (storage.phase != FileWritePhase.FAILED) return this
+    return copy(
+      step = ExportStep.STORAGE,
+      storage = storage.copy(phase = FileWritePhase.WRITING, reason = null),
+      message = "Writing the video file again…",
+      operation = OperationRecord(
+        id = current.id,
+        targetRevision = current.revision.toString(),
+        phase = OperationPhase.PENDING,
+        verb = "Writing the video file…",
+        allowedActions = setOf(OperationAction.LEAVE),
+        recoveryDestination = "Export",
+      ),
+    )
+  }
+
+  /** The write finished. The delivered file is the validated render at this path. */
+  fun completeFileWrite(path: String): ExportSession {
+    val current = job ?: return this
+    if (storage.phase != FileWritePhase.WRITING) return this
+    val delivered = lastWorkingExport?.copy(path = path)
+      ?: DeliveredExport(
+        jobId = current.id,
+        path = path,
+        versionId = current.config.versionId,
+        revision = current.revision,
+        report = current.report ?: return copy(message = "The file has not been checked yet."),
+      )
+    return copy(
+      step = ExportStep.READY,
+      storage = storage.copy(phase = FileWritePhase.WRITTEN),
+      lastWorkingExport = delivered,
+      message = "The video file was saved.",
+      operation = OperationRecord(
+        id = current.id,
+        targetRevision = current.revision.toString(),
+        phase = OperationPhase.READY,
+        verb = "Writing the video file…",
+        message = "The video file was saved.",
+        allowedActions = setOf(OperationAction.DISMISS),
+        recoveryDestination = "Export",
+      ),
+    )
+  }
+
+  /** The output can be chosen again, for example in a smaller size. The render is untouched. */
+  fun changeOutput(): ExportSession =
+    copy(step = ExportStep.EXPORT, storage = storage.copy(phase = FileWritePhase.NONE), message = null)
+
+  // ---- 073: edit a copy ---------------------------------------------------------------------------
+
+  /**
+   * The request a fork makes. It names the exact project, version and revision the copy starts
+   * from, so the copy can never be created from a different version.
+   */
+  fun forkRequest(): ExportForkRequest? {
+    // Only a delivered file can be copied: an export that has not passed its checks has no
+    // version to fork from.
+    val delivered = delivered ?: return null
+    return ExportForkRequest(
+      projectId = projectId,
+      versionId = delivered.versionId,
+      revision = delivered.revision,
+      sourcePath = delivered.path,
+    )
+  }
 
   // ---- helpers ----------------------------------------------------------------------------------
 

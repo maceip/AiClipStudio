@@ -13,7 +13,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.media3.common.util.UnstableApi
 import com.clipstudio.core.data.db.StudioSeedCatalog
 import com.clipstudio.core.data.repository.CreatorCloneRepository
+import com.clipstudio.core.data.repository.InMemoryExportJobStore
 import com.clipstudio.core.media.avatar.LowerThirdBitmapOverlay
 import com.clipstudio.core.media.transformer.StudioAudioSegmentKind
 import com.clipstudio.core.media.transformer.StudioCompositionPlanner
@@ -37,8 +37,9 @@ import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.DittoSubgraphSlot
 import com.clipstudio.core.model.DittoSubgraphStatus
 import com.clipstudio.core.model.ExportFrameRate
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
 import com.clipstudio.core.model.ExportResolution
-import com.clipstudio.core.model.RenderJob
 import com.clipstudio.core.model.RenderStatus
 import com.clipstudio.core.model.TrimRange
 import com.clipstudio.feature.editor.AvatarPreviewScreenContent
@@ -59,6 +60,7 @@ import com.clipstudio.feature.editor.NeuralVoiceOption
 import com.clipstudio.feature.editor.VoiceRecordScreenContent
 import com.clipstudio.feature.editor.VoiceRecordUiState
 import com.clipstudio.feature.editor.VoiceRecordViewModel
+import com.clipstudio.feature.render.RenderQueueIntent
 import com.clipstudio.feature.render.RenderQueueScreen
 import com.clipstudio.feature.render.RenderQueueViewModel
 import kotlinx.coroutines.flow.first
@@ -849,76 +851,109 @@ class Tier1FeatureF09ToF13Test {
   }
 
   @Test
-  fun t1_f13_04_renderQueueViewModelObservesJobsAndSupportsRetryAndDelete() {
-    val failedJob = RenderJob(
+  fun t1_f13_04_renderQueueViewModelObservesExportRecordsAndRetriesAndRemovesThem() {
+    val failedRecord = ExportJobRecord(
       id = "job_failed",
-      clipId = "clip-metro-solar",
-      clipTitle = "Solar Trains",
-      status = RenderStatus.FAILED,
-      errorMessage = "Codec reset",
+      projectId = "clip-metro-solar",
+      projectTitle = "Solar Trains",
+      versionId = "version-solar-trains",
+      versionLabel = "1080p vertical",
+      revision = 2,
+      status = ExportJobStatus.FAILED,
+      failure = "The encoder stopped on sentence-2",
+      failedSentenceId = "sentence-2",
+      completedSentenceIds = listOf("sentence-1"),
       createdAtEpochMs = 1_000L,
+      updatedAtEpochMs = 1_000L,
     )
-    val completedJob = RenderJob(
+    val completedRecord = ExportJobRecord(
       id = "job_completed",
-      clipId = "clip-ondevice-ai",
-      clipTitle = "Offline AI",
-      status = RenderStatus.COMPLETED,
-      progressPercent = 100,
+      projectId = "clip-ondevice-ai",
+      projectTitle = "Offline AI",
+      versionId = "version-offline-ai",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.COMPLETED,
+      completedSentenceIds = listOf("sentence-1", "sentence-2"),
       createdAtEpochMs = 2_000L,
+      updatedAtEpochMs = 2_000L,
     )
-    runBlocking {
-      container.renderQueueRepository.upsertJob(failedJob)
-      container.renderQueueRepository.upsertJob(completedJob)
+    val store = InMemoryExportJobStore(listOf(failedRecord, completedRecord))
+    val vm = RenderQueueViewModel(store)
+
+    val initial = awaitFlowStatePumpingMain(vm.uiState) {
+      it.failed.size == 1 && it.completed.size == 1
+    }
+    assertEquals(failedRecord.id, initial.failed.first().id)
+    assertEquals(completedRecord.id, initial.completed.first().id)
+
+    // A retry re-runs the smallest unfinished sentence and keeps the finished ones.
+    vm.onIntent(RenderQueueIntent.RetrySentence(failedRecord.id))
+    val afterRetry = awaitFlowStatePumpingMain(vm.uiState) {
+      it.active.any { record -> record.id == failedRecord.id }
+    }
+    val retried = afterRetry.active.first { record -> record.id == failedRecord.id }
+    assertEquals(ExportJobStatus.RUNNING, retried.status)
+    assertEquals(2, retried.attempt)
+    assertEquals(listOf("sentence-1"), retried.completedSentenceIds)
+    assertEquals("sentence-2", retried.failedSentenceId)
+    runSuspendingPumpingMain {
+      awaitCondition(timeoutMs = 5_000L) {
+        store.get(failedRecord.id)?.status == ExportJobStatus.RUNNING
+      }
     }
 
-    val vm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
-    )
-
-    val initial = awaitFlowStatePumpingMain(vm.uiState) { it.jobs.size == 2 }
-    assertEquals(2, initial.jobs.size)
-
-    vm.retryJob(failedJob)
-    val afterRetry = awaitFlowStatePumpingMain(vm.uiState) { it.jobs.size == 3 }
-    assertTrue(afterRetry.jobs.any { it.status == RenderStatus.QUEUED && it.clipId == failedJob.clipId })
-
-    vm.deleteJob(completedJob.id)
-    val afterDelete = awaitFlowStatePumpingMain(vm.uiState) {
-      it.jobs.none { job -> job.id == completedJob.id }
+    // Removing a record takes it out of the list; the project itself is untouched.
+    vm.onIntent(RenderQueueIntent.RemoveRecord(completedRecord.id))
+    val afterRemove = awaitFlowStatePumpingMain(vm.uiState) {
+      it.completed.none { record -> record.id == completedRecord.id }
     }
-    assertFalse(afterDelete.jobs.any { it.id == completedJob.id })
+    assertFalse(afterRemove.completed.any { record -> record.id == completedRecord.id })
+    runSuspendingPumpingMain {
+      awaitCondition(timeoutMs = 5_000L) { store.get(completedRecord.id) == null }
+    }
   }
 
   @Test
-  fun t1_f13_05_renderQueueScreenRendersLatestCardAndCompletedPostExportCtas() {
+  fun t1_f13_05_renderQueueScreenRendersExportRecordsAndOffersTheFinishedResult() {
     val clip = StudioSeedCatalog.starterClips().first().copy(status = ClipStatus.RENDERED)
     val exportsDir = File(container.context.filesDir, "exports").apply { mkdirs() }
     val outMp4 = File(exportsDir, "final_export.mp4").apply {
       writeBytes(ByteArray(2048) { 0x22 })
     }
-    val completedJob = RenderJob(
+    val completedRecord = ExportJobRecord(
       id = "job_done_1",
-      clipId = clip.id,
-      clipTitle = clip.title,
-      status = RenderStatus.COMPLETED,
-      progressPercent = 100,
+      projectId = clip.id,
+      projectTitle = clip.title,
+      versionId = "version-final-export",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.COMPLETED,
+      resolution = ExportResolution.HD_1080_VERTICAL,
+      frameRate = ExportFrameRate.FPS_30,
       outputPath = outMp4.absolutePath,
+      completedSentenceIds = listOf("sentence-1", "sentence-2"),
       createdAtEpochMs = 5_000L,
+      updatedAtEpochMs = 6_000L,
+    )
+    val runningRecord = ExportJobRecord(
+      id = "job_running_1",
+      projectId = clip.id,
+      projectTitle = clip.title,
+      versionId = "version-final-export-square",
+      versionLabel = "1080p square",
+      revision = 2,
+      status = ExportJobStatus.RUNNING,
+      resolution = ExportResolution.SQUARE_1080,
+      frameRate = ExportFrameRate.FPS_30,
+      createdAtEpochMs = 4_000L,
+      updatedAtEpochMs = 5_500L,
     )
     runBlocking {
       container.clipRepository.saveClip(clip)
-      container.renderQueueRepository.upsertJob(completedJob)
     }
 
-    val vm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
-    )
+    val vm = RenderQueueViewModel(InMemoryExportJobStore(listOf(completedRecord, runningRecord)))
 
     composeRule.setContent {
       E2eThemedSurface {
@@ -926,15 +961,20 @@ class Tier1FeatureF09ToF13Test {
       }
     }
 
-    composeRule.waitUntil(5_000L) { vm.uiState.value.jobs.isNotEmpty() && vm.uiState.value.latestClip != null }
-    composeRule.onNodeWithTag("render_latest_composition_card").assertIsDisplayed()
-    scrollUntilNodeExists(composeRule, hasTestTag("render_job_${completedJob.id}"))
-    composeRule.onNodeWithTag("render_job_${completedJob.id}").assertIsDisplayed()
-
-    // Story 2 (FP-33): Completed job exposes immediate Watch MP4 / Save to Gallery / Share CTAs
-    scrollUntilNodeExists(composeRule, hasText("Watch MP4", substring = true), maxSwipes = 3)
-    composeRule.onNodeWithText("Watch MP4", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Save to Gallery", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Share", substring = true).assertIsDisplayed()
+    composeRule.waitUntil(5_000L) { vm.uiState.value.completed.isNotEmpty() }
+    // The finished file is the one thing the person came for.
+    composeRule.onNodeWithTag("queue_open_latest").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_row_${completedRecord.id}"))
+    composeRule.onNodeWithTag("job_row_${completedRecord.id}").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_title_${completedRecord.id}"))
+    composeRule.onNodeWithTag("job_title_${completedRecord.id}").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_revision_${completedRecord.id}"))
+    composeRule.onNodeWithTag("job_revision_${completedRecord.id}").assertIsDisplayed()
+    // The finished job offers its result; the running one does not.
+    scrollUntilNodeExists(composeRule, hasTestTag("job_result_${completedRecord.id}"))
+    composeRule.onNodeWithTag("job_result_${completedRecord.id}").assertIsDisplayed()
+    assertTrue(
+      composeRule.onAllNodesWithTag("job_result_${runningRecord.id}").fetchSemanticsNodes().isEmpty(),
+    )
   }
 }

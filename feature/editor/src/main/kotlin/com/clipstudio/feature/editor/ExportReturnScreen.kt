@@ -54,8 +54,8 @@ data class ExportReturnUiState(
   val copyName: String = "",
   /** True while the verification report is open. */
   val reportOpen: Boolean = false,
-  /** The revision an "Edit a copy" request asks the host to fork. */
-  val editCopyRequest: Int? = null,
+  /** The request "Edit a copy" makes; the host decides which fork route it opens. */
+  val forkRequest: ExportForkRequest? = null,
   /** The operation record of the work in flight. */
   val operation: OperationRecord? = null,
 )
@@ -75,6 +75,15 @@ sealed interface ExportReturnIntent {
   data object CancelExport : ExportReturnIntent
   /** The device is low on space, so the output can be chosen again in a smaller size. */
   data object LowStorage : ExportReturnIntent
+  /** The file write failed. The validated render is kept and only the write retries. */
+  data class FileWriteFailed(
+    val reason: String,
+    val requiredBytes: Long? = null,
+    val availableBytes: Long? = null,
+  ) : ExportReturnIntent
+  data object RetryFileWrite : ExportReturnIntent
+  data object ChangeOutput : ExportReturnIntent
+  data object ReturnToProject : ExportReturnIntent
   data object SaveToGallery : ExportReturnIntent
   data object WatchExport : ExportReturnIntent
   data object ShareExport : ExportReturnIntent
@@ -126,9 +135,14 @@ fun ExportReturnScreenContent(
       ExportStep.SAVED -> SavedStepState(state, onIntent)
       ExportStep.SHARE -> ShareStepState(state, onIntent)
       ExportStep.WATCH -> WatchStepState(state, onIntent)
+      ExportStep.STORAGE -> StorageStepState(state, onIntent)
     }
 
-    if (state.operation != null) {
+    // The storage step names the reason, the kept render and the retry itself, so a failed write
+    // never adds a second failure line and a second Retry underneath them.
+    val storageOwnsFailure =
+      state.step == ExportStep.STORAGE && session.storage.phase == FileWritePhase.FAILED
+    if (state.operation != null && !storageOwnsFailure) {
       // The encode step owns the primary Retry, so the record never offers a second one.
       val record = state.operation.let { record ->
         if (state.step == ExportStep.ENCODE && state.session.job?.phase == ExportJobPhase.FAILED) {
@@ -692,6 +706,96 @@ private fun WatchStepState(state: ExportReturnUiState, onIntent: (ExportReturnIn
       )
     }
   }
+}
+
+// ---- 092: recover an interrupted export ----------------------------------------------------------
+
+/**
+ * The file could not be written, so the validated render is still here.
+ *
+ * The retry re-runs the write alone: nothing is generated again and no user file is removed to
+ * make room. The output can also be chosen again, for example in a smaller size.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StorageStepState(state: ExportReturnUiState, onIntent: (ExportReturnIntent) -> Unit) {
+  val colors = studioColors()
+  val session = state.session
+  val storage = session.storage
+
+  Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+    Text(
+      text = "The video could not be saved. Your project is safe.",
+      style = StudioType.title,
+      color = colors.ink,
+      modifier = Modifier.testTag("export_storage_title"),
+    )
+    storage.reason?.let { reason ->
+      Text(
+        text = reason,
+        style = StudioType.body,
+        color = colors.error,
+        modifier = Modifier.testTag("export_storage_reason"),
+      )
+    }
+    // The validated render is named, so the person can see that nothing was lost.
+    session.lastWorkingExport?.let { working ->
+      Text(
+        text = "The checked render is kept: " + working.path.substringAfterLast('/'),
+        style = StudioType.helper,
+        color = colors.muted,
+        modifier = Modifier.testTag("export_storage_kept_render"),
+      )
+    }
+    if (storage.requiredBytes != null && storage.availableBytes != null) {
+      Text(
+        text = "This file needs " + formatBytes(storage.requiredBytes) +
+          " and " + formatBytes(storage.availableBytes) + " is free.",
+        style = StudioType.time,
+        color = colors.muted,
+        modifier = Modifier.testTag("export_storage_space"),
+      )
+    }
+    if (!storage.canRetryNow) {
+      Text(
+        text = "Free some space, then retry. Nothing of yours was removed.",
+        style = StudioType.helper,
+        color = colors.muted,
+        modifier = Modifier.testTag("export_storage_wait"),
+      )
+    }
+
+    StudioPrimaryAction(
+      label = "Retry export",
+      onClick = { onIntent(ExportReturnIntent.RetryFileWrite) },
+      enabled = storage.canRetryNow,
+      unavailableReason = if (storage.canRetryNow) null else "There is not enough space yet.",
+      testTag = "export_storage_retry",
+    )
+
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+      verticalArrangement = Arrangement.spacedBy(StudioSpace.s4),
+    ) {
+      StudioTextAction(
+        label = "Change output",
+        onClick = { onIntent(ExportReturnIntent.ChangeOutput) },
+        testTag = "export_storage_change_output",
+      )
+      StudioTextAction(
+        label = "Return to project",
+        onClick = { onIntent(ExportReturnIntent.ReturnToProject) },
+        testTag = "export_storage_return",
+      )
+    }
+  }
+}
+
+/** A byte count in words, without inventing a precision the platform did not report. */
+private fun formatBytes(bytes: Long): String {
+  val megabytes = bytes / 1_048_576L
+  return if (megabytes >= 1L) megabytes.toString() + " MB" else bytes.toString() + " bytes"
 }
 
 // ---- the verification report ----------------------------------------------------------------------

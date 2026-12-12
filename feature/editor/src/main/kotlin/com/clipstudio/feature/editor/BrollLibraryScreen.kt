@@ -35,15 +35,10 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.rounded.FiberManualRecord
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,25 +58,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
-import com.clipstudio.core.designsystem.components.formatTimecode
+import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioTextAction
 import com.clipstudio.core.designsystem.theme.StudioDanger
 import com.clipstudio.core.designsystem.theme.StudioSpacing
 import com.clipstudio.core.designsystem.theme.studioDangerAccent
-import com.clipstudio.core.designsystem.theme.studioSemanticColors
 import com.clipstudio.core.designsystem.theme.studioSuccessAccent
 import com.clipstudio.core.media.camera.CameraCaptureSession
 import com.clipstudio.core.model.BrollAsset
 import com.clipstudio.core.model.BrollKind
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.OperationAction
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +100,21 @@ data class BrollLibraryUiState(
   val isCapturingVideo: Boolean = false,
   val statusMessage: String? = null,
   val isError: Boolean = false,
+  /**
+   * The recovery of entry 089 for the B-roll camera.
+   *
+   * The camera permission is rechecked when the screen comes back and the camera is restored
+   * idle: nothing ever starts capturing on its own.
+   */
+  val permissionRecovery: PermissionRecoveryUiState = PermissionRecoveryUiState(
+    session = PermissionRecoverySession(kind = RecoveryMediaKind.BROLL_VIDEO),
+  ),
+  /**
+   * The recovery of entry 091: the source of the clip went missing.
+   *
+   * The clip keeps its voice and its sentences, and a replacement may be connected in place.
+   */
+  val missingSource: MissingSourceUiState = MissingSourceUiState(),
 )
 
 @HiltViewModel
@@ -139,7 +150,89 @@ class BrollLibraryViewModel : ViewModel {
         clipRepository.observeBrollAssets(),
       ) { clip, assets -> Pair(clip, assets) }.collect { (clip, assets) ->
         _uiState.update { it.copy(clip = clip, assets = assets) }
+        val current = clip ?: return@collect
+        val detected = detectMissingSource(current)
+        // The missing-media state is only set from real data. A detection never clears a state
+        // the person is in the middle of repairing.
+        _uiState.update { state ->
+          if (detected.missingUri == null) return@update state
+          state.copy(missingSource = state.missingSource.copy(session = detected))
+        }
       }
+    }
+  }
+
+  /**
+   * Finds out whether the source of the clip is really gone.
+   *
+   * A source URI that no longer resolves to a file is a missing source. The clip keeps its voice
+   * and its sentences, and the person may reconnect a replacement in place.
+   */
+  private suspend fun detectMissingSource(clip: ClipProject): MissingSourceSession {
+    val uri = clip.sourceVideoUri?.takeIf { it.isNotBlank() } ?: return MissingSourceSession()
+    val exists = withContext(Dispatchers.IO) { mediaExists(uri) }
+    if (exists) return MissingSourceSession()
+    return MissingSourceSession(
+      stage = MissingSourceStage.MISSING,
+      missingUri = uri,
+      sourceTrim = SourceTrim(clip.trimRange.startMs, clip.trimRange.endMs),
+    )
+  }
+
+  /**
+   * True when the URI still resolves to something on disk.
+   *
+   * A content URI is never reported as missing: the app has no business guessing that a provider
+   * dropped it.
+   */
+  private fun mediaExists(uri: String): Boolean {
+    val parsed = runCatching { Uri.parse(uri) }.getOrNull() ?: return true
+    if (!parsed.scheme.equals("file", ignoreCase = true)) return true
+    val path = parsed.path ?: return true
+    return File(path).exists()
+  }
+
+  // ---- entry 089: recover from a denial --------------------------------------------------------
+
+  /**
+   * Android answered the camera request.
+   *
+   * A granted permission does not start the camera: the work starts on a new tap only.
+   */
+  fun onPermissionResult(granted: Boolean, canAskAgain: Boolean) {
+    updatePermissionRecovery { it.onPermissionResult(granted, canAskAgain) }
+  }
+
+  /**
+   * The screen came back and the permission was checked again.
+   *
+   * The camera is restored idle, so nothing starts without a new tap.
+   */
+  fun onPermissionRechecked(granted: Boolean, canAskAgain: Boolean) {
+    updatePermissionRecovery { it.recheckOnResume(granted, canAskAgain) }
+  }
+
+  /** Applies one transition to the permission recovery session. */
+  fun updatePermissionRecovery(transform: (PermissionRecoverySession) -> PermissionRecoverySession) {
+    _uiState.update { current ->
+      current.copy(
+        permissionRecovery = current.permissionRecovery.copy(
+          session = transform(current.permissionRecovery.session),
+        ),
+      )
+    }
+  }
+
+  // ---- entry 091: reconnect the source ---------------------------------------------------------
+
+  /** Applies one transition to the missing source session. */
+  fun updateMissingSource(transform: (MissingSourceSession) -> MissingSourceSession) {
+    _uiState.update { current ->
+      current.copy(
+        missingSource = current.missingSource.copy(
+          session = transform(current.missingSource.session),
+        ),
+      )
     }
   }
 
@@ -379,11 +472,31 @@ fun BrollLibraryScreen(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasCameraPermission = granted
-    if (granted) {
-      viewModel.setCameraActive(true)
-    } else {
-      viewModel.reportError("Camera permission denied. Enable camera access in system settings to record B-roll.")
+    // The permission is a precondition, not a trigger. The camera stays closed and waits for a
+    // new tap, so a granted permission never opens the camera on its own.
+    viewModel.onPermissionResult(
+      granted = granted,
+      canAskAgain = context.canAskForPermissionAgain(Manifest.permission.CAMERA),
+    )
+  }
+
+  // The permission is rechecked when the screen comes back, and the camera is restored idle.
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        val granted = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = granted
+        viewModel.onPermissionRechecked(
+          granted = granted,
+          canAskAgain = context.canAskForPermissionAgain(Manifest.permission.CAMERA),
+        )
+      }
     }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
   // Zero-permission Android Photo Picker per Google Play policy
@@ -392,7 +505,13 @@ fun BrollLibraryScreen(
   ) { uri ->
     if (uri != null) {
       val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-      viewModel.attachPickedMedia(uri, mimeType)
+      // A replacement of a missing source is previewed before it changes anything.
+      val recovering = uiState.missingSource.session.stage == MissingSourceStage.PICKING_REPLACEMENT
+      if (recovering) {
+        viewModel.updateMissingSource { it.replacementChosen(uri.toString()) }
+      } else {
+        viewModel.attachPickedMedia(uri, mimeType)
+      }
     }
   }
 
@@ -440,6 +559,55 @@ fun BrollLibraryScreen(
     },
     onClearStatus = viewModel::clearStatusMessage,
     onToggleAsset = viewModel::toggleAsset,
+    onPermissionRecoveryIntent = { intent ->
+      when (intent) {
+        PermissionRecoveryIntent.RequestPermission ->
+          cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        PermissionRecoveryIntent.OpenSystemSettings ->
+          openStudioAppSettings(context)
+        PermissionRecoveryIntent.ChooseFile ->
+          photoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+          )
+        PermissionRecoveryIntent.Cancel ->
+          viewModel.updatePermissionRecovery { it.cancel() }
+        PermissionRecoveryIntent.TapToResume ->
+          viewModel.updatePermissionRecovery { it.tapToResume() }
+        is PermissionRecoveryIntent.Operation -> when (intent.action) {
+          OperationAction.CANCEL ->
+            viewModel.updatePermissionRecovery { it.importCancelled() }
+          OperationAction.RETRY ->
+            photoPickerLauncher.launch(
+              PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+            )
+          else -> Unit
+        }
+      }
+    },
+    onMissingSourceIntent = { intent ->
+      when (intent) {
+        MissingSourceIntent.ChooseReplacement -> {
+          viewModel.updateMissingSource { it.startPicking() }
+          photoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+          )
+        }
+        MissingSourceIntent.AcceptReplacement -> {
+          // The replacement is applied only after it was previewed.
+          val replacement = uiState.missingSource.session.replacementUri
+          if (replacement != null) {
+            runCatching { Uri.parse(replacement) }.getOrNull()?.let { picked ->
+              viewModel.attachPickedMedia(picked)
+            }
+          }
+          viewModel.updateMissingSource { it.acceptPreview() }
+        }
+        MissingSourceIntent.KeepEditing ->
+          viewModel.updateMissingSource { it.keepEditing() }
+        MissingSourceIntent.RemoveSource ->
+          viewModel.updateMissingSource { it.removeSource() }
+      }
+    },
     cameraPreviewContent = {
       var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
       DisposableEffect(uiState.cameraActive, previewViewRef, lifecycleOwner) {
@@ -475,9 +643,12 @@ fun BrollLibraryScreenContent(
   onToggleAsset: (BrollAsset) -> Unit = {},
   showReturnToTimelineCta: Boolean = false,
   cameraPreviewContent: (@Composable () -> Unit)? = null,
+  /** The recovery of entry 089 for the camera. */
+  onPermissionRecoveryIntent: (PermissionRecoveryIntent) -> Unit = {},
+  /** The recovery of entry 091 for the missing source. */
+  onMissingSourceIntent: (MissingSourceIntent) -> Unit = {},
 ) {
   val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-  val semantic = studioSemanticColors()
 
   Scaffold(
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -515,26 +686,43 @@ fun BrollLibraryScreenContent(
         }
       }
 
+      // Entry 089: the camera permission was declined. The person may change it in Android
+      // settings or choose a video instead.
+      if (uiState.permissionRecovery.session.visible) {
+        item {
+          PermissionRecoveryScreenContent(
+            uiState = uiState.permissionRecovery,
+            onIntent = onPermissionRecoveryIntent,
+          )
+        }
+      }
+
+      // Entry 091: the source of the clip went missing and may be reconnected in place.
+      if (uiState.missingSource.session.missingMediaVisible) {
+        item {
+          MissingSourceScreenContent(
+            uiState = uiState.missingSource,
+            onIntent = onMissingSourceIntent,
+          )
+        }
+      }
+
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
         ) {
-          ExpressivePrimaryButton(
-            text = if (uiState.cameraActive) "Close Camera" else "CameraX Capture",
-            icon = Icons.Outlined.Videocam,
+          StudioPrimaryAction(
+            label = if (uiState.cameraActive) "Close Camera" else "CameraX Capture",
             onClick = onToggleCamera,
-            modifier = Modifier
-              .weight(1f)
-              .testTag("broll_camerax_button"),
+            modifier = Modifier.weight(1f),
+            testTag = "broll_camerax_button",
           )
-          ExpressiveOutlinedPillButton(
-            text = "Pick Media",
-            icon = Icons.Outlined.PhotoLibrary,
+          StudioTextAction(
+            label = "Pick Media",
             onClick = onPickMedia,
-            modifier = Modifier
-              .weight(1f)
-              .testTag("broll_photo_picker_button"),
+            modifier = Modifier.weight(1f),
+            testTag = "broll_photo_picker_button",
           )
         }
       }
@@ -555,9 +743,8 @@ fun BrollLibraryScreenContent(
               ) {
                 cameraPreviewContent?.invoke()
               }
-              ExpressivePrimaryButton(
-                text = if (uiState.isCapturingVideo) "Stop & Attach B-Roll" else "Record B-Roll Video",
-                icon = if (uiState.isCapturingVideo) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
+              StudioPrimaryAction(
+                label = if (uiState.isCapturingVideo) "Stop & Attach B-Roll" else "Record B-Roll Video",
                 onClick = onToggleCapture,
                 modifier = Modifier.fillMaxWidth(),
               )
@@ -566,52 +753,41 @@ fun BrollLibraryScreenContent(
         }
       }
 
+      // A message is plain text with an icon. There is no callout box around it.
       uiState.statusMessage?.let { message ->
         item {
           val isErr = uiState.isError
-          val surfaceColor = if (isErr) {
-            StudioDanger.copy(alpha = 0.12f)
-          } else {
-            semantic.successContainer
-          }
           val textColor = if (isErr) studioDangerAccent() else studioSuccessAccent()
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = surfaceColor,
+          Row(
             modifier = Modifier
               .fillMaxWidth()
+              .padding(horizontal = StudioSpacing.sm, vertical = StudioSpacing.xs)
               .testTag(if (isErr) "broll_error_banner" else "broll_status_banner"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
           ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = StudioSpacing.sm, vertical = StudioSpacing.xs),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+            Icon(
+              imageVector = if (isErr) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+              contentDescription = if (isErr) "Error" else "Success",
+              tint = textColor,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = message,
+              style = MaterialTheme.typography.bodySmall,
+              color = textColor,
+              modifier = Modifier.weight(1f),
+            )
+            IconButton(
+              onClick = onClearStatus,
+              modifier = Modifier.size(48.dp),
             ) {
               Icon(
-                imageVector = if (isErr) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
-                contentDescription = if (isErr) "Error" else "Success",
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Dismiss",
                 tint = textColor,
                 modifier = Modifier.size(18.dp),
               )
-              Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = textColor,
-                modifier = Modifier.weight(1f),
-              )
-              IconButton(
-                onClick = onClearStatus,
-                modifier = Modifier.size(48.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Outlined.Close,
-                  contentDescription = "Dismiss",
-                  tint = textColor,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
             }
           }
         }
@@ -669,13 +845,13 @@ fun BrollLibraryScreenContent(
 
       if (showReturnToTimelineCta && ownMedia.isNotEmpty()) {
         item {
-          ExpressivePrimaryButton(
-            text = "Done · Return to Timeline",
+          StudioPrimaryAction(
+            label = "Done · Return to Timeline",
             onClick = onBack,
             modifier = Modifier
               .fillMaxWidth()
-              .padding(top = StudioSpacing.xs)
-              .testTag("broll_done_return_timeline"),
+              .padding(top = StudioSpacing.xs),
+            testTag = "broll_done_return_timeline",
           )
         }
       }

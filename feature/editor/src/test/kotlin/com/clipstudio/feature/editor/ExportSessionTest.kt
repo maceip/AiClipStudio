@@ -259,4 +259,69 @@ class ExportSessionTest {
     assertTrue(draft.state.shots.isEmpty())
     assertTrue(draft.state.captionText.isEmpty())
   }
+
+  // ---- 092: an interrupted export ---------------------------------------------------------------
+
+  @Test
+  fun aFailedFileWriteKeepsTheValidatedRenderAndRetriesOnlyTheWrite() {
+    val done = verified()
+    val failed = done.failFileWrite(
+      reason = "There is not enough space to write the video.",
+      requiredBytes = 120_000_000L,
+      availableBytes = 10_000_000L,
+    )
+
+    // The validated render is untouched: nothing has to be generated again.
+    assertEquals(ExportJobPhase.VERIFIED, failed.job!!.phase)
+    assertEquals("Solar after dark.mp4", failed.lastWorkingExport!!.path)
+    assertEquals(ExportStep.STORAGE, failed.step)
+    assertEquals(FileWritePhase.FAILED, failed.storage.phase)
+    // Not enough space yet, so the retry explains itself instead of failing silently.
+    assertFalse(failed.storage.canRetryNow)
+
+    val retried = failed.retryFileWrite()
+    assertEquals(FileWritePhase.WRITING, retried.storage.phase)
+    // The job is the same job: a retry never starts a second export.
+    assertEquals(jobId, retried.job!!.id)
+    assertEquals(1, retried.job!!.attempt)
+
+    val written = retried.completeFileWrite("exports/Solar after dark.mp4")
+    assertEquals(ExportStep.READY, written.step)
+    assertEquals("exports/Solar after dark.mp4", written.delivered!!.path)
+    // The project is never touched by a write failure or a retry.
+    assertEquals("solar", written.projectId)
+  }
+
+  @Test
+  fun aWriteFailureWithoutAJobCreatesNothing() {
+    val refused = session().failFileWrite("There is not enough space to write the video.")
+    assertNull(refused.job)
+    assertEquals(ExportStep.EXPORT, refused.step)
+  }
+
+  @Test
+  fun changingTheOutputAfterAWriteFailureKeepsTheRender() {
+    val changed = verified().failFileWrite("There is not enough space to write the video.").changeOutput()
+    assertEquals(ExportStep.EXPORT, changed.step)
+    assertEquals(FileWritePhase.NONE, changed.storage.phase)
+    assertEquals("Solar after dark.mp4", changed.lastWorkingExport!!.path)
+  }
+
+  // ---- 073: edit a copy --------------------------------------------------------------------------
+
+  @Test
+  fun editACopyNamesTheExactProjectVersionAndRevisionToForkFrom() {
+    val request = verified().forkRequest()
+    assertNotNull(request)
+    assertEquals("solar", request!!.projectId)
+    assertEquals("version-2", request.versionId)
+    assertEquals(17, request.revision)
+  }
+
+  @Test
+  fun aCopyCannotBeForkedBeforeAnythingWasDelivered() {
+    // Only a queued job exists, so there is no delivered revision to copy.
+    val queued = session().startExport()
+    assertNull(queued.forkRequest())
+  }
 }

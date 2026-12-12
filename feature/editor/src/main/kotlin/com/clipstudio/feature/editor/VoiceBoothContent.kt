@@ -26,9 +26,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
+import com.clipstudio.core.designsystem.components.StudioField
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioTextAction
 import com.clipstudio.core.designsystem.operation.OperationPlacement
 import com.clipstudio.core.designsystem.operation.StudioOperationPresenter
 import com.clipstudio.core.designsystem.theme.StudioSpacing
@@ -56,6 +55,9 @@ import java.util.Locale
 /**
  * The voice step of a clip: one button speaks every beat in the creator's cloned voice, with
  * progress while it works, a confirmation when it is done, and one button onward to the video.
+ *
+ * Every action is a direct control from the design system. There is no pill, no badge and no
+ * callout box here.
  */
 @Composable
 fun VoiceRecordScreenContent(
@@ -71,6 +73,11 @@ fun VoiceRecordScreenContent(
   showAvatarStepAction: Boolean = false,
   onOpenAvatar: () -> Unit = {},
   onRecordBeat: (StoryBeat) -> Unit = {},
+  /**
+   * The recovery of entry 089 for the voice: the microphone was declined, or it was declined for
+   * good. The permission is rechecked when the screen comes back and the recorder stays idle.
+   */
+  onPermissionRecoveryIntent: (PermissionRecoveryIntent) -> Unit = {},
 ) {
   val clip = uiState.clip
   val beats = clip?.beats.orEmpty()
@@ -121,6 +128,17 @@ fun VoiceRecordScreenContent(
         }
       }
 
+      // The recovery of entry 089 sits above the booth: the microphone was declined, so the
+      // person may change the permission in Android settings or choose a WAV file instead.
+      if (uiState.permissionRecovery.session.visible) {
+        item {
+          PermissionRecoveryScreenContent(
+            uiState = uiState.permissionRecovery,
+            onIntent = onPermissionRecoveryIntent,
+          )
+        }
+      }
+
       item {
         when {
           needsClone -> StudioHairlineCard(modifier = Modifier.fillMaxWidth().testTag("voice_needs_clone")) {
@@ -131,11 +149,11 @@ fun VoiceRecordScreenContent(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-              ExpressivePrimaryButton(
-                text = "Clone my voice",
-                icon = Icons.Outlined.Mic,
+              StudioPrimaryAction(
+                label = "Clone my voice",
                 onClick = onOpenCloneStudio,
-                modifier = Modifier.fillMaxWidth().testTag("voice_open_clone_button"),
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "voice_open_clone_button",
               )
             }
           }
@@ -177,43 +195,54 @@ fun VoiceRecordScreenContent(
                 )
               }
               if (showAvatarStepAction) {
-                ExpressivePrimaryButton(
-                  text = "Next: Animate Talking Avatar",
+                StudioPrimaryAction(
+                  label = "Next: Animate Talking Avatar",
                   onClick = onOpenAvatar,
-                  modifier = Modifier.fillMaxWidth().testTag("voice_animate_avatar_button"),
+                  modifier = Modifier.fillMaxWidth(),
+                  testTag = "voice_animate_avatar_button",
                 )
                 Row(
                   modifier = Modifier.fillMaxWidth(),
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                  TextButton(onClick = onNext, modifier = Modifier.testTag("voice_next_button")) {
-                    Text("Skip to timeline")
-                  }
-                  TextButton(onClick = onSpeakAll, modifier = Modifier.testTag("voice_bake_all_button")) {
-                    Text("Speak again")
-                  }
+                  StudioTextAction(
+                    label = "Skip to timeline",
+                    onClick = onNext,
+                    testTag = "voice_next_button",
+                  )
+                  StudioTextAction(
+                    label = "Speak again",
+                    onClick = onSpeakAll,
+                    testTag = "voice_bake_all_button",
+                  )
                 }
               } else {
-                ExpressivePrimaryButton(
-                  text = "Next: make the video",
+                StudioPrimaryAction(
+                  label = "Next: make the video",
                   onClick = onNext,
-                  modifier = Modifier.fillMaxWidth().testTag("voice_next_button"),
+                  modifier = Modifier.fillMaxWidth(),
+                  testTag = "voice_next_button",
                 )
-                TextButton(onClick = onSpeakAll, modifier = Modifier.testTag("voice_bake_all_button")) { Text("Speak them all again") }
+                StudioTextAction(
+                  label = "Speak them all again",
+                  onClick = onSpeakAll,
+                  testTag = "voice_bake_all_button",
+                )
               }
             }
           }
 
-          else -> ExpressivePrimaryButton(
-            text = if (uiState.selectedVoice == NeuralVoiceOption.MING_3_0) {
+          else -> StudioPrimaryAction(
+            label = if (uiState.selectedVoice == NeuralVoiceOption.MING_3_0) {
               "Speak all beats in my voice"
             } else {
               "Speak all beats (${uiState.selectedVoice.label})"
             },
-            icon = Icons.Outlined.Mic,
             onClick = onSpeakAll,
             enabled = beats.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().testTag("voice_bake_all_button"),
+            unavailableReason = if (beats.isEmpty()) "Add a beat before speaking." else null,
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "voice_bake_all_button",
           )
         }
       }
@@ -240,25 +269,25 @@ fun VoiceRecordScreenContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
-              OutlinedTextField(
+              StudioField(
                 value = editingDraft,
                 onValueChange = { editingDraft = it },
                 minLines = 2,
                 maxLines = 5,
-                modifier = Modifier.fillMaxWidth().testTag("voice_beat_edit_input_${beat.orderIndex}"),
+                testTag = "voice_beat_edit_input_${beat.orderIndex}",
               )
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                TextButton(
+                StudioTextAction(
+                  label = "Cancel",
                   onClick = { editingBeatId = null },
-                  modifier = Modifier.testTag("voice_beat_cancel_${beat.orderIndex}"),
-                ) {
-                  Text("Cancel")
-                }
-                TextButton(
+                  testTag = "voice_beat_cancel_${beat.orderIndex}",
+                )
+                StudioTextAction(
+                  label = "Save",
                   onClick = {
                     val trimmed = editingDraft.trim()
                     if (trimmed.isNotBlank()) {
@@ -267,10 +296,8 @@ fun VoiceRecordScreenContent(
                     editingBeatId = null
                   },
                   enabled = editingDraft.isNotBlank(),
-                  modifier = Modifier.testTag("voice_beat_save_${beat.orderIndex}"),
-                ) {
-                  Text("Save")
-                }
+                  testTag = "voice_beat_save_${beat.orderIndex}",
+                )
               }
             }
           } else {
@@ -355,10 +382,10 @@ fun VoiceRecordScreenContent(
                 }
               }
               if (!needsClone && !working) {
-                ExpressiveOutlinedPillButton(
-                  text = if (wav != null) "Redo" else "Speak",
+                StudioTextAction(
+                  label = if (wav != null) "Redo" else "Speak",
                   onClick = { onSpeakBeat(beat) },
-                  modifier = Modifier.testTag("voice_retake_beat_${beat.orderIndex}"),
+                  testTag = "voice_retake_beat_${beat.orderIndex}",
                 )
               }
             }
@@ -368,6 +395,7 @@ fun VoiceRecordScreenContent(
     }
   }
 }
+
 /**
  * The one operation record the voice booth observes.
  *

@@ -66,6 +66,7 @@ import com.clipstudio.MainActivity
 import com.clipstudio.appfunctions.ClipStudioAppFunctionService
 import com.clipstudio.appfunctions.CreateSparkParams
 import com.clipstudio.core.data.db.StudioSeedCatalog
+import com.clipstudio.core.data.repository.InMemoryExportJobStore
 import com.clipstudio.core.designsystem.theme.LocalStudioMotion
 import com.clipstudio.core.designsystem.theme.StudioMotionTokens
 import com.clipstudio.core.media.avatar.LowerThirdBitmapOverlay
@@ -84,6 +85,8 @@ import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.CreatorCloneProfile
 import com.clipstudio.core.model.DittoSubgraphStatus
 import com.clipstudio.core.model.ExportFrameRate
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
 import com.clipstudio.core.model.ExportResolution
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
@@ -93,7 +96,6 @@ import com.clipstudio.core.model.MotionPreference
 import com.clipstudio.core.model.OperationAction
 import com.clipstudio.core.model.OperationPhase
 import com.clipstudio.core.model.OperationRecord
-import com.clipstudio.core.model.RenderJob
 import com.clipstudio.core.model.RenderStatus
 import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.StudioNavKey
@@ -462,27 +464,25 @@ class Tier4RealWorldScenariosTest {
     }
 
     val coldClip = StudioSeedCatalog.starterClips().first()
-    val completedStaticExport = RenderJob(
+    val completedStaticExport = ExportJobRecord(
       id = "job_t4_01",
-      clipId = coldClip.id,
-      clipTitle = coldClip.title,
-      status = RenderStatus.COMPLETED,
-      progressPercent = 100,
+      projectId = coldClip.id,
+      projectTitle = coldClip.title,
+      versionId = "version-t4-01",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.COMPLETED,
       outputPath = File(container.context.filesDir, "exports/t4_01.mp4").apply {
         parentFile?.mkdirs()
         writeBytes(ByteArray(1024) { 0x11 })
       }.absolutePath,
+      createdAtEpochMs = 5_000L,
+      updatedAtEpochMs = 6_000L,
     )
     runSuspendingPumpingMain {
       container.clipRepository.saveClip(coldClip)
-      container.renderQueueRepository.upsertJob(completedStaticExport)
     }
-    val renderVm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
-    )
+    val renderVm = RenderQueueViewModel(InMemoryExportJobStore(listOf(completedStaticExport)))
 
     var stage by mutableStateOf(0)
     composeRule.setContent {
@@ -618,14 +618,15 @@ class Tier4RealWorldScenariosTest {
     assertExportModalNonOverlapping(412, 915)
     assertTrue(composeRule.onAllNodesWithText("Ditto Enrolled", substring = true).fetchSemanticsNodes().isEmpty())
 
-    // RenderQueue Watch / Save / Share
+    // RenderQueue: the finished file is the latest playable video of the queue.
     stage = 5
     composeRule.waitForIdle()
-    composeRule.waitUntil(5_000L) { renderVm.uiState.value.jobs.isNotEmpty() }
-    scrollUntilNodeExists(composeRule, hasText("Watch MP4", substring = true), maxSwipes = 4)
-    composeRule.onNodeWithText("Watch MP4", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Save to Gallery", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Share", substring = true).assertIsDisplayed()
+    composeRule.waitUntil(5_000L) { renderVm.uiState.value.completed.isNotEmpty() }
+    composeRule.onNodeWithTag("queue_open_latest").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_row_${completedStaticExport.id}"))
+    composeRule.onNodeWithTag("job_row_${completedStaticExport.id}").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_result_${completedStaticExport.id}"))
+    composeRule.onNodeWithTag("job_result_${completedStaticExport.id}").assertIsDisplayed()
   }
 
   // ---- T4-02: Full AI-Enabled Studio Production Journey on 412x915dp Phone ----
@@ -1236,27 +1237,25 @@ class Tier4RealWorldScenariosTest {
     assertEquals(1, directive.maxVerticalPartitions)
 
     val clip = StudioSeedCatalog.starterClips().first()
-    val job = RenderJob(
+    val job = ExportJobRecord(
       id = "job_tablet_1",
-      clipId = clip.id,
-      clipTitle = clip.title,
-      status = RenderStatus.COMPLETED,
-      progressPercent = 100,
+      projectId = clip.id,
+      projectTitle = clip.title,
+      versionId = "version-tablet-1",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.COMPLETED,
       outputPath = File(container.context.filesDir, "exports/tablet.mp4").apply {
         parentFile?.mkdirs()
         writeBytes(ByteArray(1024) { 0x05 })
       }.absolutePath,
+      createdAtEpochMs = 5_000L,
+      updatedAtEpochMs = 6_000L,
     )
     runSuspendingPumpingMain {
       container.clipRepository.saveClip(clip)
-      container.renderQueueRepository.upsertJob(job)
     }
-    val renderVm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
-    )
+    val renderVm = RenderQueueViewModel(InMemoryExportJobStore(listOf(job)))
 
     var tabletStep by mutableStateOf(0)
     var continuedToVoice by mutableStateOf(false)
@@ -1330,8 +1329,9 @@ class Tier4RealWorldScenariosTest {
     // Tablet RenderQueue cards should use balanced 2-col / max-width layout (<= 800dp)
     tabletStep = 2
     composeRule.waitForIdle()
-    composeRule.waitUntil(5_000L) { renderVm.uiState.value.jobs.isNotEmpty() }
-    val cardRect = composeRule.onNodeWithTag("render_job_${job.id}").getUnclippedBoundsInRoot()
+    composeRule.waitUntil(5_000L) { renderVm.uiState.value.completed.isNotEmpty() }
+    scrollUntilNodeExists(composeRule, hasTestTag("job_row_${job.id}"))
+    val cardRect = composeRule.onNodeWithTag("job_row_${job.id}").getUnclippedBoundsInRoot()
     assertTrue(
       "Story 2 (FP-35): Tablet RenderQueue card (${cardRect.right - cardRect.left}) must stay inside the 960dp viewport",
       cardRect.left >= 0.dp && cardRect.right <= 960.dp + 1.dp,
@@ -1792,21 +1792,30 @@ class Tier4RealWorldScenariosTest {
     assertEquals("content", uri.scheme)
     assertTrue(uri.toString().contains("exports/t4_07_final.mp4"))
 
-    val renderVm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
+    // The Render queue reads the durable export record of the finished export.
+    val exportRecord = ExportJobRecord(
+      id = "job_t4_07",
+      projectId = clipId,
+      projectTitle = clip.title,
+      versionId = "version-t4-07",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.COMPLETED,
+      outputPath = outFile.absolutePath,
+      createdAtEpochMs = 7_000L,
+      updatedAtEpochMs = 8_000L,
     )
+    val renderVm = RenderQueueViewModel(InMemoryExportJobStore(listOf(exportRecord)))
     composeRule.setContent {
       E2eThemedSurface {
         RenderQueueScreen(onOpenClip = {}, viewModel = renderVm)
       }
     }
-    composeRule.waitUntil(5_000L) { renderVm.uiState.value.jobs.isNotEmpty() }
-    scrollUntilNodeExists(composeRule, hasText("Share", substring = true), maxSwipes = 4)
-    composeRule.onNodeWithText("Watch MP4", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Save to Gallery", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Share", substring = true).assertIsDisplayed()
+    composeRule.waitUntil(5_000L) { renderVm.uiState.value.completed.isNotEmpty() }
+    composeRule.onNodeWithTag("queue_open_latest").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_row_${exportRecord.id}"))
+    composeRule.onNodeWithTag("job_row_${exportRecord.id}").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_result_${exportRecord.id}"))
+    composeRule.onNodeWithTag("job_result_${exportRecord.id}").assertIsDisplayed()
   }
 }

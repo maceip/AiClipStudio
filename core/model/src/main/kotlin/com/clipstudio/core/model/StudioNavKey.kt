@@ -53,6 +53,17 @@ sealed interface StudioNavKey : NavKey {
   @Serializable
   data object RenderQueue : StudioNavKey
 
+  /**
+   * Entry 079: a notification opens one exact job. Only the stable IDs travel; the record itself
+   * lives in the durable export job store.
+   */
+  @Serializable
+  data class RenderJob(val jobId: String, val projectId: String, val revision: Int) : StudioNavKey
+
+  /** Entry 094: the detour demo. A clip is set when the detour returns to an editor. */
+  @Serializable
+  data class DetourDemo(val clipId: String? = null) : StudioNavKey
+
   @Serializable
   data object Settings : StudioNavKey
 
@@ -61,4 +72,8 @@ sealed interface StudioNavKey : NavKey {
 
   @Serializable
   data class CloneStudio(val initialTab: Int = 0) : StudioNavKey
+
+  /** Entry 081: reopen after an interruption. Only the stable project reference travels. */
+  @Serializable
+  data class Restore(val projectId: String) : StudioNavKey
 }

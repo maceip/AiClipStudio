@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.LiveTv
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,16 +47,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.clipstudio.core.data.repository.ClipRepository
-import com.clipstudio.core.designsystem.components.ExpressiveOutlinedPillButton
-import com.clipstudio.core.designsystem.components.ExpressivePrimaryButton
-import com.clipstudio.core.designsystem.components.ExpressiveWavyProgressBar
 import com.clipstudio.core.designsystem.components.StudioHairlineCard
+import com.clipstudio.core.designsystem.components.StudioPrimaryAction
+import com.clipstudio.core.designsystem.components.StudioTextAction
 import com.clipstudio.core.designsystem.components.StudioUnderlineTabBar
 import com.clipstudio.core.designsystem.components.clipArtworkBrush
 import com.clipstudio.core.designsystem.components.formatTimecode
 import com.clipstudio.core.designsystem.theme.ChartreuseElectric
 import com.clipstudio.core.designsystem.theme.StudioInfo
 import com.clipstudio.core.designsystem.theme.StudioSpacing
+import com.clipstudio.core.designsystem.theme.StudioSize
 import com.clipstudio.core.designsystem.theme.StudioSuccess
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.NonCancellable
@@ -311,7 +310,16 @@ fun SparkLivePreviewContent(
                     style = MaterialTheme.typography.titleSmall,
                     color = ChartreuseElectric,
                   )
-                  ExpressiveWavyProgressBar(progress = null)
+                  // A thin progress line, not a second operation presenter: the action that
+                  // owns the generation shows the one presenter, under the Generate button.
+                  if (uiState.generateOperation != null) {
+                    Box(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .height(StudioSize.hairline)
+                        .background(ChartreuseElectric),
+                    )
+                  }
                   if (uiState.streamingPreview.isNotBlank()) {
                     Text(
                       text = uiState.streamingPreview.takeLast(160),
@@ -462,23 +470,21 @@ fun SparkLivePreviewContent(
 
         if (onContinueToVoice != null) {
           item {
+            // A direct action of the design system: a filled primary on the full-screen pane, a
+            // plain text action in the supporting pane. Never a pill.
             if (onBack != null) {
-              ExpressivePrimaryButton(
-                text = "Continue to Voice",
-                icon = Icons.Outlined.Mic,
+              StudioPrimaryAction(
+                label = "Continue to Voice",
                 onClick = onContinueToVoice,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("spark_preview_continue_to_voice_button"),
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "spark_preview_continue_to_voice_button",
               )
             } else {
-              ExpressiveOutlinedPillButton(
-                text = "Continue to Voice",
-                icon = Icons.Outlined.Mic,
+              StudioTextAction(
+                label = "Continue to Voice",
                 onClick = onContinueToVoice,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("spark_preview_continue_to_voice_button"),
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "spark_preview_continue_to_voice_button",
               )
             }
           }

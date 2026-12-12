@@ -16,6 +16,10 @@ android {
 dependencies {
   implementation(project(":core:media"))
   implementation(project(":core:ml"))
+  // The durable export job store the queue reads.
+  implementation(project(":core:data"))
+  // The queue consumes the export session's jobs and its one job-resolution rule.
+  implementation(project(":feature:editor"))
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

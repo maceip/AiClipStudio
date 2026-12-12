@@ -40,7 +40,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
@@ -61,6 +60,7 @@ import com.clipstudio.MainActivity
 import com.clipstudio.appfunctions.ClipStudioAppFunctionService
 import com.clipstudio.appfunctions.CreateSparkParams
 import com.clipstudio.core.data.db.StudioSeedCatalog
+import com.clipstudio.core.data.repository.InMemoryExportJobStore
 import com.clipstudio.core.designsystem.theme.ClipStudioLightColorScheme
 import com.clipstudio.core.designsystem.theme.ClipStudioTheme
 import com.clipstudio.core.designsystem.theme.LocalStudioDarkTheme
@@ -77,6 +77,8 @@ import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.model.ActivePipelinePhase
 import com.clipstudio.core.model.ClipStatus
+import com.clipstudio.core.model.ExportJobRecord
+import com.clipstudio.core.model.ExportJobStatus
 import com.clipstudio.core.model.LlmBackend
 import com.clipstudio.core.model.LlmEngineMode
 import com.clipstudio.core.model.LlmEngineState
@@ -246,7 +248,14 @@ class Tier3CrossFeaturePairwiseTest {
         hasContentDescription("Close avatar preview") or
         hasContentDescription("Close B-roll library")
       ) and hasClickAction()
-    composeRule.onAllNodes(matcher)[0].performClick()
+    if (composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()) {
+      composeRule.onAllNodes(matcher)[0].performClick()
+      return
+    }
+    // The rebuilt sub-screens name their return in visible words, for example "Back to
+    // Settings", so the return is a text action and carries no icon content description.
+    val namedReturn = hasText("Back", substring = true, ignoreCase = true) and hasClickAction()
+    composeRule.onAllNodes(namedReturn)[0].performClick()
   }
 
   private fun assertNoHaze2OnClasspath() {
@@ -730,7 +739,7 @@ class Tier3CrossFeaturePairwiseTest {
   // ---- T3-07: F13 × F03 × F02 ----
 
   @Test
-  fun t3_07_renderQueueCompletedJobMarksClipRenderedAndExposesFileProviderPlayShareInBothScreens() {
+  fun t3_07_completedExportMarksClipRenderedAndExposesThePlayableResultInBothScreens() {
     // The unified Home only holds user-made clips: ClipRepository.ensureSeeded() deletes the
     // three legacy sample ids, so this story is staged under a fresh id.
     val clip = StudioSeedCatalog.starterClips().first().copy(id = "clip-t3-07-rendered")
@@ -744,6 +753,20 @@ class Tier3CrossFeaturePairwiseTest {
       progressPercent = 100,
       outputPath = outMp4.absolutePath,
       createdAtEpochMs = 9_000L,
+    )
+    // The Render queue reads the durable export record of the export session.
+    val exportRecord = ExportJobRecord(
+      id = "job_t3_07",
+      projectId = clip.id,
+      projectTitle = clip.title,
+      versionId = "version-t3-07",
+      versionLabel = "1080p vertical",
+      revision = 1,
+      status = ExportJobStatus.COMPLETED,
+      outputPath = outMp4.absolutePath,
+      completedSentenceIds = listOf("sentence-1", "sentence-2"),
+      createdAtEpochMs = 9_000L,
+      updatedAtEpochMs = 9_500L,
     )
 
     runSuspendingPumpingMain {
@@ -760,12 +783,7 @@ class Tier3CrossFeaturePairwiseTest {
     assertEquals("content", contentUri.scheme)
     assertTrue(contentUri.toString().contains("exports/t3_07_final.mp4"))
 
-    val renderVm = RenderQueueViewModel(
-      renderQueueRepository = container.renderQueueRepository,
-      clipRepository = container.clipRepository,
-      settingsRepository = container.settingsRepository,
-      renderScheduler = container.renderScheduler,
-    )
+    val renderVm = RenderQueueViewModel(InMemoryExportJobStore(listOf(exportRecord)))
     val libraryVm = LibraryViewModel(
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
@@ -801,12 +819,17 @@ class Tier3CrossFeaturePairwiseTest {
       }
     }
 
-    composeRule.waitUntil(5_000L) { renderVm.uiState.value.jobs.isNotEmpty() }
-    scrollUntilNodeExists(composeRule, hasTestTag("render_job_${job.id}"))
-    scrollUntilNodeExists(composeRule, hasText("Watch MP4", substring = true), maxSwipes = 3)
-    composeRule.onNodeWithText("Watch MP4", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Save to Gallery", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Share", substring = true).assertIsDisplayed()
+    composeRule.waitUntil(5_000L) { renderVm.uiState.value.completed.isNotEmpty() }
+    // The finished file is the latest playable video of the queue.
+    composeRule.onNodeWithTag("queue_open_latest").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_row_${exportRecord.id}"))
+    composeRule.onNodeWithTag("job_row_${exportRecord.id}").assertIsDisplayed()
+    scrollUntilNodeExists(composeRule, hasTestTag("job_result_${exportRecord.id}"))
+    composeRule.onNodeWithTag("job_result_${exportRecord.id}").assertIsDisplayed()
+    // The legacy post-export CTAs are gone: the rebuilt queue never offers them.
+    assertTrue(composeRule.onAllNodesWithText("Watch MP4", substring = true).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithText("Save to Gallery", substring = true).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithText("Share", substring = true).fetchSemanticsNodes().isEmpty())
 
     showLibrary = true
     composeRule.waitForIdle()
@@ -1369,6 +1392,8 @@ class Tier3CrossFeaturePairwiseTest {
 
     fun verifyAtViewport(widthDp: Int, heightDp: Int, qualifiers: String) {
       RuntimeEnvironment.setQualifiers(qualifiers)
+      // Each viewport is its own cold start, so it begins from a clean install.
+      E2eTestEnv.resetDurableStores()
       // The Unified Home only lists user-made clips, so the journey stages one in the real store.
       seedRealAppClip("clip-t3-16-export")
       val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
@@ -1662,7 +1687,7 @@ class Tier3CrossFeaturePairwiseTest {
 
       composeRule.onNodeWithTag("nav_tab_render").performClick()
       pumpMainUntil(timeoutMs = 5_000L, description = "RenderQueue renders") {
-        composeRule.onAllNodesWithText("Render Queue").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithTag("render_queue_screen").fetchSemanticsNodes().isNotEmpty()
       }
       composeRule.onNodeWithTag("studio_liquid_glass_dock").assertIsDisplayed()
 
@@ -1699,7 +1724,7 @@ class Tier3CrossFeaturePairwiseTest {
         composeRule.onAllNodesWithText("AI Models").fetchSemanticsNodes().isNotEmpty()
       }
       assertNoBottomNavChromeVisible("ModelManager")
-      listOf("Script Model", "Voice Model", "Avatar Model", "Import file").forEach { expected ->
+      listOf("Script Model", "Voice Model", "Avatar Model", "Import model").forEach { expected ->
         scrollUntilNodeExists(composeRule, hasText(expected, substring = true, ignoreCase = true), maxSwipes = 4)
         assertTrue(
           "On-Device_Model_Manager.png: ModelManager must display '$expected'",
@@ -1795,6 +1820,8 @@ class Tier3CrossFeaturePairwiseTest {
 
     // 2. Compact Narrow Phone (360x780dp): 3-tab dock & content clearance hold without clipping
     RuntimeEnvironment.setQualifiers("w360dp-h780dp-420dpi")
+    // Each viewport is its own cold start, so it begins from a clean install.
+    E2eTestEnv.resetDurableStores()
     val compactController = Robolectric.buildActivity(MainActivity::class.java).setup()
     try {
       pumpMainUntil(timeoutMs = 5_000L, description = "Compact 360dp Unified Home renders dock") {
@@ -1812,6 +1839,7 @@ class Tier3CrossFeaturePairwiseTest {
 
     // 3. Expanded Tablet (960x1200dp >= 840dp): 3-tab left rail sibling renders outside content with zero overlap
     RuntimeEnvironment.setQualifiers("w960dp-h1200dp-320dpi")
+    E2eTestEnv.resetDurableStores()
     val tabletController = Robolectric.buildActivity(MainActivity::class.java).setup()
     try {
       pumpMainUntil(timeoutMs = 5_000L, description = "Expanded tablet renders 3-tab Kyant0 rail") {
