@@ -19,7 +19,7 @@
       --accent: var(--primary, var(--vscode-button-background, var(--vscode-focusBorder, var(--color-ring-primary, #c4f82a))));
       --accent-ink: var(--primary-foreground, var(--vscode-button-foreground, #101800));
       --text: var(--foreground, var(--vscode-foreground, var(--vscode-editor-foreground, var(--color-text-primary, #eef2f5))));
-      --muted: var(--muted-foreground, var(--vscode-descriptionForeground, var(--vscode-disabledForeground, var(--color-text-secondary, color-mix(in srgb, var(--text) 62%, var(--bg))))));
+      --muted: color-mix(in srgb, var(--text) 68%, var(--bg));
       --danger: var(--error, var(--vscode-errorForeground, var(--color-text-danger, #ff6464)));
       --info: var(--link, var(--vscode-textLink-foreground, var(--color-text-info, #38bdf8)));
       --title-font: "Goldman", sans-serif;
@@ -841,6 +841,10 @@
       overflow-x: clip;
       overflow-y: visible;
     }
+    html[data-main-tab="remote"] .viewport-slider {
+      height: calc(100dvh - var(--header-h, 44px));
+      overflow: hidden;
+    }
     .viewport-track {
       display: flex;
       width: 300%;
@@ -939,79 +943,93 @@
     .draw-selected {
       filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.75));
     }
-    .draw-note-bar {
-      display: flex;
-      gap: 8px;
-      margin-top: 12px;
-      align-items: center;
-    }
-    .draw-note-bar input {
-      flex: 1;
-      min-width: 0;
-      height: 36px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      color: var(--text);
-      font: inherit;
-      font-size: 13px;
-      padding: 0 14px;
-      outline: none;
-    }
-    .draw-note-bar input:focus { border-color: var(--accent); }
-
     /* REMOTE Tab: Live 60 FPS USB Physical ADB & LimRun Cloud Android Streaming */
+    #remotePane .pane-inner {
+      display: flex;
+      flex-direction: column;
+      height: calc(100dvh - var(--header-h, 48px));
+      max-width: 100%;
+      padding: 4px 12px 52px;
+    }
     .remote-top-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 12px;
+      gap: 6px;
+      margin-bottom: 5px;
       border-bottom: 1px solid var(--border);
-      padding-bottom: 6px;
-      flex-wrap: wrap;
+      padding-bottom: 3px;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
     }
     .remote-sources {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       min-width: 0;
       flex: 1;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .remote-sources::-webkit-scrollbar { display: none; }
+    .remote-top-bar .underline-tabs {
+      gap: 10px;
+      flex-wrap: nowrap;
+    }
+    .remote-top-bar .underline-tabs button {
+      padding: 3px 2px 4px;
+      font-size: 12px;
+      white-space: nowrap;
     }
     .remote-actions {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       flex-shrink: 0;
     }
+    #createLimrunBtn,
+    #deleteLimrunBtn {
+      padding: 3px 9px;
+      font-size: 11px;
+      height: 24px;
+      line-height: 1;
+      border-radius: 999px;
+    }
     .remote-stage-shell {
+      flex: 1;
+      min-height: 0;
+      position: relative;
       display: flex;
-      flex-direction: column;
+      flex-direction: row;
       align-items: center;
       justify-content: center;
+      gap: 6px;
       width: 100%;
     }
     .remote-stage {
       position: relative;
-      width: min(100%, 380px);
-      aspect-ratio: 9 / 19.8;
-      max-height: clamp(360px, 64vh, 720px);
+      height: 100%;
+      width: auto;
+      max-width: 100%;
+      max-height: 100%;
+      aspect-ratio: var(--remote-aspect, 1344 / 2992);
       background: #050709;
       border: 1px solid var(--border);
-      border-radius: 22px;
+      border-radius: 18px;
       overflow: hidden;
       touch-action: none;
       user-select: none;
       display: flex;
       align-items: center;
       justify-content: center;
+      flex-shrink: 0;
     }
     .remote-stage canvas,
     .remote-stage video,
     .remote-stage img {
       width: 100%;
       height: 100%;
-      object-fit: contain;
+      object-fit: cover;
       display: none;
       user-select: none;
       -webkit-user-drag: none;
@@ -1032,43 +1050,164 @@
       color: var(--muted);
       pointer-events: none;
     }
-    #remoteToolbar {
+    .remote-hw-rail {
+      display: flex;
+      align-items: center;
       justify-content: center;
-      margin-top: 10px;
-      margin-bottom: 8px;
-      padding-bottom: 4px;
-      border-bottom: none;
+      flex-shrink: 0;
+      z-index: 12;
+    }
+    .remote-hw-rail .icon-tool-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--surface) 82%, transparent);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .remote-hw-rail .icon-tool-tabs button {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+    }
+    .remote-stage-shell[data-rail-overlay="true"] .remote-hw-rail {
+      position: absolute;
+      right: 6px;
+      bottom: 10px;
     }
 
-    /* Thin Floating Liquid Glass 3-Tab Pill Tab Bar */
+    /* Unified Morphing Liquid Glass Pill -> Antigravity Composer Card Dock */
     .liquid-glass-dock {
+      --dock-target-w: 248px;
       position: fixed;
-      bottom: 14px;
+      bottom: 12px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 90;
-      height: 36px;
-      min-width: 248px;
+      width: min(calc(100vw - 16px), var(--dock-target-w));
       padding: 3px;
-      border-radius: 999px;
-      display: inline-grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      align-items: center;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--text) 14%, transparent) 0%, color-mix(in srgb, var(--text) 5%, transparent) 100%);
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 78%, transparent) 0%, color-mix(in srgb, var(--bg) 86%, transparent) 100%);
       backdrop-filter: blur(26px) saturate(180%);
       -webkit-backdrop-filter: blur(26px) saturate(180%);
       border: 1px solid color-mix(in srgb, var(--text) 20%, transparent);
       box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--text) 22%, transparent),
+        0 10px 28px rgba(0, 0, 0, 0.38);
+      transition:
+        width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms ease,
+        border-color 200ms ease;
+    }
+    .liquid-glass-dock[data-active-tab="draw"],
+    .liquid-glass-dock[data-active-tab="remote"] {
+      --dock-target-w: 282px;
+    }
+    .liquid-glass-dock[data-composer="open"] {
+      --dock-target-w: 452px;
+      padding: 8px 8px 5px;
+      border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+      box-shadow:
         inset 0 1px 0 color-mix(in srgb, var(--text) 24%, transparent),
-        0 10px 28px rgba(0, 0, 0, 0.36);
+        0 16px 38px rgba(0, 0, 0, 0.48);
+    }
+    .dock-composer-wrap {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+      transition:
+        grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 180ms ease,
+        transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .liquid-glass-dock[data-composer="open"] .dock-composer-wrap {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+    .dock-composer-inner {
+      overflow: hidden;
+      min-height: 0;
+    }
+    .dock-composer-form {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 2px 2px 7px 6px;
+      border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+      margin-bottom: 4px;
+    }
+    .dock-composer-form input {
+      flex: 1;
+      min-width: 0;
+      height: 30px;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      padding: 0 2px;
+      outline: none;
+    }
+    .dock-composer-form input::placeholder {
+      color: var(--muted);
+    }
+    .dock-send-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: var(--accent);
+      color: var(--accent-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: transform 140ms ease, opacity 140ms ease;
+    }
+    .dock-send-circle:hover {
+      transform: scale(1.05);
+    }
+    .dock-send-circle:active {
+      transform: scale(0.95);
+    }
+    .dock-send-circle svg {
+      width: 15px;
+      height: 15px;
+    }
+    .dock-bar-row {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      height: 30px;
+    }
+    .dock-tabs-track {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      align-items: center;
     }
     .liquid-glass-thumb {
       position: absolute;
-      top: 3px;
-      bottom: 3px;
-      left: 3px;
-      width: calc((100% - 6px) / 3);
-      border-radius: 999px;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: calc(100% / 3);
+      border-radius: 14px;
       background: linear-gradient(180deg, color-mix(in srgb, var(--text) 20%, transparent) 0%, color-mix(in srgb, var(--text) 9%, transparent) 100%);
       box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 26%, transparent);
       transform: translate3d(0%, 0, 0);
@@ -1081,7 +1220,7 @@
     .liquid-glass-dock[data-active-tab="remote"] .liquid-glass-thumb {
       transform: translate3d(200%, 0, 0);
     }
-    .liquid-glass-dock button {
+    .dock-tabs-track button {
       position: relative;
       z-index: 1;
       height: 100%;
@@ -1092,13 +1231,60 @@
       font-size: 11.5px;
       font-weight: 700;
       letter-spacing: 0.055em;
-      padding: 0 14px;
+      padding: 0 12px;
       cursor: pointer;
-      border-radius: 999px;
+      border-radius: 14px;
       transition: color 160ms ease;
     }
-    .liquid-glass-dock button.active {
+    .dock-tabs-track button.active {
       color: var(--text);
+    }
+    .dock-compose-slot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 0;
+      opacity: 0;
+      margin-left: 0;
+      overflow: hidden;
+      pointer-events: none;
+      transition:
+        width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 160ms ease;
+    }
+    .liquid-glass-dock[data-active-tab="draw"] .dock-compose-slot,
+    .liquid-glass-dock[data-active-tab="remote"] .dock-compose-slot {
+      width: 30px;
+      opacity: 1;
+      margin-left: 3px;
+      pointer-events: auto;
+    }
+    .dock-compose-trigger {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: color-mix(in srgb, var(--text) 9%, transparent);
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 150ms ease, color 150ms ease, transform 150ms ease;
+    }
+    .dock-compose-trigger:hover {
+      color: var(--text);
+      background: color-mix(in srgb, var(--text) 16%, transparent);
+    }
+    .liquid-glass-dock[data-composer="open"] .dock-compose-trigger {
+      color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .dock-compose-trigger svg {
+      width: 15px;
+      height: 15px;
     }
     html[data-theme="light"] .fix-box-bottom-band {
       background: linear-gradient(180deg, color-mix(in srgb, var(--text) 7%, transparent) 0%, color-mix(in srgb, var(--text) 3.5%, transparent) 100%);
@@ -1236,18 +1422,28 @@
       margin-bottom: 8px;
     }
     html[data-browser-host="antigravity"] .liquid-glass-dock {
-      height: 32px;
-      min-width: 214px;
-      bottom: 10px;
+      --dock-target-w: 218px;
+      bottom: 8px;
     }
-    html[data-browser-host="antigravity"] .liquid-glass-dock button {
+    html[data-browser-host="antigravity"] .liquid-glass-dock[data-active-tab="draw"],
+    html[data-browser-host="antigravity"] .liquid-glass-dock[data-active-tab="remote"] {
+      --dock-target-w: 250px;
+    }
+    html[data-browser-host="antigravity"] .liquid-glass-dock[data-composer="open"] {
+      --dock-target-w: 440px;
+    }
+    html[data-browser-host="antigravity"] .dock-bar-row {
+      height: 27px;
+    }
+    html[data-browser-host="antigravity"] .dock-tabs-track button {
       font-size: 10.5px;
-      padding: 0 11px;
+      padding: 0 9px;
+    }
+    html[data-browser-host="antigravity"] #remotePane .pane-inner {
+      padding: 3px 6px 45px;
     }
     html[data-browser-host="antigravity"] .remote-stage {
-      width: min(100%, 296px);
-      max-height: clamp(300px, 56vh, 540px);
-      border-radius: 18px;
+      border-radius: 16px;
     }
 
     /* Fallback narrow external window protection */
@@ -1461,10 +1657,6 @@
             </div>
           </div>
 
-          <form class="draw-note-bar" id="drawCommentForm">
-            <input type="text" name="comment" placeholder="Send sketch note…" autocomplete="off" />
-            <button type="submit" class="btn btn-primary">Send</button>
-          </form>
           <div class="thread-list" data-thread-list="_draw"></div>
         </div>
       </div>
@@ -1488,7 +1680,7 @@
             </div>
           </div>
 
-          <div class="remote-stage-shell">
+          <div class="remote-stage-shell" id="remoteStageShell" data-rail-overlay="false">
             <div class="remote-stage" id="remoteStage">
               <canvas id="usbMirrorCanvas"></canvas>
               <img id="usbFallbackImg" alt="USB device screen" />
@@ -1496,53 +1688,74 @@
               <audio id="limrunAudio" autoplay></audio>
               <div class="remote-overlay-msg" id="remoteOverlayMsg">Select a connected USB phone or launch LimRun Cloud</div>
             </div>
-          </div>
 
-          <div class="anno-toolbar" id="remoteToolbar">
-            <div class="icon-tool-tabs" id="remoteHwTabs">
-              <!-- Back -->
-              <button type="button" data-hw-key="back" aria-label="Back" title="Back">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M11.5 4.2L5.8 9L11.5 13.8V4.2Z" />
-                </svg>
-              </button>
-              <!-- Home -->
-              <button type="button" data-hw-key="home" aria-label="Home" title="Home">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
-                  <circle cx="9" cy="9" r="4.6" />
-                </svg>
-              </button>
-              <!-- Recents -->
-              <button type="button" data-hw-key="recents" aria-label="Recents" title="Recents">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
-                  <rect x="4.5" y="4.5" width="9" height="9" rx="1.8" />
-                </svg>
-              </button>
-              <!-- Wake / Power -->
-              <button type="button" data-hw-key="power" aria-label="Power / Wake" title="Power / Wake">
-                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
-                  <path d="M9 3.2V8.8" />
-                  <path d="M5.4 5.3A5.4 5.4 0 1 0 12.6 5.3" />
-                </svg>
-              </button>
+            <div class="remote-hw-rail" id="remoteToolbar">
+              <div class="icon-tool-tabs" id="remoteHwTabs">
+                <!-- Back -->
+                <button type="button" data-hw-key="back" aria-label="Back" title="Back">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11.5 4.2L5.8 9L11.5 13.8V4.2Z" />
+                  </svg>
+                </button>
+                <!-- Home -->
+                <button type="button" data-hw-key="home" aria-label="Home" title="Home">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
+                    <circle cx="9" cy="9" r="4.6" />
+                  </svg>
+                </button>
+                <!-- Recents -->
+                <button type="button" data-hw-key="recents" aria-label="Recents" title="Recents">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85">
+                    <rect x="4.5" y="4.5" width="9" height="9" rx="1.8" />
+                  </svg>
+                </button>
+                <!-- Wake / Power -->
+                <button type="button" data-hw-key="power" aria-label="Power / Wake" title="Power / Wake">
+                  <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
+                    <path d="M9 3.2V8.8" />
+                    <path d="M5.4 5.3A5.4 5.4 0 1 0 12.6 5.3" />
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
-
-          <form class="draw-note-bar" id="remoteTextForm">
-            <input type="text" name="text" placeholder="Type text onto remote device…" autocomplete="off" />
-            <button type="submit" class="btn btn-primary">Type</button>
-          </form>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Thin Floating Liquid Glass 3-Tab Pill Tab Bar -->
-  <nav class="liquid-glass-dock" id="bottomGlassDock" data-active-tab="views" aria-label="View mode">
-    <div class="liquid-glass-thumb"></div>
-    <button type="button" data-main-tab="views" class="active">VIEWS</button>
-    <button type="button" data-main-tab="draw">DRAW</button>
-    <button type="button" data-main-tab="remote">REMOTE</button>
+  <!-- Unified Morphing Liquid Glass Pill -> Antigravity Composer Card Dock -->
+  <nav class="liquid-glass-dock" id="bottomGlassDock" data-active-tab="views" data-composer="closed" aria-label="View mode">
+    <div class="dock-composer-wrap" id="dockComposerWrap">
+      <div class="dock-composer-inner">
+        <form class="dock-composer-form" id="dockComposerForm">
+          <input type="text" id="dockComposerInput" name="composerText" placeholder="Type onto remote device…" autocomplete="off" />
+          <button type="submit" id="dockComposerSendBtn" class="dock-send-circle" aria-label="Submit" title="Submit">
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 14V4" />
+              <path d="M4.8 8.2L9 4L13.2 8.2" />
+            </svg>
+          </button>
+        </form>
+      </div>
+    </div>
+    <div class="dock-bar-row">
+      <div class="dock-tabs-track">
+        <div class="liquid-glass-thumb"></div>
+        <button type="button" data-main-tab="views" class="active">VIEWS</button>
+        <button type="button" data-main-tab="draw">DRAW</button>
+        <button type="button" data-main-tab="remote">REMOTE</button>
+      </div>
+      <div class="dock-compose-slot">
+        <button type="button" id="dockComposerToggleBtn" class="dock-compose-trigger" aria-label="Open composer" title="Type or send note">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.2" y="4.2" width="13.6" height="9.6" rx="2.1" />
+            <path d="M5.2 7.4H5.3M7.7 7.4H7.8M10.2 7.4H10.3M12.7 7.4H12.8" stroke-width="2" />
+            <path d="M5.6 10.8H12.4" />
+          </svg>
+        </button>
+      </div>
+    </div>
   </nav>
 
   <div id="toast" class="toast"></div>
@@ -2870,6 +3083,9 @@
             applySyncedServerThemePayload(data);
           } else if (data.type === "remote_devices_changed") {
             refreshRemoteDevices();
+          } else if (data.type === "ui_html_updated") {
+            try { sessionStorage.setItem("human_review_restore_tab", appState.mainTab || "views"); } catch (_) {}
+            window.location.reload();
           }
         } catch (_) {}
       };
@@ -3000,8 +3216,73 @@
     // Bottom Liquid Glass Pill Tab Bar & Sliding DRAW Canvas
     // ========================================================================
 
+    function syncDockComposerPlaceholder() {
+      const inp = document.getElementById("dockComposerInput");
+      if (!inp) return;
+      inp.placeholder = appState.mainTab === "draw"
+        ? "Send sketch note…"
+        : "Type onto remote device…";
+    }
+
+    function setDockComposerOpen(open) {
+      const dock = document.getElementById("bottomGlassDock");
+      const inp = document.getElementById("dockComposerInput");
+      if (!dock) return;
+      const allowOpen = Boolean(open) && (appState.mainTab === "draw" || appState.mainTab === "remote");
+      dock.dataset.composer = allowOpen ? "open" : "closed";
+      syncDockComposerPlaceholder();
+      if (allowOpen && inp) {
+        requestAnimationFrame(() => inp.focus());
+      } else if (inp && document.activeElement === inp) {
+        inp.blur();
+      }
+    }
+
+    function fitRemoteStage() {
+      const header = document.querySelector("header.app-header");
+      if (header) {
+        const hh = Math.round(header.getBoundingClientRect().height);
+        if (hh > 20) document.documentElement.style.setProperty("--header-h", `${hh}px`);
+      }
+      const shell = document.getElementById("remoteStageShell");
+      const stage = document.getElementById("remoteStage");
+      if (!shell || !stage) return;
+      const shellW = shell.clientWidth;
+      const shellH = shell.clientHeight;
+      if (shellW <= 20 || shellH <= 20) return;
+
+      const aspect = appState.remoteAspect || (1344 / 2992);
+      const railReserve = 40;
+      const fullHeightWidth = Math.round(shellH * aspect);
+      const useOverlayRail = (fullHeightWidth + railReserve) > shellW;
+      shell.dataset.railOverlay = useOverlayRail ? "true" : "false";
+
+      const availW = useOverlayRail ? shellW : Math.max(120, shellW - railReserve);
+      let fitH = shellH;
+      let fitW = Math.round(fitH * aspect);
+      if (fitW > availW) {
+        fitW = availW;
+        fitH = Math.round(fitW / aspect);
+      }
+      stage.style.width = `${Math.max(120, fitW)}px`;
+      stage.style.height = `${Math.max(180, fitH)}px`;
+    }
+
+    function updateRemoteStreamAspect(w, h) {
+      if (!w || !h || w <= 0 || h <= 0) return;
+      const ratio = w / h;
+      if (!Number.isFinite(ratio) || ratio < 0.2 || ratio > 3.5) return;
+      if (!appState.remoteAspect || Math.abs(appState.remoteAspect - ratio) > 0.002) {
+        appState.remoteAspect = ratio;
+        const stage = document.getElementById("remoteStage");
+        if (stage) stage.style.setProperty("--remote-aspect", `${w} / ${h}`);
+        fitRemoteStage();
+      }
+    }
+
     function setMainTab(tab) {
       appState.mainTab = (tab === "draw" || tab === "remote") ? tab : "views";
+      document.documentElement.dataset.mainTab = appState.mainTab;
       const track = document.getElementById("viewportTrack");
       const dock = document.getElementById("bottomGlassDock");
       const navRow = document.getElementById("viewsNavRow");
@@ -3012,8 +3293,14 @@
         btn.classList.toggle("active", btn.dataset.mainTab === appState.mainTab);
       });
       navRow.style.display = appState.mainTab === "views" ? "flex" : "none";
+      if (appState.mainTab === "views") {
+        setDockComposerOpen(false);
+      } else {
+        syncDockComposerPlaceholder();
+      }
       window.scrollTo({ top: 0, behavior: "instant" });
       if (appState.mainTab === "remote") {
+        requestAnimationFrame(() => fitRemoteStage());
         refreshRemoteDevices(true);
       } else {
         stopActiveRemoteStreams();
@@ -3023,6 +3310,21 @@
     document.getElementById("bottomGlassDock").querySelectorAll("button[data-main-tab]").forEach(btn => {
       btn.addEventListener("click", () => setMainTab(btn.dataset.mainTab));
     });
+
+    document.getElementById("dockComposerToggleBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const dock = document.getElementById("bottomGlassDock");
+      setDockComposerOpen(dock.dataset.composer !== "open");
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      const remoteResizeObs = new ResizeObserver(() => fitRemoteStage());
+      const shellEl = document.getElementById("remoteStageShell");
+      const headerEl = document.querySelector("header.app-header");
+      if (shellEl) remoteResizeObs.observe(shellEl);
+      if (headerEl) remoteResizeObs.observe(headerEl);
+    }
+    window.addEventListener("resize", fitRemoteStage);
 
     const DRAW_COLORS = ["#C4F82A", "#FF5E5B", "#38BDF8", "#F8FAFC", "#A78BFA", "#F59E0B"];
 
@@ -3307,12 +3609,9 @@
       }
     }
 
-    document.getElementById("drawCommentForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const inp = e.target.querySelector('input[name="comment"]');
-      const text = inp.value.trim();
+    async function submitDrawSketchNote(rawText) {
+      const text = (rawText || "").trim();
       if (!text) return;
-      inp.value = "";
       const annotatedImageDataUrl = await rasterizeDrawCanvasDataUrl();
       if (!appState.liveServer) {
         showToast("Saved sketch note locally");
@@ -3335,7 +3634,7 @@
         appState.comments["_draw"].push(data.comment);
         renderThreadForStep("_draw");
       }
-    });
+    }
 
     const colorTrigger = document.getElementById("activeColorTrigger");
     const colorPopover = document.getElementById("colorPalette");
@@ -3363,6 +3662,11 @@
       if (!drawShapeWrap.contains(e.target)) drawShapePopover.classList.remove("open");
       if (!drawLayerWrap.contains(e.target)) drawLayerPopover.classList.remove("open");
       if (!cogWrap.contains(e.target)) cogDrawer.classList.remove("open");
+      const dock = document.getElementById("bottomGlassDock");
+      const dockInp = document.getElementById("dockComposerInput");
+      if (dock && dock.dataset.composer === "open" && !dock.contains(e.target) && (!dockInp || !dockInp.value.trim())) {
+        setDockComposerOpen(false);
+      }
     });
 
     window.addEventListener("keydown", (e) => {
@@ -3372,6 +3676,7 @@
         drawShapePopover.classList.remove("open");
         drawLayerPopover.classList.remove("open");
         cogDrawer.classList.remove("open");
+        setDockComposerOpen(false);
       }
     });
 
@@ -3642,6 +3947,7 @@
           if (canvasEl.width !== frame.displayWidth || canvasEl.height !== frame.displayHeight) {
             canvasEl.width = frame.displayWidth;
             canvasEl.height = frame.displayHeight;
+            updateRemoteStreamAspect(frame.displayWidth, frame.displayHeight);
           }
           ctx.drawImage(frame, 0, 0, canvasEl.width, canvasEl.height);
           frame.close();
@@ -3800,6 +4106,7 @@
         const nextSrc = `api/remote/usb-screenshot/${encodeURIComponent(serial)}?t=${Date.now()}`;
         const pre = new Image();
         pre.onload = () => {
+          updateRemoteStreamAspect(pre.naturalWidth, pre.naturalHeight);
           img.src = nextSrc;
           img.classList.add("visible");
           setRemoteOverlay("");
@@ -3883,6 +4190,8 @@
           const { createDeviceStream } = await limrunModulePromise;
           const videoEl = document.getElementById("limrunVideo");
           const audioEl = document.getElementById("limrunAudio");
+          videoEl.onloadedmetadata = () => updateRemoteStreamAspect(videoEl.videoWidth, videoEl.videoHeight);
+          videoEl.onresize = () => updateRemoteStreamAspect(videoEl.videoWidth, videoEl.videoHeight);
           const stream = createDeviceStream({
             url: inst.endpointWebSocketUrl,
             token: inst.streamToken,
@@ -4008,12 +4317,8 @@
         });
       });
 
-      document.getElementById("remoteTextForm").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const inp = e.target.querySelector('input[name="text"]');
-        const txt = inp.value;
+      async function submitRemoteDeviceText(txt) {
         if (!txt) return;
-        inp.value = "";
         const target = allRemoteTargets().find(t => t.key === appState.selectedRemoteKey);
         if (!target) return;
         if (target.kind === "limrun" && activeLimrunStream) {
@@ -4028,6 +4333,20 @@
               body: JSON.stringify({ kind: "text", text: txt })
             });
           }
+        }
+      }
+
+      document.getElementById("dockComposerForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inp = document.getElementById("dockComposerInput");
+        const raw = inp ? inp.value : "";
+        if (inp) inp.value = "";
+        setDockComposerOpen(false);
+        if (!raw) return;
+        if (appState.mainTab === "remote") {
+          await submitRemoteDeviceText(raw);
+        } else if (appState.mainTab === "draw") {
+          await submitDrawSketchNote(raw);
         }
       });
 
@@ -4202,6 +4521,15 @@
       if (appState.liveServer) {
         connectLiveSse();
       }
+      try {
+        const restoredTab = sessionStorage.getItem("human_review_restore_tab");
+        if (restoredTab) {
+          sessionStorage.removeItem("human_review_restore_tab");
+          if (restoredTab === "draw" || restoredTab === "remote") {
+            setMainTab(restoredTab);
+          }
+        }
+      } catch (_) {}
     }
 
     bootstrap();

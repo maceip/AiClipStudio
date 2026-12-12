@@ -28,9 +28,9 @@ class RyanToastQualityProbeLiveTest {
     val clipId = "clip_buttered_toast_proof"
     val ttsDir = File(context.filesDir, "tts")
     val wav = ttsDir.listFiles { f ->
-      f.name.startsWith("neural_${clipId}__proof_3_") && f.name.endsWith(".wav")
+      f.name.startsWith("neural_${clipId}__proof_1_") && f.name.endsWith(".wav")
     }?.maxByOrNull { it.lastModified() }
-    require(wav != null && wav.isFile) { "Missing real synthesized beat-3 wav" }
+    require(wav != null && wav.isFile) { "Missing real synthesized beat-1 wav" }
 
     val profileDir = File(context.filesDir, "enrollments/avatar/creator_default")
     val outDir = File(context.cacheDir, "quality_probe_ref_drive").apply { deleteRecursively(); mkdirs() }

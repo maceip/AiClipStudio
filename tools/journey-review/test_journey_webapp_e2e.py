@@ -288,17 +288,20 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             page.wait_for_timeout(120)
             assert page.evaluate("document.documentElement.dataset.theme") == "dark"
 
-            # 3. Verify 3-tab Liquid Glass bottom bar (VIEWS · DRAW · REMOTE) & vendored @limrun/ui core module
+            # 3. Verify unified morphing Liquid Glass dock (VIEWS · DRAW · REMOTE + ⌨) & vendored @limrun/ui core
+            assert page.locator("#remoteTextForm").count() == 0, "Detached #remoteTextForm must be merged into #bottomGlassDock"
+            assert page.locator("#drawCommentForm").count() == 0, "Detached #drawCommentForm must be merged into #bottomGlassDock"
             tabs = page.evaluate(
                 "Array.from(document.querySelectorAll('#bottomGlassDock button[data-main-tab]')).map(b => b.textContent.trim())"
             )
             assert tabs == ["VIEWS", "DRAW", "REMOTE"]
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
             has_limrun_fn = page.evaluate(
                 "import('./vendor/limrun-core.mjs').then(m => typeof m.createDeviceStream === 'function')"
             )
             assert has_limrun_fn is True
 
-            # Slide to REMOTE tab & verify real connected USB phone stream (or fallback) + LimRun + Cloud availability
+            # Slide to REMOTE tab & verify expanded zero-pillarbox feed + unified morphing composer enter/exit
             page.locator('#bottomGlassDock button[data-main-tab="remote"]').click()
             page.wait_for_timeout(500)
             assert page.evaluate("document.getElementById('viewportTrack').classList.contains('tab-remote')")
@@ -326,6 +329,76 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
                         break
                     page.wait_for_timeout(300)
                 assert got_live_frame, "Expected real live frame rendered from connected physical USB Android phone!"
+
+                stage_metrics = page.evaluate(
+                    """() => {
+                        const st = document.getElementById('remoteStage').getBoundingClientRect();
+                        const rail = document.getElementById('remoteToolbar').getBoundingClientRect();
+                        const dock = document.getElementById('bottomGlassDock').getBoundingClientRect();
+                        const c = document.getElementById('usbMirrorCanvas');
+                        const img = document.getElementById('usbFallbackImg');
+                        const streamAspect = (c.classList.contains('visible') && c.width > 0)
+                          ? (c.width / c.height)
+                          : ((img.naturalWidth || 1344) / (img.naturalHeight || 2992));
+                        return {
+                          stageW: st.width,
+                          stageH: st.height,
+                          stageAspect: st.width / st.height,
+                          streamAspect,
+                          railConsumesVerticalBelow: rail.top >= st.bottom - 4,
+                          dockRestH: dock.height,
+                        };
+                    }"""
+                )
+                assert stage_metrics["stageH"] >= 660, f"REMOTE feed must expand vertically (>=660px in 860px pane): {stage_metrics}"
+                assert abs(stage_metrics["stageAspect"] - stage_metrics["streamAspect"]) < 0.025, (
+                    f"REMOTE stage must match stream aspect 1:1 with zero black pillarbox bars: {stage_metrics}"
+                )
+                assert not stage_metrics["railConsumesVerticalBelow"], (
+                    f"Hardware key rail must dock vertically beside/over stage, taking 0 vertical space: {stage_metrics}"
+                )
+                assert stage_metrics["dockRestH"] <= 38, f"Dock at rest must be a slim pill (<=38px): {stage_metrics}"
+
+            # Test Morphing Pill -> Antigravity-style Composer Card on Enter (click ⌨) and Exit (Esc + Enter)
+            toggle_btn = page.locator("#dockComposerToggleBtn")
+            assert toggle_btn.is_visible()
+            toggle_btn.click()
+            page.wait_for_timeout(300)
+            open_metrics = page.evaluate(
+                """() => {
+                    const dock = document.getElementById('bottomGlassDock');
+                    const dr = dock.getBoundingClientRect();
+                    const sendBtn = document.getElementById('dockComposerSendBtn');
+                    const sendCs = getComputedStyle(sendBtn);
+                    const sr = sendBtn.getBoundingClientRect();
+                    return {
+                      state: dock.dataset.composer,
+                      width: dr.width,
+                      height: dr.height,
+                      focusedId: document.activeElement ? document.activeElement.id : '',
+                      sendRadius: sendCs.borderRadius,
+                      isCircleBtn: Math.abs(sr.width - sr.height) <= 1 && sr.width >= 24,
+                    };
+                }"""
+            )
+            assert open_metrics["state"] == "open", f"Expected composer morphed open: {open_metrics}"
+            assert open_metrics["width"] >= 400 and open_metrics["height"] >= 68, f"Expected expanded composer card: {open_metrics}"
+            assert open_metrics["focusedId"] == "dockComposerInput", f"Expected auto-focused composer input: {open_metrics}"
+            assert open_metrics["sendRadius"] == "50%" and open_metrics["isCircleBtn"], f"Expected circular send button: {open_metrics}"
+
+            # Exit via Escape collapses back into slim pill
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
+            assert page.evaluate("document.getElementById('bottomGlassDock').getBoundingClientRect().height") <= 38
+
+            # Enter again & submit empty/Enter collapses back cleanly
+            toggle_btn.click()
+            page.wait_for_timeout(260)
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "open"
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(300)
+            assert page.evaluate("document.getElementById('bottomGlassDock').dataset.composer") == "closed"
 
             ctx.close()
             browser.close()

@@ -1801,12 +1801,22 @@ async def background_live_watcher() -> None:
     last_kt_mtime = await asyncio.to_thread(latest_kotlin_mtime_ns)
     last_png_versions = await asyncio.to_thread(collect_preview_versions)
     last_agy_cfg_mtime = AGY_USER_CONFIG_PATH.stat().st_mtime_ns if AGY_USER_CONFIG_PATH.is_file() else 0
+    index_html_path = REVIEW_DIR / "index.html"
+    last_index_html_mtime = index_html_path.stat().st_mtime_ns if index_html_path.is_file() else 0
     pending_kt_change_since: float | None = None
 
     while True:
         await asyncio.sleep(1.2)
         try:
-            # 0a. Watch ~/.gemini/config/config.json for live Antigravity theme switches (read-only)
+            # 0a. Watch index.html for live UI updates so open sidecar panels hot-reload automatically
+            if index_html_path.is_file():
+                with contextlib.suppress(OSError):
+                    html_mtime = index_html_path.stat().st_mtime_ns
+                    if html_mtime > last_index_html_mtime:
+                        last_index_html_mtime = html_mtime
+                        await event_bus.publish("ui_html_updated", {"mtimeNs": html_mtime})
+
+            # 0b. Watch ~/.gemini/config/config.json for live Antigravity theme switches (read-only)
             if AGY_USER_CONFIG_PATH.is_file():
                 with contextlib.suppress(OSError):
                     cfg_mtime = AGY_USER_CONFIG_PATH.stat().st_mtime_ns
@@ -2255,6 +2265,8 @@ _watcher_task: asyncio.Task[None] | None = None
 
 
 def _write_plugin_runtime_info() -> None:
+    if not IS_SIDECAR_MODE:
+        return
     with contextlib.suppress(OSError):
         PLUGIN_RUNTIME_FILE.parent.mkdir(parents=True, exist_ok=True)
         PLUGIN_RUNTIME_FILE.write_text(
@@ -2336,7 +2348,11 @@ class CommentSubmitPayload(BaseModel):
 
 @app.get("/")
 async def serve_index() -> FileResponse:
-    return FileResponse(REVIEW_DIR / "index.html", media_type="text/html; charset=utf-8")
+    return FileResponse(
+        REVIEW_DIR / "index.html",
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/screens/{filename}")
@@ -2411,7 +2427,11 @@ async def serve_vendor_module(filename: str) -> FileResponse:
     target = VENDOR_DIR / filename
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Vendor asset not found")
-    return FileResponse(target, media_type="application/javascript; charset=utf-8")
+    return FileResponse(
+        target,
+        media_type="application/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/status")
