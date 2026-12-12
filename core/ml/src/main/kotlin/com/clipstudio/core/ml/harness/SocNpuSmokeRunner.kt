@@ -21,12 +21,24 @@ object SocNpuSmokeRunner {
 
   @JvmStatic
   fun main(args: Array<String>) {
-    val libDir = args.getOrNull(0) ?: "/data/local/tmp/clipstudio/lib64"
+    val rawLibDir = args.getOrNull(0) ?: "/data/local/tmp/clipstudio/lib64"
     val modelsRoot = args.getOrNull(1) ?: "/data/local/tmp/clipstudio/models"
     val cacheDir = File("/data/local/tmp/clipstudio/cache").apply { mkdirs() }
+    val socFamily = ModelHarnessRegistry.classifyDeviceSoc(
+      socManufacturer = Build.SOC_MANUFACTURER,
+      socModel = Build.SOC_MODEL,
+      hardware = Build.HARDWARE,
+      board = Build.BOARD,
+      device = Build.DEVICE,
+    )
+    val libDir = NpuDispatchDirectoryResolver.resolveFromLibDir(
+      sourceLibDir = File(rawLibDir),
+      stagingRoot = File(cacheDir, "npu_dispatch"),
+      socFamily = socFamily,
+    ) ?: rawLibDir
 
     println("=== SocNpuSmokeRunner ===")
-    println("Device: model=${Build.MODEL} socManufacturer=${Build.SOC_MANUFACTURER} socModel=${Build.SOC_MODEL} board=${Build.BOARD}")
+    println("Device: model=${Build.MODEL} socManufacturer=${Build.SOC_MANUFACTURER} socModel=${Build.SOC_MODEL} board=${Build.BOARD} socFamily=$socFamily")
     println("NativeLibDir: $libDir")
 
     // 1. Verify AOT Ditto & Ming TFLite subgraphs on hardware NPU via LiteRT CompiledModel(Accelerator.NPU)

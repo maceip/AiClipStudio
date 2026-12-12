@@ -89,25 +89,13 @@ class ModelHarnessRegistry @Inject constructor(
     hardware: String = Build.HARDWARE,
     device: String = Build.DEVICE,
     board: String = Build.BOARD,
-  ): DeviceSocFamily {
-    val combined = listOf(socManufacturer, socModel, hardware, device, board)
-      .joinToString(" ")
-      .lowercase(Locale.US)
-    return when {
-      combined.contains("tensor g6") ||
-        combined.contains("tensor_g6") ||
-        combined.contains("zumapro2") ||
-        combined.contains("laguna") ||
-        combined.contains("malibu") ||
-        (socManufacturer.equals("Google", ignoreCase = true) && combined.contains("g6")) ->
-        DeviceSocFamily.TENSOR_G6
-      combined.contains("mt6991") ||
-        combined.contains("dimensity 9400") ||
-        combined.contains("klimt") ->
-        DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991
-      else -> DeviceSocFamily.GENERIC_ARM64
-    }
-  }
+  ): DeviceSocFamily = classifyDeviceSoc(
+    socManufacturer = socManufacturer,
+    socModel = socModel,
+    hardware = hardware,
+    device = device,
+    board = board,
+  )
 
   /**
    * Resolves required on-device models for the detected SoC family using only curated Phase-1
@@ -402,7 +390,11 @@ class ModelHarnessRegistry @Inject constructor(
     val dirs = (socDirs + baseDirs)
       .distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
 
-    if (allowSocAot && slot.defaultAccelerator != com.clipstudio.core.model.AvatarAccelerator.CPU) {
+    val useSocAotForSlot = allowSocAot &&
+      slot.defaultAccelerator != com.clipstudio.core.model.AvatarAccelerator.CPU &&
+      !(socFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 && slot == DittoSubgraphSlot.DECODER_STITCH)
+
+    if (useSocAotForSlot) {
       val baseName = slot.fileName.removeSuffix(".tflite")
       val aotName = when (socFamily) {
         DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 -> "${baseName}_MediaTek_MT6991.tflite"
@@ -420,6 +412,32 @@ class ModelHarnessRegistry @Inject constructor(
     return baseDirs.distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
       .asSequence()
       .map { File(it, slot.fileName) }
+      .firstOrNull { it.isFile && it.length() > 0L && hasValidTfliteHeader(it) }
+  }
+
+  fun resolveMingSubgraphAotFile(
+    baseFileName: String,
+    baseDir: File,
+    socFamily: DeviceSocFamily = detectDeviceSocFamily(),
+  ): File? {
+    val stem = baseFileName.removeSuffix(".tflite")
+    val aotName = when (socFamily) {
+      DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991 -> "${stem}_MediaTek_MT6991.tflite"
+      DeviceSocFamily.TENSOR_G6 -> "${stem}_Google_Tensor_G6.tflite"
+      DeviceSocFamily.GENERIC_ARM64 -> return null
+    }
+    val dirs = buildList {
+      if (socFamily == DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991) {
+        add(resolveBundleDirectory(BUNDLE_MING_TTS_MT6991))
+        add(File(appModelsRoot(), BUNDLE_MING_TTS_MT6991))
+        add(File(sideloadModelsRoot(), BUNDLE_MING_TTS_MT6991))
+      }
+      add(baseDir)
+      add(resolveBundleDirectory(BUNDLE_MING_TTS))
+      add(File(sideloadModelsRoot(), BUNDLE_MING_TTS))
+    }.distinctBy { dir -> runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath } }
+    return dirs.asSequence()
+      .map { File(it, aotName) }
       .firstOrNull { it.isFile && it.length() > 0L && hasValidTfliteHeader(it) }
   }
 
@@ -453,6 +471,33 @@ class ModelHarnessRegistry @Inject constructor(
       "speaker_encoder.tflite",
       "tokenizer.json",
     )
+
+    fun classifyDeviceSoc(
+      socManufacturer: String = Build.SOC_MANUFACTURER,
+      socModel: String = Build.SOC_MODEL,
+      hardware: String = Build.HARDWARE,
+      device: String = Build.DEVICE,
+      board: String = Build.BOARD,
+    ): DeviceSocFamily {
+      val combined = listOf(socManufacturer, socModel, hardware, device, board)
+        .joinToString(" ")
+        .lowercase(Locale.US)
+      return when {
+        combined.contains("tensor g6") ||
+          combined.contains("tensor_g6") ||
+          combined.contains("zumapro2") ||
+          combined.contains("laguna") ||
+          combined.contains("malibu") ||
+          combined.contains("kodiak") ||
+          (socManufacturer.equals("Google", ignoreCase = true) && combined.contains("g6")) ->
+          DeviceSocFamily.TENSOR_G6
+        combined.contains("mt6991") ||
+          combined.contains("dimensity 9400") ||
+          combined.contains("klimt") ->
+          DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991
+        else -> DeviceSocFamily.GENERIC_ARM64
+      }
+    }
 
     fun hasValidTfliteHeader(file: File): Boolean {
       if (!file.isFile || file.length() < 8L) return false

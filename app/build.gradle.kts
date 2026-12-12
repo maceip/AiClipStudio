@@ -91,6 +91,9 @@ android {
       // Extract NPU dispatch libraries (libLiteRtDispatch_MediaTek.so / libLiteRtDispatch_GoogleTensor.so)
       // to nativeLibraryDir on disk so LiteRT-LM Backend.NPU(nativeLibraryDir) and DispatchLibraryDir find them.
       useLegacyPackaging = true
+      // Exclude on-device JIT compiler plugins so LiteRT-LM never JIT-recompiles CPU-only auxiliary
+      // subgraphs inside AOT .litertlm containers at runtime.
+      excludes += setOf("**/libLiteRtCompilerPlugin_*.so")
     }
   }
 

@@ -70,21 +70,10 @@ class LiteRtDittoAvatarHarness @Inject constructor(
   private val dispatcher = executor.asCoroutineDispatcher()
   private val mutex = Mutex()
   private val sharedEnv: Environment by lazy {
-    val libDir = runCatching { context.applicationInfo.nativeLibraryDir }.getOrNull()
-    val hasDispatchLib = !libDir.isNullOrBlank() && (
-      File(libDir, "libLiteRtDispatch_MediaTek.so").isFile ||
-        File(libDir, "libLiteRtDispatch_GoogleTensor.so").isFile
-      )
-    if (hasDispatchLib) {
-      runCatching {
-        Environment.create(
-          context,
-          mapOf(Environment.Option.DispatchLibraryDir to libDir!!),
-        )
-      }.getOrElse { Environment.create() }
-    } else {
-      Environment.create()
-    }
+    com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.createEnvironment(
+      context = context,
+      socFamily = harnessRegistry.detectDeviceSocFamily(),
+    )
   }
 
   private var enrollmentAppearance: SubgraphSession? = null

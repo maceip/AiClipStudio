@@ -148,10 +148,10 @@ class LiteRtLlmEngine @Inject constructor(
         if (socFamily == com.clipstudio.core.ml.harness.DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991) {
           add("gemma-4-E2B-it_MediaTek_MT6991.litertlm" to ("gemma-4-e2b-it-mediatek-mt6991-litertlm" to "Gemma 4 E2B IT (Dimensity MT6991 AOT)"))
         }
-        add("gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"))
         if (socFamily == com.clipstudio.core.ml.harness.DeviceSocFamily.TENSOR_G6) {
           add("gemma-4-E2B-it_Google_Tensor_G6.litertlm" to ("gemma-4-e2b-it-tensor-g6-litertlm" to "Gemma 4 E2B IT (Tensor G6 AOT)"))
         }
+        add("gemma-4-E2B-it.litertlm" to ("gemma-4-e2b-it-litertlm" to "Gemma 4 E2B IT (Studio Pro)"))
         add("Qwen3-0.6B.litertlm" to ("qwen3-0.6b-litertlm" to "Qwen3 0.6B (Fast Rewriter)"))
         add("Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm" to ("qwen3-0.6b-wi4b32-litertlm" to "Qwen3 0.6B (Compact)"))
       }
@@ -300,7 +300,13 @@ class LiteRtLlmEngine @Inject constructor(
   private fun mapBackend(backend: LlmBackend): Backend = when (backend) {
     LlmBackend.CPU -> Backend.CPU()
     LlmBackend.GPU -> Backend.GPU()
-    LlmBackend.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
+    LlmBackend.NPU -> {
+      val isolatedDispatchDir = com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.resolve(
+        context = context,
+        socFamily = harnessRegistry.detectDeviceSocFamily(),
+      ) ?: context.applicationInfo.nativeLibraryDir
+      Backend.NPU(nativeLibraryDir = isolatedDispatchDir)
+    }
   }
 
   override fun streamCompletion(

@@ -603,4 +603,95 @@ class ModelDownloadQuotaAndManifestTest {
       server.stop(0)
     }
   }
+
+  @Test
+  fun npuDispatchDirectoryResolverIsolatesSingleVendorAndMt6991SubgraphsResolveCleanly() {
+    val context = ApplicationProvider.getApplicationContext<Application>()
+    val fakeNativeLibDir = File(context.cacheDir, "fake_native_lib").apply {
+      deleteRecursively()
+      mkdirs()
+    }
+    File(fakeNativeLibDir, "libLiteRtDispatch_MediaTek.so").writeBytes(ByteArray(64) { 0x11 })
+    File(fakeNativeLibDir, "libLiteRtDispatch_GoogleTensor.so").writeBytes(ByteArray(64) { 0x22 })
+    File(fakeNativeLibDir, "libLiteRtCompilerPlugin_MediaTek.so").writeBytes(ByteArray(64) { 0x33 })
+    File(fakeNativeLibDir, "libLiteRtCompilerPlugin_GoogleTensor.so").writeBytes(ByteArray(64) { 0x44 })
+
+    val staging = File(context.cacheDir, "npu_dispatch_test").apply { deleteRecursively() }
+
+    val mtkDir = com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.resolveFromLibDir(
+      sourceLibDir = fakeNativeLibDir,
+      stagingRoot = staging,
+      socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,
+    )
+    assertNotNull(mtkDir)
+    assertEquals(
+      listOf("libLiteRtDispatch_MediaTek.so"),
+      File(mtkDir!!).listFiles()?.map { it.name }?.sorted(),
+    )
+
+    val g6Dir = com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.resolveFromLibDir(
+      sourceLibDir = fakeNativeLibDir,
+      stagingRoot = staging,
+      socFamily = DeviceSocFamily.TENSOR_G6,
+    )
+    assertNotNull(g6Dir)
+    assertEquals(
+      listOf("libLiteRtDispatch_GoogleTensor.so"),
+      File(g6Dir!!).listFiles()?.map { it.name }?.sorted(),
+    )
+
+    assertEquals(
+      null,
+      com.clipstudio.core.ml.harness.NpuDispatchDirectoryResolver.resolveFromLibDir(
+        sourceLibDir = fakeNativeLibDir,
+        stagingRoot = staging,
+        socFamily = DeviceSocFamily.GENERIC_ARM64,
+      ),
+    )
+
+    // Verify Ditto + Ming MT6991 subgraph resolution (APPEARANCE_EXTRACTOR uses MT6991 AOT; DECODER_STITCH stays GPU FP32 base)
+    val tfl3Header = byteArrayOf(0x1C, 0x00, 0x00, 0x00, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte(), 0x01)
+    File(context.filesDir, "models").deleteRecursively()
+    val dittoBaseDir = File(context.filesDir, "models/${ModelHarnessRegistry.BUNDLE_DITTO_LITERT}").apply { mkdirs() }
+    val dittoMtkDir = File(context.filesDir, "models/${ModelHarnessRegistry.BUNDLE_DITTO_LITERT_MT6991}").apply { mkdirs() }
+    val mingBaseDir = File(context.filesDir, "models/${ModelHarnessRegistry.BUNDLE_MING_TTS}").apply { mkdirs() }
+    val mingMtkDir = File(context.filesDir, "models/${ModelHarnessRegistry.BUNDLE_MING_TTS_MT6991}").apply { mkdirs() }
+
+    val baseAppearance = File(dittoBaseDir, "appearance_extractor.tflite").apply { writeBytes(tfl3Header) }
+    val mtkAppearance = File(dittoMtkDir, "appearance_extractor_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
+    val baseDecoder = File(dittoBaseDir, "decoder_stitch.tflite").apply { writeBytes(tfl3Header) }
+    File(dittoMtkDir, "decoder_stitch_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
+    val mtkMingSpk = File(mingMtkDir, "spk_wav44k_fp32_MediaTek_MT6991.tflite").apply { writeBytes(tfl3Header) }
+
+    val registry = ModelHarnessRegistry(context, PlayAiPackDeliveryManager(context))
+    assertEquals(
+      mtkAppearance.canonicalPath,
+      registry.resolveDittoSubgraphFile(
+        slot = DittoSubgraphSlot.APPEARANCE_EXTRACTOR,
+        socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,
+      )?.canonicalPath,
+    )
+    assertEquals(
+      baseAppearance.canonicalPath,
+      registry.resolveDittoSubgraphFile(
+        slot = DittoSubgraphSlot.APPEARANCE_EXTRACTOR,
+        socFamily = DeviceSocFamily.GENERIC_ARM64,
+      )?.canonicalPath,
+    )
+    assertEquals(
+      baseDecoder.canonicalPath,
+      registry.resolveDittoSubgraphFile(
+        slot = DittoSubgraphSlot.DECODER_STITCH,
+        socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,
+      )?.canonicalPath,
+    )
+    assertEquals(
+      mtkMingSpk.canonicalPath,
+      registry.resolveMingSubgraphAotFile(
+        baseFileName = "spk_wav44k_fp32.tflite",
+        baseDir = mingBaseDir,
+        socFamily = DeviceSocFamily.MEDIATEK_DIMENSITY_MT6991,
+      )?.canonicalPath,
+    )
+  }
 }
