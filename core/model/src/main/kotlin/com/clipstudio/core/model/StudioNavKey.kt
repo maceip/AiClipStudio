@@ -25,6 +25,14 @@ sealed interface StudioNavKey : NavKey {
   @Serializable
   data class Editor(val clipId: String) : StudioNavKey
 
+  /** The First render section, entries 016 to 025. */
+  @Serializable
+  data class FirstRender(val clipId: String) : StudioNavKey
+
+  /** The Speech editing section, entries 026 to 035. */
+  @Serializable
+  data class SpeechEditing(val clipId: String) : StudioNavKey
+
   @Serializable
   data class VoiceRecord(val clipId: String) : StudioNavKey
 

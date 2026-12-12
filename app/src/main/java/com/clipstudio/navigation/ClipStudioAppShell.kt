@@ -73,6 +73,8 @@ import com.clipstudio.core.designsystem.theme.studioColors
 import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.ReturnRequest
 import com.clipstudio.core.model.StudioNavKey
+import com.clipstudio.feature.editor.FirstRenderHost
+import com.clipstudio.feature.editor.SpeechEditingHost
 import com.clipstudio.feature.editor.AvatarPreviewScreen
 import com.clipstudio.feature.editor.BrollLibraryScreen
 import com.clipstudio.feature.editor.CloneStudioScreen
@@ -138,6 +140,8 @@ internal fun computeStudioPaneDirective(
 
 internal fun isSubScreenKey(key: NavKey?): Boolean = when (key) {
   is StudioNavKey.Editor,
+  is StudioNavKey.FirstRender,
+  is StudioNavKey.SpeechEditing,
   is StudioNavKey.VoiceRecord,
   is StudioNavKey.AvatarPreview,
   is StudioNavKey.BrollLibrary,
@@ -482,6 +486,14 @@ fun ClipStudioAppShell() {
                     onOpenCloneStudio = { tab -> navController.push(StudioNavKey.CloneStudio(tab)) },
                   )
                 }
+              }
+
+              entry<StudioNavKey.FirstRender> { key ->
+                FirstRenderHost(clipId = key.clipId)
+              }
+
+              entry<StudioNavKey.SpeechEditing> { key ->
+                SpeechEditingHost(clipId = key.clipId)
               }
 
               entry<StudioNavKey.VoiceRecord>(
