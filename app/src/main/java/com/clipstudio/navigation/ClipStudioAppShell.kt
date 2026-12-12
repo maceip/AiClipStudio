@@ -8,10 +8,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
@@ -609,18 +611,27 @@ fun ClipStudioAppShell() {
         Row(
           modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .semantics { testTagsAsResourceId = true },
         ) {
           StudioLiquidGlassRail(
-            destinations = expandedDestinations,
-            selectedId = navController.activeTopLevel.name,
+            destinations = compactDestinations,
+            selectedId = selectedCompactId,
             onSelect = { selectedId ->
-              val target = TopLevelDestination.entries.firstOrNull { it.name == selectedId }
-                ?: TopLevelDestination.LIBRARY
-              navController.switchTopLevel(
-                target = target.key,
-                expandedWindow = true,
-              )
+              when (selectedId) {
+                "SPARK" -> navController.switchTopLevel(
+                  target = StudioNavKey.Library,
+                  expandedWindow = true,
+                )
+                "CLONES" -> navController.switchTopLevel(
+                  target = StudioNavKey.CloneStudio(),
+                  expandedWindow = true,
+                )
+                "RENDER" -> navController.switchTopLevel(
+                  target = StudioNavKey.RenderQueue,
+                  expandedWindow = true,
+                )
+              }
             },
             backdrop = contentBackdrop,
           )

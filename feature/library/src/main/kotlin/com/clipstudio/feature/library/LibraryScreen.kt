@@ -431,6 +431,7 @@ fun LibraryDetailPlaceholder(onStartSpark: () -> Unit) {
       Text(
         text = "Select a clip to edit",
         style = MaterialTheme.typography.headlineSmall,
+        color = MaterialTheme.colorScheme.onSurface,
       )
       Text(
         text = "Open a saved story or generate a new 4-beat script on device.",
