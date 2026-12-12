@@ -195,53 +195,27 @@ class LowerThirdBitmapOverlay(
     val contentRight = w - padX
     val availableWidth = (contentRight - contentLeft).coerceAtLeast(120f)
 
-    // Top row: Chartreuse deskTag pill + beat role + counter
-    val pillTextSize = (h * 0.145f).coerceIn(18f, 30f)
-    val pillTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = DARK_INK_ARGB
-      textSize = pillTextSize
+    // Top row: clean borderless chartreuse metadata line (zero pills or boxes)
+    val metaTextSize = (h * 0.145f).coerceIn(18f, 30f)
+    val metaTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = accentColorArgb
+      textSize = metaTextSize
       typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-      letterSpacing = 0.06f
+      letterSpacing = 0.08f
     }
     val resolvedDesk = deskTag.ifBlank { "STUDIO" }.uppercase(Locale.US)
-    val pillPadH = pillTextSize * 0.72f
-    val pillHeight = pillTextSize * 1.72f
-    val maxPillWidth = availableWidth * 0.48f
-    val ellipsizedDesk = TextUtils.ellipsize(
-      resolvedDesk,
-      pillTextPaint,
-      (maxPillWidth - pillPadH * 2f).coerceAtLeast(48f),
+    val roleSuffix = if (window != null) " · ${window.beatIndex + 1}/${windows.size}" else ""
+    val ellipsizedMeta = TextUtils.ellipsize(
+      "$resolvedDesk$roleSuffix",
+      metaTextPaint,
+      availableWidth,
       TextUtils.TruncateAt.END,
     ).toString()
-    val deskTextWidth = pillTextPaint.measureText(ellipsizedDesk)
-    val pillRect = RectF(
-      contentLeft,
-      padY,
-      contentLeft + deskTextWidth + pillPadH * 2f,
-      padY + pillHeight,
-    )
-    canvas.drawRoundRect(pillRect, pillHeight * 0.28f, pillHeight * 0.28f, accentPaint)
-    val deskMetrics = pillTextPaint.fontMetrics
-    val deskBaseline = pillRect.centerY() - (deskMetrics.ascent + deskMetrics.descent) / 2f
-    canvas.drawText(ellipsizedDesk, pillRect.left + pillPadH, deskBaseline, pillTextPaint)
-
-    // Beat role tag beside desk pill
-    val roleLabel = if (window != null) {
-      "${window.beatIndex + 1}/${windows.size}"
-    } else {
-      ""
-    }
-    val rolePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = LIGHT_CHARTREUSE_ARGB
-      textSize = pillTextSize * 0.92f
-      typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-    }
-    val roleLeft = pillRect.right + padX * 0.55f
-    val roleMaxW = (contentRight - roleLeft).coerceAtLeast(40f)
-    val ellipsizedRole = TextUtils.ellipsize(roleLabel, rolePaint, roleMaxW, TextUtils.TruncateAt.END).toString()
-    val roleMetrics = rolePaint.fontMetrics
-    val roleBaseline = pillRect.centerY() - (roleMetrics.ascent + roleMetrics.descent) / 2f
-    canvas.drawText(ellipsizedRole, roleLeft, roleBaseline, rolePaint)
+    val metaMetrics = metaTextPaint.fontMetrics
+    val metaTop = padY
+    val metaBaseline = metaTop - metaMetrics.ascent
+    canvas.drawText(ellipsizedMeta, contentLeft, metaBaseline, metaTextPaint)
+    val metaBottom = metaBaseline + metaMetrics.descent
 
     // Headline row
     val headlineText = window?.beat?.headline?.takeIf { it.isNotBlank() }
@@ -259,7 +233,7 @@ class LowerThirdBitmapOverlay(
       TextUtils.TruncateAt.END,
     ).toString()
     val headlineMetrics = headlinePaint.fontMetrics
-    val headlineY = pillRect.bottom + (h * 0.085f) - headlineMetrics.ascent
+    val headlineY = metaBottom + (h * 0.085f) - headlineMetrics.ascent
     canvas.drawText(ellipsizedHeadline, contentLeft, headlineY, headlinePaint)
 
     // Bottom sub-caption row (narration cue / project title) — omitted when auto-captions are off (FP-06)

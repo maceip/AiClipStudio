@@ -25,7 +25,7 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.audio.ming.Accelerators
 import com.clipstudio.core.ml.audio.ming.Backend
@@ -2127,11 +2127,9 @@ object XiaomiPipelineRunner {
       }
     }
 
-    // Encode AAC audio with 1024-sample priming compensation (23.2 ms) so plosives align tighter to lips
-    val primeSkip = minOf(1024, pcm44k.size / 4)
-    val alignedLen = (pcm44k.size - primeSkip).coerceAtLeast(1)
-    val pcm16 = ShortArray(alignedLen) { i ->
-      (pcm44k[i + primeSkip].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+    val primeShiftUs = (1024L * 1_000_000L) / HostMath.SAMPLE_RATE // +23.2 ms video offset matches AAC-LC priming without clipping initial syllable
+    val pcm16 = ShortArray(pcm44k.size) { i ->
+      (pcm44k[i].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
     }
     var aCursor = 0
     val samplesPerChunk = 1024
@@ -2207,21 +2205,22 @@ object XiaomiPipelineRunner {
     val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C4F82A") }
     val waveDimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(75, 196, 248, 42) }
     val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(36, 255, 255, 255) }
+    val (regularTf, boldTf) = loadStudioTypefaces()
     val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#C4F82A")
       textSize = 44f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      typeface = boldTf
     }
     val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#E3E9E5")
       textSize = 44f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+      typeface = regularTf
     }
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#8F99A0")
       textSize = 28f
       letterSpacing = 0.08f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      typeface = boldTf
     }
 
     val dstSide = 880
@@ -2337,7 +2336,7 @@ object XiaomiPipelineRunner {
             ssb.append(words[wIdx])
             if (wIdx == activeWordIdx) {
               ssb.setSpan(ForegroundColorSpan(Color.parseColor("#C4F82A")), wStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-              ssb.setSpan(StyleSpan(Typeface.BOLD), wStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+              ssb.setSpan(TypefaceSpan(boldTf), wStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
           }
           val layout = StaticLayout.Builder.obtain(ssb, 0, ssb.length, captionPaint, width - 200)
@@ -2367,17 +2366,20 @@ object XiaomiPipelineRunner {
               ?: error("MediaCodec returned null input Image for COLOR_FormatYUV420Flexible")
             writeArgbToYuvImage(argbBuf, width, height, image)
             image.close()
-            val ptsUs = (i.toLong() * 1_000_000L) / fps
+            val ptsUs = (i.toLong() * 1_000_000L) / fps + primeShiftUs
             vCodec.queueInputBuffer(inIdx, 0, width * height * 3 / 2, ptsUs, 0)
             queued = true
           }
           drainEncoder(vCodec, isVideo = true, endOfStream = false)
         }
+        if ((i + 1) % 200 == 0 || i == frameFiles.lastIndex) {
+          println("  [V2 MP4] encoded ${i + 1}/${frameFiles.size} frames")
+        }
       }
       while (true) {
         val inIdx = vCodec.dequeueInputBuffer(10_000L)
         if (inIdx >= 0) {
-          val ptsUs = (frameFiles.size.toLong() * 1_000_000L) / fps
+          val ptsUs = (frameFiles.size.toLong() * 1_000_000L) / fps + primeShiftUs
           vCodec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
           break
         }
@@ -2595,6 +2597,7 @@ object XiaomiPipelineRunner {
     }
 
     // Encode all audio samples first (buffered until both tracks register, or interleaved once started)
+    val primeShiftUs = (1024L * 1_000_000L) / HostMath.SAMPLE_RATE
     val pcm16 = ShortArray(pcm44k.size) { i ->
       (pcm44k[i].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
     }
@@ -2657,20 +2660,21 @@ object XiaomiPipelineRunner {
     val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     val accentLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C4F82A") }
     val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(40, 255, 255, 255) }
+    val (regularTf, boldTf) = loadStudioTypefaces()
     val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#C4F82A")
       textSize = 46f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      typeface = boldTf
     }
     val captionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#F4F7F5")
       textSize = 42f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+      typeface = regularTf
     }
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#9BA3A9")
       textSize = 30f
-      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      typeface = boldTf
     }
     val enhancedBmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
     val src256 = IntArray(256 * 256)
@@ -2740,17 +2744,20 @@ object XiaomiPipelineRunner {
               ?: error("MediaCodec returned null input Image for COLOR_FormatYUV420Flexible")
             writeArgbToYuvImage(argbBuf, width, height, image)
             image.close()
-            val ptsUs = (i.toLong() * 1_000_000L) / fps
+            val ptsUs = (i.toLong() * 1_000_000L) / fps + primeShiftUs
             vCodec.queueInputBuffer(inIdx, 0, width * height * 3 / 2, ptsUs, 0)
             queued = true
           }
           drainEncoder(vCodec, isVideo = true, endOfStream = false)
         }
+        if ((i + 1) % 200 == 0 || i == frameFiles.lastIndex) {
+          println("  [V2 MP4] encoded ${i + 1}/${frameFiles.size} frames")
+        }
       }
       while (true) {
         val inIdx = vCodec.dequeueInputBuffer(10_000L)
         if (inIdx >= 0) {
-          val ptsUs = (frameFiles.size.toLong() * 1_000_000L) / fps
+          val ptsUs = (frameFiles.size.toLong() * 1_000_000L) / fps + primeShiftUs
           vCodec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
           break
         }
@@ -2866,6 +2873,37 @@ object XiaomiPipelineRunner {
     }
   }
 
+  private fun loadStudioTypefaces(): Pair<Typeface, Typeface> {
+    runCatching {
+      Typeface::class.java.getMethod("loadPreinstalledSystemFontMap").invoke(null)
+    }
+    val vfCandidates = listOf(
+      File("/system/fonts/RobotoFlex-Regular.ttf"),
+      File("/system/fonts/Roboto-Regular.ttf"),
+      File("/product/fonts/MiSansLatinVF.ttf"),
+    )
+    for (vf in vfCandidates) {
+      if (vf.isFile) {
+        val built = runCatching {
+          val reg = Typeface.Builder(vf).setFontVariationSettings("'wght' 450").build()
+          val bold = Typeface.Builder(vf).setFontVariationSettings("'wght' 700").build()
+          if (reg != null && bold != null) reg to bold else null
+        }.getOrNull()
+        if (built != null) return built
+      }
+    }
+    val staticReg = File("/system/fonts/RobotoStatic-Regular.ttf")
+    if (staticReg.isFile) {
+      val tf = Typeface.createFromFile(staticReg)
+      return tf to tf
+    }
+    return Typeface.DEFAULT to Typeface.DEFAULT_BOLD
+  }
+
+  private val yRowScratch = ByteArray(1080)
+  private val uRowScratch = ByteArray(540)
+  private val vRowScratch = ByteArray(540)
+
   private fun writeArgbToYuvImage(argb: IntArray, width: Int, height: Int, image: android.media.Image) {
     val planes = image.planes
     val yBuf = planes[0].buffer
@@ -2877,26 +2915,63 @@ object XiaomiPipelineRunner {
     val uPixStride = planes[1].pixelStride
     val vRowStride = planes[2].rowStride
     val vPixStride = planes[2].pixelStride
+    val yRow = if (width <= yRowScratch.size) yRowScratch else ByteArray(width)
+    val halfW = width shr 1
+    val uRow = if (halfW <= uRowScratch.size) uRowScratch else ByteArray(halfW)
+    val vRow = if (halfW <= vRowScratch.size) vRowScratch else ByteArray(halfW)
 
     for (j in 0 until height) {
       val rowOff = j * width
       val yRowBase = j * yRowStride
-      val uvRow = j shr 1
-      val uRowBase = uvRow * uRowStride
-      val vRowBase = uvRow * vRowStride
-      for (i in 0 until width) {
-        val c = argb[rowOff + i]
-        val r = (c shr 16) and 0xFF
-        val g = (c shr 8) and 0xFF
-        val b = c and 0xFF
-        val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
-        yBuf.put(yRowBase + i * yPixStride, y.toByte())
-        if ((j and 1) == 0 && (i and 1) == 0) {
-          val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
-          val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
-          val uvCol = i shr 1
-          uBuf.put(uRowBase + uvCol * uPixStride, u.toByte())
-          vBuf.put(vRowBase + uvCol * vPixStride, v.toByte())
+      val isEvenRow = (j and 1) == 0
+      if (yPixStride == 1) {
+        for (i in 0 until width) {
+          val c = argb[rowOff + i]
+          val r = (c shr 16) and 0xFF
+          val g = (c shr 8) and 0xFF
+          val b = c and 0xFF
+          yRow[i] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255).toByte()
+        }
+        yBuf.position(yRowBase)
+        yBuf.put(yRow, 0, width)
+      } else {
+        for (i in 0 until width) {
+          val c = argb[rowOff + i]
+          val r = (c shr 16) and 0xFF
+          val g = (c shr 8) and 0xFF
+          val b = c and 0xFF
+          val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
+          yBuf.put(yRowBase + i * yPixStride, y.toByte())
+        }
+      }
+      if (isEvenRow) {
+        val uvRow = j shr 1
+        val uRowBase = uvRow * uRowStride
+        val vRowBase = uvRow * vRowStride
+        if (uPixStride == 1 && vPixStride == 1) {
+          for (col in 0 until halfW) {
+            val c = argb[rowOff + (col shl 1)]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            uRow[col] = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+            vRow[col] = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+          }
+          uBuf.position(uRowBase)
+          uBuf.put(uRow, 0, halfW)
+          vBuf.position(vRowBase)
+          vBuf.put(vRow, 0, halfW)
+        } else {
+          for (col in 0 until halfW) {
+            val c = argb[rowOff + (col shl 1)]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
+            val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+            uBuf.put(uRowBase + col * uPixStride, u.toByte())
+            vBuf.put(vRowBase + col * vPixStride, v.toByte())
+          }
         }
       }
     }

@@ -9,6 +9,7 @@ import com.clipstudio.core.ml.audio.ming.MingVoiceEncoder
 import com.clipstudio.core.ml.audio.ming.Placement
 import com.clipstudio.core.ml.audio.ming.PromptContract
 import com.clipstudio.core.ml.audio.ming.VoiceFile
+import com.clipstudio.core.ml.audio.qwen3.Qwen3VoiceEncoder
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.MemoryManagedEngine
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
@@ -168,8 +169,11 @@ class LiteRtAudioGenHarness @Inject constructor(
   }
 
   private fun resolveSpeakerEncoderFile(): File? = listOf(
+    File(harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), Qwen3VoiceEncoder.MODEL_FILENAME),
     File(harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), "speaker_encoder.tflite"),
+    File(harnessRegistry.appModelsRoot(), Qwen3VoiceEncoder.MODEL_FILENAME),
     File(harnessRegistry.appModelsRoot(), "speaker_encoder.tflite"),
+    File(File(harnessRegistry.sideloadModelsRoot(), ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), Qwen3VoiceEncoder.MODEL_FILENAME),
     File(File(harnessRegistry.sideloadModelsRoot(), ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT), "speaker_encoder.tflite"),
   ).firstOrNull { it.isFile && ModelHarnessRegistry.hasValidTfliteHeader(it) }
 
@@ -447,6 +451,19 @@ class LiteRtAudioGenHarness @Inject constructor(
               )
               check(tmpBin.renameTo(outBin) && tmpTxt.renameTo(outTxt)) { "Could not save your voice clone." }
               tmpRefWav.renameTo(cachedRefWav)
+              // When the exported Qwen3-TTS speaker encoder is installed on device, also enroll the
+              // 1024-d x-vector beside Ming's clone so Qwen3-TTS zero-shot cloning uses the same recording.
+              resolveSpeakerEncoderFile()?.let { qwenEncoder ->
+                runCatching {
+                  val xvec = Qwen3VoiceEncoder.enrollSpeakerEmbedding(
+                    env = sharedEnv,
+                    speakerEncoderFile = qwenEncoder,
+                    samples = wave,
+                    sampleRateHz = MingVoiceEncoder.SAMPLE_RATE,
+                  )
+                  Qwen3VoiceEncoder.writeEmbeddingBin(File(enrollDir, QWEN3_XVECTOR_BIN), xvec)
+                }
+              }
             } finally {
               tmpBin.delete()
               tmpTxt.delete()
@@ -934,3 +951,4 @@ class LiteRtAudioGenHarness @Inject constructor(
 
 internal const val MING_VOICE_BIN = "ming_voice.bin"
 internal const val MING_VOICE_TXT = "ming_voice.txt"
+internal const val QWEN3_XVECTOR_BIN = "qwen3_xvector.bin"
