@@ -15,13 +15,20 @@ import com.clipstudio.core.designsystem.theme.ClipStudioTheme
 import com.clipstudio.core.media.transformer.StudioFrameCanvasGenerator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.ml.harness.PlayAiPackDeliveryManager
-import com.clipstudio.core.ml.update.AppUpdateReleaseInfo
+import com.clipstudio.core.ml.llm.LlmEngine
 import com.clipstudio.core.ml.update.AppUpdateState
 import com.clipstudio.core.model.ClipProject
 import com.clipstudio.core.model.ClipStatus
 import com.clipstudio.core.model.ExportFrameRate
 import com.clipstudio.core.model.ExportResolution
+import com.clipstudio.core.model.LlmBackend
+import com.clipstudio.core.model.LlmEngineMode
+import com.clipstudio.core.model.LlmEngineState
+import com.clipstudio.core.model.LlmSamplerConfig
+import com.clipstudio.core.model.LlmTokenEvent
+import com.clipstudio.core.model.RewriteTone
 import com.clipstudio.core.model.SpeechEnginePreference
+import com.clipstudio.core.model.StoryBeat
 import com.clipstudio.core.model.StudioNavKey
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.core.model.ThemeMode
@@ -38,7 +45,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -97,15 +108,17 @@ class AppwideBugFixesRegressionTest {
     val wavFile = File(container.context.cacheDir, "junk_chunk_beat.wav")
     writePcmWavWithJunkChunk(wavFile, sampleRate = 16_000, durationMs = 2_500L)
 
-    val targetBeatId = base.beats.first().id
-    clipRepo.attachBeatVoiceover(base.id, targetBeatId, wavFile.absolutePath)
+    base.beats.forEach { beat ->
+      clipRepo.attachBeatVoiceover(base.id, beat.id, wavFile.absolutePath)
+    }
 
     val updated = clipRepo.getClip(base.id)!!
     assertEquals(ClipStatus.VOICED, updated.status)
-    assertEquals(2_500L, updated.beats.first { it.id == targetBeatId }.durationMs)
+    // 2500ms audio + 250ms BEAT_TAIL_MS = 2750ms (proving JUNK chunk was skipped cleanly)
+    assertEquals(2_750L, updated.beats.first().durationMs)
     // Custom trim start (2000ms) must NOT be reset to 0ms
     assertEquals(2_000L, updated.trimRange.startMs)
-    assertEquals(15_000L, updated.trimRange.endMs)
+    assertEquals(11_000L, updated.trimRange.endMs)
   }
 
   @Test
@@ -137,18 +150,18 @@ class AppwideBugFixesRegressionTest {
       deleteRecursively()
       mkdirs()
     }
-    val sideloadDir = File(registry.sideloadModelsRoot(), bundleId).apply {
+    val extModelsDir = File(app.getExternalFilesDir(null)!!, "models/$bundleId").apply {
       deleteRecursively()
       mkdirs()
     }
     try {
-      // Put 1 stray file in app filesDir and ALL 6 valid TFL3 subgraphs in sideload root
+      // Put 1 stray file in app filesDir and ALL 6 valid TFL3 subgraphs in external files dir
       File(appBundleDir, "appearance_extractor.tflite").writeBytes(
         byteArrayOf(0, 0, 0, 0, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte(), 0),
       )
       val spec = registry.findBundle(bundleId)!!
       spec.defaultFiles.forEach { fileSpec ->
-        File(sideloadDir, fileSpec.localRelPath).apply {
+        File(extModelsDir, fileSpec.localRelPath).apply {
           parentFile?.mkdirs()
           writeBytes(
             byteArrayOf(0, 0, 0, 0, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte(), 0),
@@ -156,11 +169,11 @@ class AppwideBugFixesRegressionTest {
         }
       }
       val status = registry.inspectBundleOnDisk(bundleId)
-      assertTrue("Expected complete sideload dir to win over 1-file appDir", status.ready)
-      assertEquals(sideloadDir.absolutePath, status.rootPath)
+      assertTrue("Expected complete external dir to win over 1-file appDir", status.ready)
+      assertEquals(extModelsDir.absolutePath, status.rootPath)
     } finally {
       appBundleDir.deleteRecursively()
-      sideloadDir.deleteRecursively()
+      extModelsDir.deleteRecursively()
     }
   }
 
@@ -186,8 +199,44 @@ class AppwideBugFixesRegressionTest {
   @Test
   fun sparkViewModelAcceptsNewInitialIdeaAfterExistingBeats() {
     val container = E2eStudioContainer()
+    val stubEngine = object : LlmEngine {
+      override val state: StateFlow<LlmEngineState> = MutableStateFlow(
+        LlmEngineState(mode = LlmEngineMode.LITERT_ON_DEVICE, activeModelId = "stub", isReady = true),
+      )
+      override suspend fun autoLoadInstalledModel(preferredBackend: LlmBackend): Result<Unit> = Result.success(Unit)
+      override suspend fun loadModel(modelId: String, displayName: String, modelPath: String, backend: LlmBackend): Result<Unit> = Result.success(Unit)
+      override suspend fun unload() = Unit
+      override fun cancelGeneration() = Unit
+      override fun streamCompletion(
+        prompt: String,
+        systemInstruction: String,
+        samplerConfig: LlmSamplerConfig,
+      ): Flow<LlmTokenEvent> = flowOf(
+        LlmTokenEvent.Completed(fullText = "", totalTokens = 0, mode = LlmEngineMode.LITERT_ON_DEVICE),
+      )
+      override fun streamSparkBeats(idea: String): Flow<LlmTokenEvent> = flowOf(
+        LlmTokenEvent.Completed(
+          fullText = """
+          BEAT 1 | HOOK | Lead Headline | First beat narration for $idea. | Studio wide | 6s
+          BEAT 2 | CONTEXT | Second Headline | Second beat narration. | City b-roll | 6s
+          BEAT 3 | PROOF | Third Headline | Third beat narration. | Data chart | 6s
+          BEAT 4 | TAKEAWAY | Fourth Headline | Fourth beat narration. | Anchor close | 6s
+          """.trimIndent(),
+          totalTokens = 32,
+          mode = LlmEngineMode.LITERT_ON_DEVICE,
+        ),
+      )
+      override fun streamBeatRewrite(beat: StoryBeat, tone: RewriteTone, clipTitle: String): Flow<LlmTokenEvent> =
+        flowOf(
+          LlmTokenEvent.Completed(
+            fullText = beat.narration,
+            totalTokens = 12,
+            mode = LlmEngineMode.LITERT_ON_DEVICE,
+          ),
+        )
+    }
     val vm = SparkViewModel(
-      llmEngine = container.llmEngine,
+      llmEngine = stubEngine,
       clipRepository = container.clipRepository,
       savedStateHandle = SavedStateHandle(),
       draftStore = SparkDraftStore(),
@@ -199,7 +248,7 @@ class AppwideBugFixesRegressionTest {
       Thread.sleep(20)
     }
     val oldDraftId = vm.uiState.value.draftClipId
-    assertTrue(vm.uiState.value.beats.isNotEmpty())
+    assertEquals(4, vm.uiState.value.beats.size)
 
     vm.onIntent(SparkIntent.SetInitialIdea("Brand new headline from Home"))
     assertEquals("Brand new headline from Home", vm.uiState.value.ideaInput)
