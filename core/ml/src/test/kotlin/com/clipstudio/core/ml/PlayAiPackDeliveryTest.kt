@@ -80,7 +80,7 @@ class PlayAiPackDeliveryTest {
     val dittoLitert = bundles.first { it.id == ModelHarnessRegistry.BUNDLE_DITTO_LITERT }
     assertTrue(dittoLitert.runnableOnDevice)
     assertEquals(DittoSubgraphSlot.entries.size, dittoLitert.files.size)
-    assertEquals(1_235_746_848L, dittoLitert.defaultTotalBytes)
+    assertEquals(1_098_925_020L, dittoLitert.defaultTotalBytes)
 
     val dittoSource = bundles.first { it.id == ModelHarnessRegistry.BUNDLE_DITTO_SOURCE }
     assertFalse(dittoSource.runnableOnDevice)

@@ -451,9 +451,9 @@
         {
           "id": "ditto-litert-warp",
           "localRelPath": "warp_network_2d_sliced.tflite",
-          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/warp_network_2d_sliced.tflite",
-          "sizeBytes": 192244452,
-          "sha256": "c287e47eaa956c4162ed8988fc430c67dbf7c51df759b4afcab16b2b40db1ec4",
+          "url": "https://tensor.sfo3.digitaloceanspaces.com/aiclipstudio/models/ditto-talkinghead-litert/warp_network_2d_sliced_wi8.tflite",
+          "sizeBytes": 55422624,
+          "sha256": "f71a16d515f0388ffb823f7be283d9bdc568881f6bc21be1ddcdbfc2783f5a73",
           "downloadByDefault": true
         },
         {
