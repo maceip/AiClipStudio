@@ -119,7 +119,6 @@ sealed interface ModelChoiceIntent {
   /** The saved voice is missing for the selected engine. */
   data object VoiceMissing : ModelChoiceIntent
   /** Opens the return-flow demo. */
-  data object OpenReturnFlowDemo : ModelChoiceIntent
   data object Return : ModelChoiceIntent
   data class Operation(val action: OperationAction) : ModelChoiceIntent
 }
@@ -411,14 +410,6 @@ fun ModelManagerScreenContent(
             testTag = "model_manager_operation",
           )
         }
-      }
-
-      item {
-        StudioTextAction(
-          label = "Try the return-flow demo",
-          onClick = { emit(ModelChoiceIntent.OpenReturnFlowDemo) },
-          testTag = "model_manager_return_demo",
-        )
       }
     }
   }
@@ -852,10 +843,6 @@ class ModelManagerViewModel @Inject constructor(
     choiceSession.update { it.select(spec.id) }
     viewModelScope.launch {
       settingsRepository.setSelectedVoiceBundleId(spec.id)
-      val mappedEngine = engineForBundle(spec.id)
-      if (mappedEngine != null) {
-        settingsRepository.setSpeechEngine(mappedEngine)
-      }
       messageFlow.value = "Loading " + spec.displayName + "…"
       audioGenEngine.loadBundle(spec.id, uiState.value.selectedBackend)
         .onSuccess {
@@ -866,7 +853,7 @@ class ModelManagerViewModel @Inject constructor(
           choiceSession.update {
             it.activationFailed(spec.id, err.message ?: "The model could not be activated.")
           }
-          messageFlow.value = err.message ?: "Saved " + spec.displayName + " as preferred voice model"
+          messageFlow.value = err.message ?: "Couldn’t activate ${spec.displayName}. Try again."
         }
     }
   }
@@ -876,19 +863,9 @@ class ModelManagerViewModel @Inject constructor(
     choiceSession.update { it.select(SpeechChoice.SYSTEM_TTS_BUNDLE_ID) }
     viewModelScope.launch {
       settingsRepository.setSpeechEngine(SpeechEnginePreference.SYSTEM_TTS)
-      settingsRepository.setSelectedVoiceBundleId(SpeechChoice.SYSTEM_TTS_BUNDLE_ID)
       choiceSession.update { it.activationSucceeded(SpeechChoice.SYSTEM_TTS_BUNDLE_ID) }
       messageFlow.value = "System TTS is now active"
     }
-  }
-
-  /** The engine a voice bundle belongs to. */
-  private fun engineForBundle(bundleId: String): SpeechEnginePreference? = when (bundleId) {
-    ModelHarnessRegistry.BUNDLE_MING_TTS -> SpeechEnginePreference.MING_3_0
-    ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B,
-    ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT,
-    -> SpeechEnginePreference.QWEN3_TTS
-    else -> null
   }
 
   fun selectBackend(backend: LlmBackend) {
@@ -1039,7 +1016,6 @@ fun ModelManagerScreen(
   viewModel: ModelManagerViewModel = hiltViewModel(),
   returnLabel: String = "Back to Settings",
   onOpenVoiceRepair: () -> Unit = {},
-  onOpenReturnFlowDemo: () -> Unit = {},
   savedVoiceAvailable: Boolean? = null,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -1085,7 +1061,6 @@ fun ModelManagerScreen(
         ModelChoiceIntent.ImportModel -> openDocLauncher.launch(arrayOf("*/*"))
         is ModelChoiceIntent.RetryAutoDownload -> viewModel.retryBundleDownload(intent.optionId)
         ModelChoiceIntent.VoiceMissing -> onOpenVoiceRepair()
-        ModelChoiceIntent.OpenReturnFlowDemo -> onOpenReturnFlowDemo()
         ModelChoiceIntent.Return -> onBack?.invoke()
         is ModelChoiceIntent.Operation -> Unit
       }

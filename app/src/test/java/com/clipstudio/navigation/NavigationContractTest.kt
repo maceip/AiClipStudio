@@ -50,6 +50,22 @@ class NavigationContractTest {
   // ---- root tabs -------------------------------------------------------------------------
 
   @Test
+  fun returningFromModelsKeepsTheOriginalCallerAndDoesNotLeakIntoTheNextVisit() {
+    val nav = controller(StudioNavKey.Home)
+    nav.openRequest(request("from-home"), StudioNavKey.Settings)
+    nav.push(StudioNavKey.ModelManager)
+    assertEquals(null, nav.requestForTop())
+    assertTrue(nav.popBack())
+    assertEquals("from-home", nav.requestForTop())
+    assertTrue(nav.resolveRequest("from-home"))
+    nav.switchTab(StudioRootTab.CLONES)
+    nav.openRequest(request("from-clones"), StudioNavKey.Settings)
+    assertEquals("from-clones", nav.requestForTop())
+    assertTrue(nav.resolveRequest("from-clones"))
+    assertEquals(StudioNavKey.CloneStudio(), nav.current)
+  }
+
+  @Test
   fun theDockHasExactlyThreeRootTabs() {
     assertEquals(3, StudioRootTab.entries.size)
     assertEquals(

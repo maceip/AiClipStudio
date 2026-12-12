@@ -22,6 +22,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -55,6 +58,7 @@ import com.clipstudio.core.model.SpeechEnginePreference
 import com.clipstudio.core.model.StudioSettings
 import com.clipstudio.core.model.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -141,6 +145,14 @@ fun SettingsEntryContent(
         color = colors.ink,
         modifier = Modifier.testTag("settings_title"),
       )
+      uiState.message?.let { notice ->
+        Text(
+          text = notice,
+          style = StudioType.helper,
+          color = colors.muted,
+          modifier = Modifier.testTag("settings_message").semantics { liveRegion = LiveRegionMode.Polite },
+        )
+      }
       uiState.returnLabel?.let { label ->
         StudioReturnAction(
           returnLabel = label,
@@ -163,57 +175,6 @@ fun SettingsEntryContent(
       ),
       verticalArrangement = Arrangement.spacedBy(StudioSpace.s20),
     ) {
-      // ---- the update row -------------------------------------------------------------------
-      item {
-        Column(
-          modifier = Modifier.testTag("settings_direct_app_updates"),
-          verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
-        ) {
-          Text(
-            text = "App updates",
-            style = StudioType.body,
-            color = colors.ink,
-            modifier = Modifier.testTag("settings_update_title"),
-          )
-          Text(
-            text = uiState.update.headline,
-            style = StudioType.helper,
-            color = colors.muted,
-            modifier = Modifier.testTag("settings_update_state"),
-          )
-          StudioTextAction(
-            label = uiState.update.actionLabel,
-            onClick = { onIntent(SettingsIntent.RunUpdateAction) },
-            testTag = "settings_update_action_button",
-          )
-          // The failure stays until it is resolved or dismissed.
-          uiState.update.errorMessage?.let { message ->
-            Text(
-              text = message,
-              style = StudioType.helper,
-              color = colors.error,
-              modifier = Modifier.testTag("settings_update_error"),
-            )
-          }
-          if (uiState.showAppUpdateLink) {
-            StudioTextAction(
-              label = "App update",
-              onClick = { onIntent(SettingsIntent.OpenAppUpdate) },
-              testTag = "settings_open_app_update",
-            )
-          }
-          uiState.update.operation?.let { record ->
-            StudioOperationPresenter(
-              record = record,
-              onAction = { action -> onIntent(SettingsIntent.Operation(action)) },
-              placement = OperationPlacement.BELOW_ACTION,
-              testTag = "settings_update_operation",
-            )
-          }
-        }
-      }
-
-      item { StudioDivider() }
 
       // ---- the AI Models row ----------------------------------------------------------------
       item {
@@ -326,16 +287,6 @@ fun SettingsEntryContent(
       }
 
       // ---- the message and the operation ----------------------------------------------------
-      if (uiState.message != null && uiState.operation == null) {
-        item {
-          Text(
-            text = uiState.message,
-            style = StudioType.helper,
-            color = colors.muted,
-            modifier = Modifier.testTag("settings_message"),
-          )
-        }
-      }
       uiState.operation?.let { record ->
         item {
           StudioOperationPresenter(
@@ -344,6 +295,57 @@ fun SettingsEntryContent(
             placement = OperationPlacement.BELOW_ACTION,
             testTag = "settings_operation",
           )
+        }
+      }
+
+      item { StudioDivider() }
+      // ---- the update row -------------------------------------------------------------------
+      item {
+        Column(
+          modifier = Modifier.testTag("settings_direct_app_updates"),
+          verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
+        ) {
+          Text(
+            text = "App updates",
+            style = StudioType.body,
+            color = colors.ink,
+            modifier = Modifier.testTag("settings_update_title"),
+          )
+          Text(
+            text = uiState.update.headline,
+            style = StudioType.helper,
+            color = colors.muted,
+            modifier = Modifier.testTag("settings_update_state"),
+          )
+          StudioTextAction(
+            label = uiState.update.actionLabel,
+            onClick = { onIntent(SettingsIntent.RunUpdateAction) },
+            testTag = "settings_update_action_button",
+          )
+          // The failure stays until it is resolved or dismissed.
+          uiState.update.errorMessage?.let { message ->
+            Text(
+              text = message,
+              style = StudioType.helper,
+              color = colors.error,
+              modifier = Modifier.testTag("settings_update_error"),
+            )
+          }
+          if (uiState.showAppUpdateLink) {
+            StudioTextAction(
+              label = "App update",
+              onClick = { onIntent(SettingsIntent.OpenAppUpdate) },
+              testTag = "settings_open_app_update",
+            )
+          }
+          uiState.update.operation?.let { record ->
+            StudioOperationPresenter(
+              record = record,
+              onAction = { action -> onIntent(SettingsIntent.Operation(action)) },
+              placement = OperationPlacement.BELOW_ACTION,
+              testTag = "settings_update_operation",
+            )
+          }
         }
       }
 
@@ -452,6 +454,25 @@ class SettingsViewModel : ViewModel {
   val savedVoiceAvailable: StateFlow<Boolean>
   val updateState: StateFlow<AppUpdateState>
 
+  private val saveNotice = MutableStateFlow<String?>(null)
+  val saveMessage: StateFlow<String?> = saveNotice
+  private val writes = kotlinx.coroutines.sync.Mutex()
+
+  private fun savePreference(label: String, write: suspend () -> Unit) = viewModelScope.launch {
+    // Finish a requested local write even when the user immediately returns to the editor.
+    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+      writes.withLock {
+        saveNotice.value = "Saving…"
+        try {
+          write()
+          saveNotice.value = "$label saved"
+        } catch (_: java.io.IOException) {
+          saveNotice.value = "Couldn’t save that change. Try again."
+        }
+      }
+    }
+  }
+
   private val entryContext = MutableStateFlow(SettingsEntryContext.standalone())
   private val savedPerformance = MutableStateFlow<SavedPerformance?>(null)
 
@@ -555,20 +576,14 @@ class SettingsViewModel : ViewModel {
   fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { settingsRepository.setDynamicColor(enabled) }
   fun setMotionPreference(pref: MotionPreference) = viewModelScope.launch { settingsRepository.setMotionPreference(pref) }
   fun setPreferredBackend(backend: LlmBackend) = viewModelScope.launch { settingsRepository.setPreferredBackend(backend) }
-  fun setDefaultResolution(res: ExportResolution) = viewModelScope.launch { settingsRepository.setDefaultResolution(res) }
+  fun setDefaultResolution(res: ExportResolution) = savePreference("Aspect ratio") { settingsRepository.setDefaultResolution(res) }
   fun setDefaultFrameRate(fps: ExportFrameRate) = viewModelScope.launch { settingsRepository.setDefaultFrameRate(fps) }
-  fun setAutoCaptions(enabled: Boolean) = viewModelScope.launch { settingsRepository.setAutoCaptions(enabled) }
+  fun setAutoCaptions(enabled: Boolean) = savePreference("Caption preference") { settingsRepository.setAutoCaptions(enabled) }
   fun setBurnInLowerThird(enabled: Boolean) = viewModelScope.launch { settingsRepository.setBurnInLowerThird(enabled) }
 
   /** The shared choice. Settings and AI Models write the same record. */
-  fun setSpeechEngine(engine: SpeechEnginePreference) = viewModelScope.launch {
+  fun setSpeechEngine(engine: SpeechEnginePreference) = savePreference(engine.label + " preference") {
     settingsRepository.setSpeechEngine(engine)
-    val bundle = SpeechChoice.of(engine).bundleId
-    if (bundle != SpeechChoice.SYSTEM_TTS_BUNDLE_ID) {
-      settingsRepository.setSelectedVoiceBundleId(bundle)
-    } else {
-      settingsRepository.setSelectedVoiceBundleId(SpeechChoice.SYSTEM_TTS_BUNDLE_ID)
-    }
   }
 
   fun checkForUpdates() = viewModelScope.launch { appUpdateManager.checkForUpdates() }
@@ -598,28 +613,18 @@ fun SettingsScreen(
   onOpenTestVoice: (() -> Unit)? = null,
   onOpenAppUpdate: (() -> Unit)? = null,
   viewModel: SettingsViewModel = hiltViewModel(),
+  shellProvidesReturn: Boolean = false,
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
+  val saveMessage by viewModel.saveMessage.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-  val voiceRefWavPath by viewModel.voiceRefWavPath.collectAsStateWithLifecycle()
   val savedVoiceAvailable by viewModel.savedVoiceAvailable.collectAsStateWithLifecycle()
   val session by viewModel.session.collectAsStateWithLifecycle()
 
-  var entry by remember { mutableStateOf(SettingsEntry.SETTINGS) }
+  var entry by rememberSaveable { mutableStateOf(SettingsEntry.SETTINGS) }
 
   val context = androidx.compose.ui.platform.LocalContext.current
-  val appContext = remember(context) { context.applicationContext }
   var autoLaunchedApkPath by rememberSaveable { mutableStateOf<String?>(null) }
-  var ttsInstance by remember { mutableStateOf<android.speech.tts.TextToSpeech?>(null) }
-  var previewPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
-
-  androidx.compose.runtime.DisposableEffect(Unit) {
-    onDispose {
-      runCatching { previewPlayer?.release() }
-      runCatching { ttsInstance?.shutdown() }
-    }
-  }
-
   val launchApkInstaller: (File) -> Unit = { apkFile ->
     viewModel.buildInstallIntentResult(apkFile).onSuccess { intent ->
       runCatching { context.startActivity(intent) }.onFailure { err ->
@@ -639,12 +644,6 @@ fun SettingsScreen(
     }
   }
 
-  LaunchedEffect(Unit) {
-    if (updateState is AppUpdateState.Idle) {
-      viewModel.checkForUpdates()
-    }
-  }
-
   LaunchedEffect(updateState) {
     val ready = updateState as? AppUpdateState.ReadyToInstall ?: return@LaunchedEffect
     if (autoLaunchedApkPath != ready.apkFile.absolutePath) {
@@ -653,35 +652,8 @@ fun SettingsScreen(
     }
   }
 
-  // The audition of the selected engine. The synthesis itself is a platform boundary: the screen
-  // never claims a sample played on its own.
-  val auditionSelectedSpeechEngine: () -> Unit = {
-    val cloneWav = voiceRefWavPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
-    if (settings.speechEngine != SpeechEnginePreference.SYSTEM_TTS && cloneWav != null) {
-      runCatching {
-        previewPlayer?.release()
-        previewPlayer = android.media.MediaPlayer().apply {
-          setDataSource(cloneWav.absolutePath)
-          prepare()
-          start()
-        }
-      }
-    } else {
-      val phrase = "Clip Studio speech engine " + settings.speechEngine.label + " ready."
-      val existing = ttsInstance
-      if (existing != null) {
-        existing.speak(phrase, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "settings_audition")
-      } else {
-        var created: android.speech.tts.TextToSpeech? = null
-        created = android.speech.tts.TextToSpeech(appContext) { status ->
-          if (status == android.speech.tts.TextToSpeech.SUCCESS) {
-            created?.language = java.util.Locale.US
-            created?.speak(phrase, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "settings_audition")
-          }
-        }
-        ttsInstance = created
-      }
-    }
+  androidx.activity.compose.BackHandler(enabled = entry != SettingsEntry.SETTINGS) {
+    entry = SettingsEntry.SETTINGS
   }
 
   when (entry) {
@@ -692,7 +664,9 @@ fun SettingsScreen(
         update = updateSummaryOf(updateState, viewModel.installedBuildLabel),
         savedVoiceAvailable = savedVoiceAvailable,
         savedPerformance = session.savedPerformance,
-        returnLabel = onBack?.let { session.entry.returnLabel },
+        message = saveMessage,
+        showAppUpdateLink = onOpenAppUpdate != null,
+        returnLabel = if (shellProvidesReturn) null else onBack?.let { session.entry.returnLabel },
       )
       SettingsEntryContent(
         uiState = uiState,
@@ -735,8 +709,6 @@ fun SettingsScreen(
       )
     }
     SettingsEntry.TEST_VOICE -> {
-      // The audition is a state-only entry point in this batch: the platform reports the end of
-      // the sample through TestVoiceViewModel.sampleFinished().
       TestVoiceScreen(
         onReturn = { entry = SettingsEntry.SETTINGS },
         onChooseModel = { onOpenModelManager() },
@@ -814,7 +786,7 @@ fun updateSummaryOf(state: AppUpdateState, installedLabel: String): UpdateSummar
     phase = UpdatePhase.FAILED,
     headline = "The update could not be checked.",
     actionLabel = "Check for updates",
-    errorMessage = state.message,
+    errorMessage = if (state.message.contains("resolve host", ignoreCase = true)) "Check your internet connection and try again." else state.message,
   )
 }
 

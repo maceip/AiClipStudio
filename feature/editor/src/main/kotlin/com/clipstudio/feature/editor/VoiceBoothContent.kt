@@ -78,6 +78,7 @@ fun VoiceRecordScreenContent(
    * good. The permission is rechecked when the screen comes back and the recorder stays idle.
    */
   onPermissionRecoveryIntent: (PermissionRecoveryIntent) -> Unit = {},
+  onChangeEngine: (() -> Unit)? = null,
 ) {
   val clip = uiState.clip
   val beats = clip?.beats.orEmpty()
@@ -115,7 +116,7 @@ fun VoiceRecordScreenContent(
             Text(
               text = when {
                 clip == null -> ""
-                showAvatarStepAction -> "$spoken of ${beats.size} beats · ${uiState.selectedVoice.label} (${uiState.creatorCloneProfile.voiceDisplayName})"
+                showAvatarStepAction -> "$spoken of ${beats.size} spoken · ${uiState.selectedVoice.label}"
                 else -> "$spoken of ${beats.size} beats spoken · ${clip.title}"
               },
               style = MaterialTheme.typography.bodySmall,
@@ -125,6 +126,16 @@ fun VoiceRecordScreenContent(
               modifier = Modifier.testTag("voice_spoken_count"),
             )
           }
+        }
+      }
+
+      if (!working && onChangeEngine != null) {
+        item {
+          StudioTextAction(
+            label = "Change speech engine",
+            onClick = onChangeEngine,
+            testTag = "voice_change_engine",
+          )
         }
       }
 

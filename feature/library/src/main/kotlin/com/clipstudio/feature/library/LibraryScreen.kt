@@ -191,21 +191,24 @@ fun LibraryScreenContent(
       }
     }
 
-    item(span = { GridItemSpan(maxLineSpan) }) {
-      Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s12)) {
-        StudioField(
-          value = uiState.searchQuery,
-          onValueChange = onSearchChange,
-          placeholder = "Search clips or scripts",
-          testTag = "library_search_input",
-        )
-        StudioUnderlineTabs(
-          options = filterOptions,
-          selectedOption = uiState.selectedStatus,
-          labelProvider = { status -> status?.label ?: "All" },
-          onSelect = onStatusFilterSelect,
-          testTagPrefix = "library_filter_tab",
-        )
+    val hasLibrary = uiState.clips.isNotEmpty() || uiState.searchQuery.isNotEmpty() || uiState.selectedStatus != null
+    if (hasLibrary) {
+      item(span = { GridItemSpan(maxLineSpan) }) {
+        Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s12)) {
+          StudioField(
+            value = uiState.searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = "Search clips or scripts",
+            testTag = "library_search_input",
+          )
+          StudioUnderlineTabs(
+            options = filterOptions,
+            selectedOption = uiState.selectedStatus,
+            labelProvider = { status -> status?.label ?: "All" },
+            onSelect = onStatusFilterSelect,
+            testTagPrefix = "library_filter_tab",
+          )
+        }
       }
     }
 
@@ -218,35 +221,17 @@ fun LibraryScreenContent(
           modifier = Modifier.testTag("library_loading"),
         )
       }
-    } else if (uiState.filteredClips.isEmpty()) {
+    } else if (uiState.filteredClips.isEmpty() && hasLibrary) {
       item(span = { GridItemSpan(maxLineSpan) }) {
-        // No second accent action: the create surface above already owns the one primary.
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = StudioSpace.s24)
-            .testTag("library_empty_state"),
-          verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
-        ) {
-          Text(
-            text = if (uiState.searchQuery.isBlank() && uiState.selectedStatus == null) {
-              "No clips yet"
-            } else {
-              "No clips match this filter yet"
-            },
-            style = StudioType.script,
-            color = colors.ink,
-          )
-          Text(
-            text = "Write one sentence above and generate your first clip.",
-            style = StudioType.helper,
-            color = colors.muted,
-          )
-          // Entry 074 offers the way forward when nothing was found.
+        Column(modifier = Modifier.testTag("library_empty_state")) {
+          Text("No matching clips", style = StudioType.script, color = colors.ink)
           StudioTextAction(
-            label = "New clip",
-            onClick = { onNewSpark("") },
-            testTag = "library_new_clip_button",
+            label = "Clear search and filters",
+            onClick = {
+              onSearchChange("")
+              onStatusFilterSelect(null)
+            },
+            testTag = "library_clear_filters",
           )
         }
       }

@@ -76,6 +76,20 @@ class SparkViewModelTest {
     Dispatchers.resetMain()
   }
 
+  @Test
+  fun manualScriptKeepsTheIdeaAndNeverReplacesAnEdit() = runTest(testDispatcher) {
+    viewModel.onIntent(SparkIntent.UpdateIdea("How do trains run after dark?"))
+    viewModel.onIntent(SparkIntent.WriteManually)
+    val state = viewModel.uiState.value
+    assertEquals(4, state.beats.size)
+    assertEquals(state.ideaInput, state.beats.first().narration)
+    assertEquals(4, state.beats.map { it.id }.distinct().size)
+    val second = state.beats[1]
+    viewModel.onIntent(SparkIntent.EditBeatNarration(second.id, "They store energy."))
+    viewModel.onIntent(SparkIntent.WriteManually)
+    assertEquals("They store energy.", viewModel.uiState.value.beats[1].narration)
+  }
+
   private fun generate() {
     viewModel.onIntent(SparkIntent.UpdateIdea("City launches solar-powered commuter ferries"))
     viewModel.onIntent(SparkIntent.GenerateBeats)

@@ -37,7 +37,7 @@ data class SpeechChoice(
       SpeechEnginePreference.MING_3_0 ->
         SpeechChoice(engine, ModelHarnessRegistry.BUNDLE_MING_TTS)
       SpeechEnginePreference.QWEN3_TTS ->
-        SpeechChoice(engine, ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B)
+        SpeechChoice(engine, ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT)
     }
 
     /** The saved choice, read back from the stored settings. */

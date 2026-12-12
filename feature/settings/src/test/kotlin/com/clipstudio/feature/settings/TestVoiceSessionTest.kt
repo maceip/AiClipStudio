@@ -22,6 +22,13 @@ class TestVoiceSessionTest {
   )
 
   @Test
+  fun qwenUsesTheSupportedBundleAndRoundTripsThroughTheModelPicker() {
+    val choice = SpeechChoice.of(com.clipstudio.core.model.SpeechEnginePreference.QWEN3_TTS)
+    org.junit.Assert.assertEquals("qwen3-tts-1.7b-litert", choice.bundleId)
+    org.junit.Assert.assertEquals(choice, SpeechChoice.ofBundle(choice.bundleId))
+  }
+
+  @Test
   fun theChoiceIsOnlyCommittedAfterTheSampleWasHeard() {
     val idle = session()
     assertFalse(idle.canCommit)

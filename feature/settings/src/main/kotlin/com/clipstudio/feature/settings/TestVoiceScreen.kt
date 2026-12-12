@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -131,15 +133,13 @@ fun TestVoiceScreenContent(
       testTag = "test_voice_play",
     )
 
-    // The commit follows a valid audition, so it uses the compact action: it is a different
-    // decision from Play sample and stays unavailable until the sample was heard.
-    StudioCompactAction(
-      label = "Use this engine",
-      onClick = { onIntent(TestVoiceIntent.Commit) },
-      enabled = session.canCommit,
-      unavailableReason = session.commitUnavailableReason,
-      testTag = "test_voice_commit",
-    )
+    if (session.canCommit) {
+      StudioCompactAction(
+        label = "Done",
+        onClick = { onIntent(TestVoiceIntent.Commit) },
+        testTag = "test_voice_commit",
+      )
+    }
 
     StudioTextAction(
       label = "Choose a model",
@@ -185,6 +185,7 @@ fun TestVoiceScreenContent(
 class TestVoiceViewModel @Inject constructor(
   private val settingsRepository: SettingsRepository,
   private val creatorCloneStore: CreatorCloneStore,
+  private val audition: VoiceAudition,
 ) : ViewModel() {
 
   private val _session = MutableStateFlow(TestVoiceSession())
@@ -196,20 +197,31 @@ class TestVoiceViewModel @Inject constructor(
         SpeechChoice.of(settings) to profile.hasVoiceClone
       }.collect { (choice, hasVoice) ->
         _session.update { current ->
-          current.copy(choice = choice, savedVoiceAvailable = hasVoice)
+          if (current.choice == choice && current.savedVoiceAvailable == hasVoice) current
+          else TestVoiceSession(choice = choice, savedVoiceAvailable = hasVoice)
         }
       }
     }
   }
 
-  /** The platform calls this when the sample is over. */
-  fun sampleFinished() {
-    _session.update { current -> current.sampleFinished(current.choice.engine) }
-  }
-
-  /** The platform calls this when the sample could not be played. */
-  fun sampleFailed(reason: String) {
-    _session.update { current -> current.sampleFailed(reason) }
+  suspend fun play(request: TestVoiceSession) {
+    try {
+      val settings = settingsRepository.settings.first()
+      check(SpeechChoice.of(settings) == request.choice) { "Voice changed. Try again." }
+      val speaker = creatorCloneStore.profile.first().voiceSpeakerBinPath.takeIf { request.speaksWithSavedVoice }
+      audition.play(request, settings.preferredBackend, speaker)
+      _session.update { if (it === request) it.sampleFinished(request.choice.engine) else it }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      val reason = error.message.orEmpty()
+      val message = when {
+        reason.contains("missing", ignoreCase = true) -> "Download ${request.choice.engine.label} in AI Models, then try again."
+        reason.isBlank() -> "Couldn’t play this sample."
+        else -> reason
+      }
+      _session.update { if (it === request) it.sampleFailed(message) else it }
+    }
   }
 
   fun onIntent(intent: TestVoiceIntent) {
@@ -229,30 +241,25 @@ class TestVoiceViewModel @Inject constructor(
   }
 }
 
-/**
- * The audition screen of the app.
- *
- * [onPlaySample] is the place where the speech engine is started. It is optional in this batch:
- * the session and the screen are complete without it, and nothing is claimed that was not heard.
- */
 @Composable
 fun TestVoiceScreen(
-  onReturn: () -> Unit = {},
-  onChooseModel: () -> Unit = {},
-  onPlaySample: (() -> Unit)? = null,
+  onReturn: () -> Unit,
+  onChooseModel: () -> Unit,
   viewModel: TestVoiceViewModel = hiltViewModel(),
 ) {
   val session by viewModel.session.collectAsStateWithLifecycle()
+  LaunchedEffect(session) {
+    if (session.phase == TestVoicePhase.PLAYING) viewModel.play(session)
+  }
+  androidx.compose.runtime.DisposableEffect(viewModel) {
+    onDispose { viewModel.onIntent(TestVoiceIntent.Operation(OperationAction.DISMISS)) }
+  }
   TestVoiceScreenContent(
     uiState = TestVoiceUiState(session = session),
     onIntent = { intent ->
       when (intent) {
-        TestVoiceIntent.PlaySample -> {
-          viewModel.onIntent(intent)
-          onPlaySample?.invoke()
-        }
         TestVoiceIntent.ChooseModel -> onChooseModel()
-        TestVoiceIntent.Return -> onReturn()
+        TestVoiceIntent.Return, TestVoiceIntent.Commit -> onReturn()
         else -> viewModel.onIntent(intent)
       }
     },

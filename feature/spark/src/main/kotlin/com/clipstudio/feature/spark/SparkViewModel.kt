@@ -133,6 +133,7 @@ sealed interface SparkIntent {
   data class UpdateIdea(val idea: String) : SparkIntent
   data class UpdateDeskTag(val tag: String) : SparkIntent
   data object GenerateBeats : SparkIntent
+  data object WriteManually : SparkIntent
   data object CancelGeneration : SparkIntent
   data class CancelBeatRewrite(val beatId: String) : SparkIntent
   data class EditBeatHeadline(val beatId: String, val headline: String) : SparkIntent
@@ -590,6 +591,25 @@ class SparkViewModel : ViewModel {
       is SparkIntent.UpdateDeskTag -> {
         isDraftClearedOnExit = false
         updateState { it.copy(deskTag = intent.tag) }
+      }
+      SparkIntent.WriteManually -> {
+        val state = _uiState.value
+        if (state.beats.isNotEmpty() || state.isGeneratingBeats || state.ideaInput.isBlank()) return
+        isDraftClearedOnExit = false
+        val beats = com.clipstudio.core.model.BeatRole.entries.mapIndexed { index, role ->
+          StoryBeat(
+            id = "manual-${UUID.randomUUID()}",
+            clipId = state.draftClipId,
+            orderIndex = index,
+            role = role,
+            headline = "",
+            narration = if (index == 0) state.ideaInput.trim() else "",
+            visualCue = "",
+          )
+        }
+        updateState {
+          it.copy(beats = beats, generateOperation = null, error = null, streamingPreview = "", anglesVisible = false)
+        }
       }
       SparkIntent.GenerateBeats -> {
         isDraftClearedOnExit = false
@@ -1109,7 +1129,10 @@ class SparkViewModel : ViewModel {
                     targetRevision = clipId,
                     phase = OperationPhase.FAILED,
                     verb = "Writing four beats…",
-                    message = "Couldn’t write the beats. ${event.message}",
+                    message = if (event.message.contains("weights", ignoreCase = true) ||
+                      event.message.contains("not installed", ignoreCase = true)) {
+                      "The writing model isn’t installed. Download it or write the four beats yourself."
+                    } else "Couldn’t write the beats. Try again or write them yourself.",
                     allowedActions = setOf(OperationAction.RETRY, OperationAction.DISMISS),
                   ),
                 )

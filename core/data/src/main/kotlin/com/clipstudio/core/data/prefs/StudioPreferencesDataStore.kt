@@ -84,7 +84,9 @@ class StudioPreferencesDataStore @Inject constructor(
         runCatching { SpeechEnginePreference.valueOf(it) }.getOrNull()
       }?.let { engine ->
         // Non-cloning Qwen3-TTS 0.6B is disabled; automatically migrate legacy prefs to Ming-3.0 voice cloning.
-        if (engine == SpeechEnginePreference.QWEN3_TTS) SpeechEnginePreference.MING_3_0 else engine
+        if (engine == SpeechEnginePreference.QWEN3_TTS && prefs[Keys.SELECTED_VOICE_BUNDLE_ID] != "qwen3-tts-1.7b-litert") {
+          SpeechEnginePreference.MING_3_0
+        } else engine
       } ?: SpeechEnginePreference.MING_3_0,
       selectedVoiceBundleId = prefs[Keys.SELECTED_VOICE_BUNDLE_ID]?.takeIf { it.isNotBlank() }?.let { id ->
         if (id == "audio-tts-qwen3-0.6b") "audio-tts-ming" else id
@@ -222,20 +224,12 @@ class StudioPreferencesDataStore @Inject constructor(
   }
 
   suspend fun updateSpeechEngine(engine: SpeechEnginePreference) {
-    val resolvedEngine = if (engine == SpeechEnginePreference.QWEN3_TTS) {
-      SpeechEnginePreference.MING_3_0
-    } else {
-      engine
+    val bundle = when (engine) {
+      SpeechEnginePreference.SYSTEM_TTS -> "system-tts"
+      SpeechEnginePreference.MING_3_0 -> "audio-tts-ming"
+      SpeechEnginePreference.QWEN3_TTS -> "qwen3-tts-1.7b-litert"
     }
-    context.studioDataStore.edit { prefs ->
-      prefs[Keys.SPEECH_ENGINE] = resolvedEngine.name
-      prefs[Keys.SELECTED_VOICE_BUNDLE_ID] = when (resolvedEngine) {
-        SpeechEnginePreference.SYSTEM_TTS -> "system-tts"
-        SpeechEnginePreference.MING_3_0,
-        SpeechEnginePreference.QWEN3_TTS,
-        -> "audio-tts-ming"
-      }
-    }
+    updateSelectedVoiceBundleId(bundle)
   }
 
   suspend fun updateSelectedVoiceBundleId(bundleId: String) {
@@ -245,7 +239,7 @@ class StudioPreferencesDataStore @Inject constructor(
       val syncedEngine = when {
         normalizedId == "system-tts" -> SpeechEnginePreference.SYSTEM_TTS
         normalizedId == "audio-tts-ming" -> SpeechEnginePreference.MING_3_0
-        normalizedId.contains("qwen3", ignoreCase = true) -> SpeechEnginePreference.MING_3_0
+        normalizedId == "qwen3-tts-1.7b-litert" -> SpeechEnginePreference.QWEN3_TTS
         else -> null
       }
       if (syncedEngine != null) {
