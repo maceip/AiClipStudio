@@ -517,7 +517,7 @@ class AvatarPreviewViewModel @Inject constructor(
         croppedPortraitRgba256 = bitmapToEnroll,
         profileId = com.clipstudio.core.model.CreatorCloneProfile.DEFAULT_PROFILE_ID,
         accelerator = _uiState.value.selectedAccelerator,
-        source = PortraitSource(capture.source, capture.crop.cropRect),
+        source = PortraitSource(capture.source, capture.crop.cropRect, capture.references),
       )
       refreshDittoSubgraphs()
       result.onSuccess { profile ->

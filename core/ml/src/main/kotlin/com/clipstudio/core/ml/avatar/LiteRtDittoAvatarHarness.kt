@@ -177,7 +177,8 @@ class LiteRtDittoAvatarHarness @Inject constructor(
             val enrollDir = File(context.filesDir, "enrollments/avatar/$profileId").apply { mkdirs() }
             val required = setOf("cropped_256.png", "f_ref.bin", "m_ref.bin", "c_ref.bin")
             val sourceFiles = setOf(PortraitCropper.SOURCE_PORTRAIT_FILE, PortraitCropper.CROP_META_FILE)
-            com.clipstudio.core.ml.EnrollmentFiles(enrollDir, required + sourceFiles).use { transaction ->
+            val mouthFiles = MouthReferences.FILES + MouthReferences.LIMITS
+            com.clipstudio.core.ml.EnrollmentFiles(enrollDir, required + sourceFiles + mouthFiles).use { transaction ->
               val portraitFile = File(transaction.stage, "cropped_256.png")
               val fRef: FloatArray
               val mRef: FloatArray
@@ -230,7 +231,8 @@ class LiteRtDittoAvatarHarness @Inject constructor(
               writeFloatBin(File(transaction.stage, "m_ref.bin"), mRef)
               writeFloatBin(File(transaction.stage, "c_ref.bin"), cRef)
               source?.persist(transaction.stage)
-              transaction.publish(if (source == null) required else required + sourceFiles)
+              val expected = if (source == null) required else required + sourceFiles
+              transaction.publish(if (source?.references == null) expected else expected + mouthFiles)
             }
             enrollmentCache.remove(profileId)
 

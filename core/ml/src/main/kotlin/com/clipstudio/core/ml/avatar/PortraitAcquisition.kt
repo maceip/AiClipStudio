@@ -2,15 +2,20 @@ package com.clipstudio.core.ml.avatar
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Paint
 import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Upright source and the exact square the user approved, in source pixels. */
-data class PortraitSource(val bitmap: Bitmap, val rect: Rect) {
+data class PortraitSource(val bitmap: Bitmap, val rect: Rect, val references: MouthReferences? = null) {
   init {
     require(rect.width() > 0 && rect.width() == rect.height() &&
       Rect(0, 0, bitmap.width, bitmap.height).contains(rect)) { "Invalid face framing." }
@@ -18,6 +23,7 @@ data class PortraitSource(val bitmap: Bitmap, val rect: Rect) {
 
   fun persist(directory: File) {
     directory.mkdirs()
+    references?.persist(directory)
     File(directory, PortraitCropper.SOURCE_PORTRAIT_FILE).outputStream().use {
       check(bitmap.compress(Bitmap.CompressFormat.JPEG, 96, it)) { "Could not save the source portrait." }
     }
@@ -27,7 +33,13 @@ data class PortraitSource(val bitmap: Bitmap, val rect: Rect) {
   }
 }
 
-data class PortraitCapture(val source: Bitmap, val crop: PortraitCropResult, val review: FaceReview = FaceReview())
+data class PortraitCapture(
+  val source: Bitmap,
+  val crop: PortraitCropResult,
+  val review: FaceReview = FaceReview(),
+  val mapping: FaceMapping? = null,
+  val references: MouthReferences? = null,
+)
 
 object PortraitAcquisition {
   private const val MAX_SIDE = 1920
@@ -63,8 +75,42 @@ object PortraitAcquisition {
         (info.size.height * scale).roundToInt().coerceAtLeast(1),
       )
     }
-    val crop = PortraitCropper.cropPortraitWithMetadata(bitmap)
-    return PortraitCapture(bitmap, crop, review(crop))
+    return FaceMapper.session(context) { mapped(bitmap, it) }
+  }
+
+  private fun mapped(source: Bitmap, mapper: FaceMapper): PortraitCapture {
+    fun inspect(image: Bitmap): PortraitCapture {
+      val crop = PortraitCropper.cropPortraitWithMetadata(image)
+      val review = review(crop)
+      if (review.problem != null) return PortraitCapture(image, crop, review)
+      val mesh = mapper.map(crop.bitmap256)
+        ?: return PortraitCapture(image, crop, FaceReview("Look straight at the camera with both eyes visible.", score = -1.0))
+      return PortraitCapture(image, crop, review, mesh)
+    }
+    val first = inspect(source)
+    val roll = first.mapping?.roll ?: return first
+    if (abs(roll) < 3f) return first
+    if (abs(roll) > 20f) return first.copy(review = FaceReview("Keep your head upright and try again.", score = -1.0))
+    // Rotate the full saved portrait and crop together. Cover all corners without inventing pixels.
+    val w = source.width
+    val h = source.height
+    val angle = Math.toRadians(roll.toDouble())
+    val scale = (abs(cos(angle)) + abs(sin(angle)) * maxOf(w, h) / minOf(w, h)).toFloat()
+    val corrected = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    Canvas(corrected).apply {
+      scale(scale, scale, w / 2f, h / 2f)
+      rotate(-roll, w / 2f, h / 2f)
+      drawBitmap(source, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+    val second = inspect(corrected)
+    if (second.mapping != null && abs(second.mapping.roll) < abs(roll)) {
+      first.crop.bitmap256.recycle()
+      source.recycle()
+      return second
+    }
+    second.crop.bitmap256.recycle()
+    corrected.recycle()
+    return first
   }
 
   // Older editor enrollments saved a camera JPEG and a 256px crop but no transform.
@@ -89,32 +135,42 @@ object PortraitAcquisition {
     return null
   }
 
-  // Compare face detail, avoiding both the blank lead-in and repeated nearest keyframes.
+  // Keep one full-size portrait, and only the small crops for expression analysis.
   private fun videoFrame(context: Context, uri: Uri): PortraitCapture {
     val reader = MediaMetadataRetriever()
     var best: PortraitCapture? = null
-    var bestScore = Double.NEGATIVE_INFINITY
+    val samples = mutableListOf<Pair<FaceMapping, Bitmap>>()
     try {
       reader.setDataSource(context, uri)
       val duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
         ?.toLongOrNull()?.coerceIn(1L, 10_000L) ?: 1000L
-      for (i in 0 until 7) {
-        val frame = reader.getScaledFrameAtTime(
-          duration * 1000L * (2 * i + 1) / 14, MediaMetadataRetriever.OPTION_CLOSEST, MAX_SIDE, MAX_SIDE,
-        ) ?: continue
-        val crop = PortraitCropper.cropPortraitWithMetadata(frame)
-        val review = review(crop)
-        val score = review.score
-        if (score > bestScore) {
-          best?.let { it.source.recycle(); it.crop.bitmap256.recycle() }
-          best = PortraitCapture(frame, crop, review)
-          bestScore = score
-        } else {
-          frame.recycle()
-          crop.bitmap256.recycle()
+      FaceMapper.session(context) { mapper ->
+        for (i in 0 until 24) {
+          val frame = reader.getScaledFrameAtTime(
+            duration * 1000L * (2 * i + 1) / 48, MediaMetadataRetriever.OPTION_CLOSEST, MAX_SIDE, MAX_SIDE,
+          ) ?: continue
+          val candidate = mapped(frame, mapper)
+          val mesh = candidate.mapping
+          if (mesh != null && candidate.review.problem == null && candidate.review.advice == null) {
+            samples += mesh to candidate.crop.bitmap256
+          }
+          val previous = best
+          if (previous == null || candidate.review.score > previous.review.score) {
+            previous?.source?.recycle()
+            best = candidate
+          } else candidate.source.recycle()
         }
       }
-      return requireNotNull(best) { "Could not read a frame from this video." }
+      val selected = requireNotNull(best) { "Could not read a frame from this video." }
+      if (samples.size < 3 || selected.review.problem != null) return selected
+      val rest = samples.minBy { it.first.opening }
+      val open = samples.maxBy { it.first.opening }
+      val wide = samples.maxBy { it.first.width }
+      val jaw = samples.maxBy { it.first.jaw }
+      val interior = samples.maxBy { it.first.innerDetail(it.second) }
+      val refs = MouthReferences(rest.second, open.second, wide.second, interior.second, jaw.second,
+        open.first.opening, wide.first.width)
+      return selected.copy(references = refs)
     } finally {
       reader.release()
     }
