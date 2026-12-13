@@ -105,32 +105,39 @@
     }
 
     .top-row {
+      position: relative;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: nowrap;
-      padding-bottom: 8px;
+      justify-content: center;
+      min-height: 30px;
+      padding: 0 64px 8px;
     }
 
     .brand {
-      flex: 1;
+      display: flex;
+      justify-content: center;
       min-width: 0;
+      max-width: 100%;
     }
 
     .brand h1 {
       margin: 0;
       font-family: var(--title-font);
-      font-size: 21px;
+      font-size: 20px;
       font-weight: 700;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.045em;
       line-height: 1.15;
       white-space: nowrap;
+      text-align: center;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
     .global-actions {
+      position: absolute;
+      right: 0;
+      top: 0;
+      bottom: 8px;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -426,26 +433,143 @@
       gap: 8px;
       flex-shrink: 0;
     }
-    .single-side-tabs {
-      display: none;
-      gap: 10px;
-      margin-bottom: 6px;
+    /* Unified Visual Diff (@zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1) vs Optional 2-Up Pair */
+    html[data-pane-mode="diff"] .renders-pair {
+      grid-template-columns: minmax(0, 456px);
+      justify-content: center;
     }
-    .single-side-tabs button {
-      padding: 4px 2px;
+    html[data-pane-mode="diff"] .render-pane.current-pane,
+    html[data-pane-mode="diff"] .render-pane.proposed-pane {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+      padding: 0;
+      border: 0;
+    }
+    html[data-pane-mode="pair"] .render-pane.snapdiff-pane {
+      display: none;
+    }
+    .snapdiff-pane .pane-bar {
+      flex-wrap: nowrap;
+      gap: 6px;
+    }
+    .snapdiff-mode-tabs {
+      gap: 11px;
+      min-width: 0;
+      flex: 1;
+    }
+    .snapdiff-mode-tabs button {
+      padding: 4px 2px 5px;
       font-size: 12px;
     }
-    html[data-pane-mode="single"] .single-side-tabs {
+    .snapdiff-bar-right {
       display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
     }
-    html[data-pane-mode="single"] .renders-pair {
-      grid-template-columns: minmax(0, 460px);
+    .snapdiff-delta-text {
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+      white-space: nowrap;
     }
-    html[data-pane-mode="single"][data-active-side="current"] .render-pane.proposed-pane {
+    .snapdiff-stage {
+      min-height: 220px;
+    }
+    .snapdiff-canvas,
+    .snapdiff-solo-img {
       display: none;
+      width: 100%;
+      height: auto;
+      pointer-events: none;
+      user-select: none;
     }
-    html[data-pane-mode="single"][data-active-side="proposed"] .render-pane.current-pane {
+    .snapdiff-stage[data-view-mode="diff"] .snapdiff-canvas {
+      display: block;
+    }
+    .snapdiff-stage[data-view-mode="proposed"] .snapdiff-solo-img,
+    .snapdiff-stage[data-view-mode="current"] .snapdiff-solo-img {
+      display: block;
+    }
+    .snapdiff-wipe-wrap {
       display: none;
+      position: relative;
+      width: 100%;
+      --wipe-pct: 50%;
+    }
+    .snapdiff-stage[data-view-mode="slider"] .snapdiff-wipe-wrap {
+      display: block;
+    }
+    .snapdiff-wipe-wrap img.wipe-base-img {
+      display: block;
+      width: 100%;
+      height: auto;
+      pointer-events: none;
+      user-select: none;
+    }
+    .snapdiff-wipe-wrap .wipe-clip-layer {
+      position: absolute;
+      inset: 0;
+      clip-path: inset(0 calc(100% - var(--wipe-pct, 50%)) 0 0);
+      pointer-events: none;
+    }
+    .snapdiff-wipe-wrap .wipe-clip-layer img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: fill;
+      pointer-events: none;
+      user-select: none;
+    }
+    .wipe-divider {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: var(--wipe-pct, 50%);
+      width: 24px;
+      transform: translateX(-50%);
+      cursor: ew-resize;
+      z-index: 8;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .wipe-divider::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 1.5px;
+      transform: translateX(-50%);
+      background: rgba(255, 255, 255, 0.72);
+      box-shadow: 0 0 8px rgba(0, 0, 0, 0.6);
+    }
+    .wipe-knob {
+      position: relative;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--glass-bg);
+      backdrop-filter: var(--glass-filter);
+      -webkit-backdrop-filter: var(--glass-filter);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .wipe-knob svg {
+      width: 13px;
+      height: 13px;
     }
     .anno-tools-left {
       display: inline-flex;
@@ -1516,15 +1640,16 @@
       padding: 8px 8px 0;
     }
     html[data-browser-host="antigravity"] .top-row {
-      gap: 8px;
-      padding-bottom: 5px;
+      min-height: 28px;
+      padding: 0 56px 5px;
     }
     html[data-browser-host="antigravity"] .brand h1 {
-      font-size: clamp(13.8px, 4.0vw, 19.5px);
-      letter-spacing: 0.04em;
+      font-size: clamp(12.8px, 3.45vw, 18.5px);
+      letter-spacing: 0.036em;
     }
     html[data-browser-host="antigravity"] .global-actions {
-      gap: 4px;
+      bottom: 5px;
+      gap: 3px;
     }
     html[data-browser-host="antigravity"] .cognizance-trigger {
       padding: 4px;
@@ -1576,14 +1701,21 @@
       font-size: 15.5px;
       line-height: 1.28;
     }
-    html[data-browser-host="antigravity"]:not([data-pane-mode="single"]) .renders-pair {
+    html[data-browser-host="antigravity"][data-pane-mode="pair"] .renders-pair {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 8px;
       margin-bottom: 14px;
     }
-    html[data-browser-host="antigravity"][data-pane-mode="single"] .renders-pair {
+    html[data-browser-host="antigravity"][data-pane-mode="diff"] .renders-pair {
       grid-template-columns: minmax(0, 1fr);
       margin-bottom: 14px;
+    }
+    html[data-browser-host="antigravity"] .snapdiff-mode-tabs {
+      gap: 9px;
+    }
+    html[data-browser-host="antigravity"] .snapdiff-mode-tabs button {
+      font-size: 11.5px;
+      padding: 3px 1px 4px;
     }
     html[data-browser-host="antigravity"] .render-pane {
       padding: 6px;
@@ -1768,11 +1900,6 @@
       <!-- TAB 1: COMPOSE PREVIEW VIEWS -->
       <div class="tab-pane" id="viewsPane">
         <div class="pane-inner">
-          <div class="underline-tabs single-side-tabs" id="singleSideTabs">
-            <button type="button" data-view-side="current" class="active">Current</button>
-            <button type="button" data-view-side="proposed">Proposed</button>
-          </div>
-
           <div id="detailSectionsContainer"></div>
         </div>
       </div>
@@ -2381,6 +2508,7 @@
       steps: FALLBACK_STEPS,
       versions: {},
       imageDataCache: {},
+      snapDiffStats: {},
       boundsCache: {},
       annotations: {},
       comments: {}
@@ -2594,8 +2722,212 @@
     }
 
     // ========================================================================
-    // SVG Vector Arrow + Text Overlay Renderer & Pointer Interaction
+    // @zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1 Visual Diff Engine
     // ========================================================================
+
+    let snapEnginePromise = null;
+
+    async function importVendorModule(relPath) {
+      const clean = String(relPath).replace(/^\/+/, "");
+      try {
+        return await import(`./${clean}`);
+      } catch (_) {
+        const res = await apiFetch(clean, { method: "GET" });
+        if (!res.ok) throw new Error(`Failed loading ${clean}: ${res.status}`);
+        const code = await res.text();
+        const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+        try {
+          return await import(blobUrl);
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        }
+      }
+    }
+
+    function ensureSnapDiffEngine() {
+      if (!snapEnginePromise) {
+        snapEnginePromise = Promise.all([
+          importVendorModule("vendor/snapdom.mjs"),
+          importVendorModule("vendor/snapdiff.mjs"),
+        ]).then(([domMod, diffMod]) => {
+          const snapdom = domMod.snapdom || domMod.default;
+          const runner = diffMod.createRunner({
+            snapdom,
+            namespace: "human-review-panel",
+            threshold: 0.1,
+            failureRatio: 0,
+            snapdomOptions: { dpr: 1, scale: 1, embedFonts: true, invalidate: true },
+          });
+          const engine = {
+            versions: { snapdiff: "0.3.1", snapdom: "3.7.1" },
+            snapdom,
+            diffCanvas: diffMod.diffCanvas,
+            diffPixels: diffMod.diffPixels,
+            createRunner: diffMod.createRunner,
+            BaselineStore: diffMod.BaselineStore,
+            Reporter: diffMod.Reporter,
+            canvasToBlob: diffMod.canvasToBlob,
+            blobToCanvas: diffMod.blobToCanvas,
+            runner,
+          };
+          window.__zumerSnap = engine;
+          return engine;
+        }).catch((err) => {
+          console.error("[snapDiff] failed loading vendored @zumer modules:", err);
+          snapEnginePromise = null;
+          return null;
+        });
+      }
+      return snapEnginePromise;
+    }
+
+    function imageElementToNormalizedCanvas(imgEl, targetW, targetH) {
+      const c = document.createElement("canvas");
+      c.width = targetW;
+      c.height = targetH;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(imgEl, 0, 0, targetW, targetH);
+      return c;
+    }
+
+    function formatSnapDiffRatio(ratio) {
+      if (!Number.isFinite(ratio) || ratio === 0) return "0% Δ";
+      if (ratio < 0.0001) return "<0.01% Δ";
+      return `${(ratio * 100).toFixed(2)}% Δ`;
+    }
+
+    async function computeAndPaintStepSnapDiff(step) {
+      const sec = document.getElementById(`step_${step.id}`);
+      if (!sec) return;
+      const curImg = sec.querySelector('.current-pane img.preview-img');
+      const propImg = sec.querySelector('.proposed-pane img.preview-img');
+      const outCanvas = sec.querySelector(`[data-diff-canvas="${step.id}"]`);
+      const statEl = sec.querySelector(`[data-diff-stat="${step.id}"]`);
+      const wipeBase = sec.querySelector(`[data-wipe-proposed="${step.id}"]`);
+      const wipeCur = sec.querySelector(`[data-wipe-current="${step.id}"]`);
+      const soloImg = sec.querySelector(`[data-solo-img="${step.id}"]`);
+      const snapStage = sec.querySelector('.snapdiff-stage');
+      if (!curImg || !propImg || !outCanvas) return;
+      if (!curImg.complete || !curImg.naturalWidth || !propImg.complete || !propImg.naturalWidth) return;
+      if (curImg.src === TRANSPARENT_PIXEL || propImg.src === TRANSPARENT_PIXEL) return;
+
+      if (wipeBase && wipeBase.src !== propImg.src) wipeBase.src = propImg.src;
+      if (wipeCur && wipeCur.src !== curImg.src) wipeCur.src = curImg.src;
+      if (soloImg && snapStage) {
+        const vm = snapStage.dataset.viewMode || "diff";
+        const desired = vm === "current" ? curImg.src : propImg.src;
+        if (soloImg.src !== desired) soloImg.src = desired;
+      }
+
+      const engine = await ensureSnapDiffEngine();
+      if (!engine) return;
+
+      const rawW = Math.max(curImg.naturalWidth, propImg.naturalWidth);
+      const rawH = Math.max(curImg.naturalHeight, propImg.naturalHeight);
+      const maxDimW = 540;
+      const scale = rawW > maxDimW ? (maxDimW / rawW) : 1;
+      const w = Math.max(1, Math.round(rawW * scale));
+      const h = Math.max(1, Math.round(rawH * scale));
+
+      const curCanvas = imageElementToNormalizedCanvas(curImg, w, h);
+      let propCanvas = imageElementToNormalizedCanvas(propImg, w, h);
+
+      // If a discovered Android project only has a single @Preview (no separate Proposed FQN),
+      // diff live updates against @zumer/snapdiff's IndexedDB BaselineStore!
+      if (!step.proposedFqn && engine.runner && engine.runner.store) {
+        try {
+          const rec = await engine.runner.store.get(step.id);
+          if (rec && rec.blob) {
+            const savedBase = await engine.blobToCanvas(rec.blob);
+            const normBase = document.createElement("canvas");
+            normBase.width = w;
+            normBase.height = h;
+            normBase.getContext("2d").drawImage(savedBase, 0, 0, w, h);
+            propCanvas = curCanvas;
+            const resSingle = engine.diffCanvas(normBase, propCanvas, {
+              threshold: 0.1,
+              includeAA: false,
+              diffMask: true,
+              diffColor: [255, 82, 119],
+            });
+            paintDarkContextualDiff(outCanvas, normBase, propCanvas, resSingle);
+            appState.snapDiffStats[step.id] = { diff: resSingle.diff, total: resSingle.total, ratio: resSingle.ratio };
+            if (statEl) statEl.textContent = formatSnapDiffRatio(resSingle.ratio);
+            return;
+          } else {
+            const blob = await engine.canvasToBlob(curCanvas);
+            await engine.runner.store.put(step.id, blob, { width: w, height: h });
+          }
+        } catch (_) {}
+      }
+
+      const diffResult = engine.diffCanvas(curCanvas, propCanvas, {
+        threshold: 0.1,
+        includeAA: false,
+        diffMask: true,
+        diffColor: [255, 82, 119],
+      });
+
+      paintDarkContextualDiff(outCanvas, curCanvas, propCanvas, diffResult);
+      appState.snapDiffStats[step.id] = {
+        diff: diffResult.diff,
+        total: diffResult.total,
+        ratio: diffResult.ratio,
+        width: diffResult.width,
+        height: diffResult.height,
+      };
+      if (statEl) {
+        statEl.textContent = formatSnapDiffRatio(diffResult.ratio);
+      }
+    }
+
+    function paintDarkContextualDiff(outCanvas, curCanvas, propCanvas, diffResult) {
+      const w = diffResult.width;
+      const h = diffResult.height;
+      outCanvas.width = w;
+      outCanvas.height = h;
+      const ctx = outCanvas.getContext("2d");
+
+      // 1. Dark base + muted spatial context of unchanged screen regions
+      ctx.fillStyle = "#06080a";
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = 0.26;
+      ctx.drawImage(propCanvas, 0, 0, w, h);
+
+      if (diffResult.diff === 0) {
+        ctx.globalAlpha = 0.88;
+        ctx.drawImage(propCanvas, 0, 0, w, h);
+        ctx.globalAlpha = 1;
+        return;
+      }
+
+      // 2. Soft perceptual glow halo from @zumer/snapdiff diffMask around changed UI regions
+      ctx.save();
+      ctx.filter = "blur(7px)";
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(diffResult.canvas, 0, 0, w, h);
+      ctx.restore();
+
+      // 3. Reveal 100% crisp Proposed UI inside changed regions so new text/buttons remain legible
+      const reveal = document.createElement("canvas");
+      reveal.width = w;
+      reveal.height = h;
+      const rCtx = reveal.getContext("2d");
+      rCtx.filter = "blur(3px)";
+      rCtx.drawImage(diffResult.canvas, 0, 0, w, h);
+      rCtx.drawImage(diffResult.canvas, 0, 0, w, h);
+      rCtx.filter = "none";
+      rCtx.globalCompositeOperation = "source-in";
+      rCtx.drawImage(propCanvas, 0, 0, w, h);
+
+      ctx.globalAlpha = 1;
+      ctx.drawImage(reveal, 0, 0, w, h);
+
+      // 4. Overlay crisp @zumer/snapdiff pixel delta mask so exact changed pixels pop unmistakably
+      ctx.globalAlpha = 0.42;
+      ctx.drawImage(diffResult.canvas, 0, 0, w, h);
+      ctx.globalAlpha = 1;
+    }
 
     function buildSvgOverlayMarkup(items, keyPrefix) {
       const defs = `
@@ -2653,12 +2985,14 @@
       stageEl.insertAdjacentHTML("beforeend", buildSvgOverlayMarkup(getAnnotations(stepId, side), keyPrefix));
     }
 
-    function attachStageInteractions(stageEl, step, side, readoutEl) {
+    function attachStageInteractions(stageEl, step, initialSide, readoutEl) {
       stageEl.classList.remove("tool-arrow", "tool-text", "tool-move");
       stageEl.classList.add(`tool-${appState.activeTool}`);
 
-      const fqn = fqnFor(step, side);
-      ensureBoundsLoaded(fqn);
+      const resolveSide = () => stageEl.dataset.side || initialSide;
+      const resolveFqn = () => fqnFor(step, resolveSide());
+      ensureBoundsLoaded(fqnFor(step, "current"));
+      if (step.proposedFqn) ensureBoundsLoaded(fqnFor(step, "proposed"));
 
       let dragState = null;
 
@@ -2670,6 +3004,8 @@
       }
 
       stageEl.onpointermove = (e) => {
+        const side = resolveSide();
+        const fqn = resolveFqn();
         const pt = relCoords(e);
         const tree = appState.boundsCache[fqn];
         const hit = hitTestBounds(tree, pt.x, pt.y);
@@ -2706,6 +3042,9 @@
 
       stageEl.onpointerdown = (e) => {
         if (e.button !== 0) return;
+        if (e.target.closest(".wipe-divider")) return;
+        const side = resolveSide();
+        const fqn = resolveFqn();
         const pt = relCoords(e);
         const hitAnnoEl = e.target.closest("[data-anno-id]");
         const existingItems = getAnnotations(step.id, side).map(a => ({ ...a }));
@@ -2761,6 +3100,8 @@
 
       stageEl.onpointerup = (e) => {
         if (!dragState) return;
+        const side = resolveSide();
+        const fqn = resolveFqn();
         const finished = dragState;
         dragState = null;
         try { stageEl.releasePointerCapture(e.pointerId); } catch (_) {}
@@ -2780,6 +3121,7 @@
       stageEl.ondblclick = (e) => {
         const hitAnnoEl = e.target.closest("[data-anno-id]");
         if (!hitAnnoEl) return;
+        const side = resolveSide();
         const id = hitAnnoEl.dataset.annoId;
         const items = getAnnotations(step.id, side).map(a => ({ ...a }));
         const target = items.find(a => a.id === id);
@@ -2792,7 +3134,28 @@
     }
 
     async function renderAnnotatedPngDataUrl(step, side) {
-      const stageImg = document.querySelector(`.stage-wrap[data-step="${step.id}"][data-side="${side}"] img.preview-img`);
+      // Capture live DOM stage directly via @zumer/snapdom v3.7.1 when in Unified SnapDiff view!
+      if ((document.documentElement.dataset.paneMode || "diff") === "diff") {
+        const snapStage = document.querySelector(`section#step_${step.id} .snapdiff-stage`);
+        const engine = await ensureSnapDiffEngine();
+        if (engine && engine.snapdom && snapStage && snapStage.offsetWidth > 20) {
+          try {
+            const snapResult = await engine.snapdom(snapStage, {
+              dpr: 2,
+              scale: 1,
+              embedFonts: true,
+              invalidate: true,
+              exclude: (el) => el && el.classList && el.classList.contains("wipe-divider"),
+            });
+            const domCanvas = await snapResult.toCanvas({ canvas: null });
+            if (domCanvas && domCanvas.width > 20 && domCanvas.height > 20) {
+              return domCanvas.toDataURL("image/png");
+            }
+          } catch (_) {}
+        }
+      }
+
+      const stageImg = document.querySelector(`.render-pane .stage-wrap[data-step="${step.id}"][data-side="${side}"] img.preview-img`);
       if (!stageImg || !stageImg.complete || !stageImg.naturalWidth) return null;
 
       const w = stageImg.naturalWidth;
@@ -2968,6 +3331,44 @@
           </div>
 
           <div class="renders-pair">
+            <!-- Unified @zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1 Visual Diff Stage (Default) -->
+            <div class="render-pane snapdiff-pane">
+              <div class="pane-bar">
+                <div class="underline-tabs snapdiff-mode-tabs" data-diff-tabs="${step.id}">
+                  <button type="button" data-diff-mode="diff" class="active">Diff</button>
+                  <button type="button" data-diff-mode="slider">Wipe</button>
+                  <button type="button" data-diff-mode="proposed">Proposed</button>
+                  <button type="button" data-diff-mode="current">Current</button>
+                </div>
+                <div class="snapdiff-bar-right">
+                  <span class="snapdiff-delta-text" data-diff-stat="${step.id}"></span>
+                  <span class="pane-actions">
+                    <button type="button" class="btn btn-text" data-diff-undo="${step.id}">Undo</button>
+                    <button type="button" class="btn btn-text" data-diff-clear="${step.id}">Clear</button>
+                  </span>
+                </div>
+              </div>
+              <div class="stage-wrap snapdiff-stage" data-step="${step.id}" data-side="proposed" data-view-mode="diff">
+                <canvas class="snapdiff-canvas" data-diff-canvas="${step.id}"></canvas>
+                <div class="snapdiff-wipe-wrap" data-wipe-wrap="${step.id}">
+                  <img class="wipe-base-img" data-wipe-proposed="${step.id}" alt="${escapeHtml(step.title)} proposed" />
+                  <div class="wipe-clip-layer">
+                    <img data-wipe-current="${step.id}" alt="${escapeHtml(step.title)} current" />
+                  </div>
+                  <div class="wipe-divider" data-wipe-divider="${step.id}" title="Drag to compare Current vs Proposed">
+                    <div class="wipe-knob">
+                      <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M6.2 5.5L2.8 9L6.2 12.5" />
+                        <path d="M11.8 5.5L15.2 9L11.8 12.5" />
+                      </svg>
+                    </div>
+                  </div>
+                </div>
+                <img class="snapdiff-solo-img" data-solo-img="${step.id}" alt="${escapeHtml(step.title)}" />
+              </div>
+              <div class="composable-readout" data-readout="${step.id}_diff"></div>
+            </div>
+
             <div class="render-pane current-pane">
               <div class="pane-bar">
                 <span class="pane-kind">Current</span>
@@ -3015,8 +3416,8 @@
                 <textarea name="comment" placeholder="Comment on ${escapeHtml(step.shortTitle)}…"></textarea>
                 <div class="comment-form-actions">
                   <div class="underline-tabs" data-target-side="${step.id}">
-                    <button type="button" data-side="current" class="active">Current</button>
-                    <button type="button" data-side="proposed">Proposed</button>
+                    <button type="button" data-side="current">Current</button>
+                    <button type="button" data-side="proposed" class="active">Proposed</button>
                   </div>
                   <button type="submit" class="btn btn-primary">Send</button>
                 </div>
@@ -3028,10 +3429,89 @@
         `;
 
         ["current", "proposed"].forEach((side) => {
-          const stageEl = sec.querySelector(`.stage-wrap[data-side="${side}"]`);
+          const stageEl = sec.querySelector(`.render-pane.${side}-pane .stage-wrap`);
           const readoutEl = sec.querySelector(`[data-readout="${step.id}_${side}"]`);
           renderSvgInStage(stageEl, step.id, side);
           attachStageInteractions(stageEl, step, side, readoutEl);
+        });
+
+        let targetSide = "proposed";
+        const sideTabs = sec.querySelector(`[data-target-side="${step.id}"]`);
+        const setFormTargetSide = (nextSide) => {
+          targetSide = nextSide;
+          sideTabs.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.side === nextSide));
+        };
+
+        const snapStageEl = sec.querySelector(".snapdiff-stage");
+        const snapReadoutEl = sec.querySelector(`[data-readout="${step.id}_diff"]`);
+        renderSvgInStage(snapStageEl, step.id, "proposed");
+        attachStageInteractions(snapStageEl, step, "proposed", snapReadoutEl);
+
+        const curImgEl = sec.querySelector(".current-pane img.preview-img");
+        const propImgEl = sec.querySelector(".proposed-pane img.preview-img");
+        const triggerDiffWhenReady = () => {
+          if (curImgEl.complete && curImgEl.naturalWidth && propImgEl.complete && propImgEl.naturalWidth) {
+            computeAndPaintStepSnapDiff(step);
+          }
+        };
+        curImgEl.addEventListener("load", triggerDiffWhenReady);
+        propImgEl.addEventListener("load", triggerDiffWhenReady);
+        triggerDiffWhenReady();
+
+        // Mode tabs on Unified SnapDiff card: Diff · Wipe · Proposed · Current
+        const diffTabs = sec.querySelector(`[data-diff-tabs="${step.id}"]`);
+        diffTabs.querySelectorAll("button[data-diff-mode]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const mode = btn.dataset.diffMode;
+            diffTabs.querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+            snapStageEl.dataset.viewMode = mode;
+            const mappedSide = mode === "current" ? "current" : "proposed";
+            snapStageEl.dataset.side = mappedSide;
+            setFormTargetSide(mappedSide);
+            const soloImg = sec.querySelector(`[data-solo-img="${step.id}"]`);
+            if (soloImg) {
+              const srcEl = mode === "current" ? curImgEl : propImgEl;
+              if (srcEl && srcEl.src && srcEl.src !== TRANSPARENT_PIXEL) soloImg.src = srcEl.src;
+            }
+            renderSvgInStage(snapStageEl, step.id, mappedSide);
+          });
+        });
+
+        // Interactive Wipe Divider Drag
+        const wipeWrap = sec.querySelector(`[data-wipe-wrap="${step.id}"]`);
+        const wipeDivider = sec.querySelector(`[data-wipe-divider="${step.id}"]`);
+        if (wipeWrap && wipeDivider) {
+          let wiping = false;
+          const updateWipe = (clientX) => {
+            const r = wipeWrap.getBoundingClientRect();
+            const pct = Math.max(0, Math.min(100, ((clientX - r.left) / Math.max(1, r.width)) * 100));
+            wipeWrap.style.setProperty("--wipe-pct", `${pct.toFixed(1)}%`);
+          };
+          wipeDivider.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            wiping = true;
+            wipeDivider.setPointerCapture(e.pointerId);
+            updateWipe(e.clientX);
+          });
+          wipeDivider.addEventListener("pointermove", (e) => {
+            if (!wiping) return;
+            updateWipe(e.clientX);
+          });
+          wipeDivider.addEventListener("pointerup", (e) => {
+            if (!wiping) return;
+            wiping = false;
+            try { wipeDivider.releasePointerCapture(e.pointerId); } catch (_) {}
+          });
+        }
+
+        sec.querySelector(`[data-diff-undo="${step.id}"]`).addEventListener("click", () => {
+          const s = snapStageEl.dataset.side || "proposed";
+          persistAnnotations(step.id, s, getAnnotations(step.id, s).slice(0, -1));
+        });
+        sec.querySelector(`[data-diff-clear="${step.id}"]`).addEventListener("click", () => {
+          const s = snapStageEl.dataset.side || "proposed";
+          persistAnnotations(step.id, s, []);
         });
 
         sec.querySelectorAll("[data-undo]").forEach(btn => {
@@ -3059,13 +3539,9 @@
           });
         });
 
-        let targetSide = "current";
-        const sideTabs = sec.querySelector(`[data-target-side="${step.id}"]`);
         sideTabs.querySelectorAll("button").forEach(btn => {
           btn.addEventListener("click", () => {
-            sideTabs.querySelectorAll("button").forEach(b => b.classList.remove("active"));
-            btn.classList.add("active");
-            targetSide = btn.dataset.side;
+            setFormTargetSide(btn.dataset.side);
           });
         });
 
@@ -4819,19 +5295,19 @@
 
       const effectivePaneMode = appState.userPaneMode
         ? appState.userPaneMode
-        : (w < 410 ? "single" : "pair");
+        : "diff";
       root.dataset.paneMode = effectivePaneMode;
-      root.dataset.activeSide = appState.activeViewSide || "current";
 
       const paneBtn = document.getElementById("paneModeBtn");
       if (paneBtn) {
-        paneBtn.classList.toggle("active", effectivePaneMode === "single");
+        paneBtn.classList.toggle("active", effectivePaneMode === "pair");
+        paneBtn.title = effectivePaneMode === "pair" ? "Switch to Visual Diff" : "Switch to 2-up side-by-side";
       }
     }
 
     document.getElementById("paneModeBtn").addEventListener("click", () => {
-      const currentEffective = document.documentElement.dataset.paneMode || "pair";
-      appState.userPaneMode = currentEffective === "single" ? "pair" : "single";
+      const currentEffective = document.documentElement.dataset.paneMode || "diff";
+      appState.userPaneMode = currentEffective === "diff" ? "pair" : "diff";
       syncHostLayoutEnvironment();
     });
 
@@ -4859,16 +5335,9 @@
       });
     })();
 
-    document.getElementById("singleSideTabs").querySelectorAll("button[data-view-side]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        appState.activeViewSide = btn.dataset.viewSide;
-        document.querySelectorAll("#singleSideTabs button").forEach(b => b.classList.toggle("active", b === btn));
-        syncHostLayoutEnvironment();
-      });
-    });
-
-    window.addEventListener("resize", syncHostLayoutEnvironment);
-    syncHostLayoutEnvironment();
+      window.addEventListener("resize", syncHostLayoutEnvironment);
+      syncHostLayoutEnvironment();
+      ensureSnapDiffEngine();
 
     async function bootstrap() {
       loadLocalFallback();

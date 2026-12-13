@@ -110,7 +110,7 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
                 }"""
             )
             assert ext_metrics["host"] == "external", f"Expected external browser detection: {ext_metrics}"
-            assert ext_metrics["paneMode"] == "pair"
+            assert ext_metrics["paneMode"] == "diff"
             assert ext_metrics["padLeft"] == "20px"
             assert ext_metrics["belowCols"] == 2
             assert ext_metrics["overflow"] <= 0
@@ -128,36 +128,45 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
                     const root = document.documentElement;
                     const h1 = document.getElementById('panelTitle');
                     const paneInner = document.querySelector('#viewsPane .pane-inner');
-                    const curRect = document.querySelector('.render-pane.current-pane').getBoundingClientRect();
-                    const propRect = document.querySelector('.render-pane.proposed-pane').getBoundingClientRect();
+                    const diffPaneRect = document.querySelector('.render-pane.snapdiff-pane').getBoundingClientRect();
+                    const curPaneCs = getComputedStyle(document.querySelector('.render-pane.current-pane'));
                     const belowGrid = document.querySelector('.below-pair-grid');
                     return {
                       host: root.dataset.browserHost,
                       paneMode: root.dataset.paneMode,
                       padLeft: getComputedStyle(paneInner).paddingLeft,
                       titleHeight: h1.getBoundingClientRect().height,
-                      sideBySide: Math.abs(curRect.top - propRect.top) < 6 && propRect.left > curRect.left,
-                      paneWidthEach: curRect.width,
+                      diffWidth: diffPaneRect.width,
+                      curHiddenInDiffMode: curPaneCs.opacity === '0' && curPaneCs.pointerEvents === 'none',
                       belowCols: getComputedStyle(belowGrid).gridTemplateColumns.split(' ').length,
                       overflow: root.scrollWidth - window.innerWidth,
                     };
                 }"""
             )
             assert emb_metrics["host"] == "antigravity", f"Expected antigravity embedded detection: {emb_metrics}"
+            assert emb_metrics["paneMode"] == "diff", f"Default mode must be Unified SnapDiff visual diff: {emb_metrics}"
             assert emb_metrics["padLeft"] == "8px", f"Expected reclaimed 8px gutters in embedded mode: {emb_metrics}"
             assert emb_metrics["titleHeight"] < 30, f"Title must remain 1 line in narrow embedded pane: {emb_metrics}"
-            assert emb_metrics["sideBySide"] and emb_metrics["paneWidthEach"] >= 225, f"Expected maximized 2-up panes: {emb_metrics}"
+            assert emb_metrics["diffWidth"] >= 440 and emb_metrics["curHiddenInDiffMode"], (
+                f"Expected full-width unified SnapDiff card instead of squished side-by-side: {emb_metrics}"
+            )
             assert emb_metrics["belowCols"] == 1, f"Below-pair cards must stack 1fr in narrow embedded browser: {emb_metrics}"
             assert emb_metrics["overflow"] <= 0, f"Zero horizontal overflow allowed in embedded browser: {emb_metrics}"
 
-            # Toggle 1-Up zoom button in embedded mode & flip Current -> Proposed
+            # Switch unified SnapDiff card modes (Diff -> Wipe -> Proposed -> Current) & toggle optional 2-Up pair
+            emb_page.locator('[data-diff-tabs="01_first_load"] button[data-diff-mode="slider"]').click()
+            assert emb_page.locator('[data-wipe-wrap="01_first_load"]').is_visible()
+            emb_page.locator('[data-diff-tabs="01_first_load"] button[data-diff-mode="current"]').click()
+            assert emb_page.locator('[data-solo-img="01_first_load"]').is_visible()
+            emb_page.locator('[data-diff-tabs="01_first_load"] button[data-diff-mode="diff"]').click()
+            assert emb_page.locator('[data-diff-canvas="01_first_load"]').is_visible()
+
             emb_page.locator("#paneModeBtn").click()
-            assert emb_page.evaluate("document.documentElement.dataset.paneMode") == "single"
+            assert emb_page.evaluate("document.documentElement.dataset.paneMode") == "pair"
             assert emb_page.locator(".render-pane.current-pane").first.is_visible()
-            assert not emb_page.locator(".render-pane.proposed-pane").first.is_visible()
-            emb_page.locator('#singleSideTabs button[data-view-side="proposed"]').click()
             assert emb_page.locator(".render-pane.proposed-pane").first.is_visible()
-            assert not emb_page.locator(".render-pane.current-pane").first.is_visible()
+            emb_page.locator("#paneModeBtn").click()
+            assert emb_page.evaluate("document.documentElement.dataset.paneMode") == "diff"
 
             # Check DRAW tab in narrow embedded browser has zero horizontal overflow & unclipped upward color pop-up
             emb_page.locator('#bottomGlassDock button[data-main-tab="draw"]').click()
@@ -166,7 +175,7 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             draw_overflow = emb_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             assert draw_overflow <= 0
 
-            # C) Ultra-narrow embedded split (< 410px, e.g. 375x800) auto-switches to 1-Up & dot-only cognizance without overflow
+            # C) Ultra-narrow embedded split (< 410px, e.g. 375x800) defaults cleanly to Unified SnapDiff without overflow
             micro_page = emb_ctx.new_page()
             micro_page.set_viewport_size({"width": 375, "height": 800})
             micro_page.goto(url, wait_until="networkidle")
@@ -182,7 +191,7 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             assert micro_metrics == {
                 "host": "antigravity",
                 "tier": "micro",
-                "paneMode": "single",
+                "paneMode": "diff",
                 "cogLabelDisplay": "none",
                 "overflow": 0,
             }, f"Unexpected micro embedded layout metrics: {micro_metrics}"
@@ -229,6 +238,9 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
 
             # 1. Sidecar mode automatically forces antigravity side-panel layout without browser UA hacks
             assert page.evaluate("document.documentElement.dataset.browserHost") == "antigravity"
+
+            # Wait for bootstrap() to finish hydrating initial state before testing live host theme-change postMessages
+            page.wait_for_function("Boolean(document.querySelector('[data-diff-canvas=\"01_first_load\"]'))", timeout=10_000)
 
             # 1b. Cold load dynamically reads live customThemeSeeds from ~/.gemini/config/config.json (zero hardcoded theme!)
             api_theme = json.loads(urllib.request.urlopen(f"{url}/api/theme", timeout=3).read().decode("utf-8"))
@@ -336,6 +348,7 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
                       dockBgAlpha: parseAlpha(dockCs.backgroundColor),
                       stopText: document.getElementById('cancelAgentBtn').textContent.trim(),
                       titleClipped: h1.scrollWidth > h1.clientWidth,
+                      titleCenterOffsetPx: Math.abs((h1.getBoundingClientRect().left + h1.getBoundingClientRect().width / 2) - (window.innerWidth / 2)),
                       hasOldViewsToolbar: Boolean(document.querySelector('#viewsPane .anno-toolbar')),
                       allImgsLoaded: imgs.length === 24 && imgs.every(i => i.complete && i.naturalWidth > 200),
                       usesDataUrlInSidecar: imgs.every(i => i.src.startsWith('data:image/')),
@@ -359,10 +372,54 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             assert views_sidecar_check["stopText"] == "" and not views_sidecar_check["titleClipped"], (
                 f"Stop button must be icon-only and HUMAN REVIEW PANEL title must not truncate: {views_sidecar_check}"
             )
+            assert views_sidecar_check["titleCenterOffsetPx"] <= 4.0, (
+                f"HUMAN REVIEW PANEL must be centered at the top of the side panel title bar: {views_sidecar_check}"
+            )
             assert not views_sidecar_check["hasOldViewsToolbar"], "Horizontal #viewsPane .anno-toolbar must be removed"
             assert views_sidecar_check["allImgsLoaded"] and views_sidecar_check["usesDataUrlInSidecar"], (
                 f"Sidecar preview images must hydrate via window.sidecar.fetch data URLs without breaking: {views_sidecar_check}"
             )
+
+            # 2c. Verify @zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1 engine computed live pixel diff canvas & DOM capture!
+            page.wait_for_function(
+                """() => {
+                    const c1 = document.querySelector('[data-diff-canvas="01_first_load"]');
+                    const c6 = document.querySelector('[data-diff-canvas="06_talking_avatar"]');
+                    const st6 = document.querySelector('[data-diff-stat="06_talking_avatar"]');
+                    return window.__zumerSnap && c1 && c1.width > 200 && c6 && c6.width > 200 && st6 && st6.textContent.includes('Δ');
+                }""",
+                timeout=12_000,
+            )
+            zumer_metrics = page.evaluate(
+                """async () => {
+                    const eng = window.__zumerSnap;
+                    const diffC = document.querySelector('[data-diff-canvas="06_talking_avatar"]');
+                    const stat01 = document.querySelector('[data-diff-stat="01_first_load"]').textContent.trim();
+                    const stat06 = document.querySelector('[data-diff-stat="06_talking_avatar"]').textContent.trim();
+                    const snapStage = document.querySelector('section#step_06_talking_avatar .snapdiff-stage');
+                    const domCapture = await eng.snapdom(snapStage, { dpr: 1, scale: 1, invalidate: true });
+                    const domCanvas = await domCapture.toCanvas({ canvas: null });
+                    return {
+                      versions: eng.versions,
+                      hasDiffCanvasFn: typeof eng.diffCanvas === 'function',
+                      hasSnapdomFn: typeof eng.snapdom === 'function',
+                      hasRunner: Boolean(eng.runner && typeof eng.runner.run === 'function'),
+                      diffCanvasW: diffC.width,
+                      diffCanvasH: diffC.height,
+                      stat01,
+                      stat06,
+                      domCaptureW: domCanvas.width,
+                      domCaptureH: domCanvas.height,
+                    };
+                }"""
+            )
+            assert zumer_metrics["versions"] == {"snapdiff": "0.3.1", "snapdom": "3.7.1"}, f"Unexpected @zumer versions: {zumer_metrics}"
+            assert zumer_metrics["hasDiffCanvasFn"] and zumer_metrics["hasSnapdomFn"] and zumer_metrics["hasRunner"]
+            assert zumer_metrics["diffCanvasW"] > 200 and "Δ" in zumer_metrics["stat01"]
+            assert "Δ" in zumer_metrics["stat06"] and zumer_metrics["stat06"] != "0% Δ", (
+                f"Expected @zumer/snapdiff to detect real visual delta on Step 6: {zumer_metrics}"
+            )
+            assert zumer_metrics["domCaptureW"] > 200 and zumer_metrics["domCaptureH"] > 400
 
             # 3. Verify unified morphing see-through Liquid Glass dock uses 3 icons (zero text labels) & vendored @limrun/ui core
             assert page.locator("#remoteTextForm").count() == 0, "Detached #remoteTextForm must be merged into #bottomGlassDock"
@@ -617,8 +674,9 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             assert "blur" in band_metrics["backdropFilter"]
             assert band_metrics["bandHeight"] > band_metrics["btnHeight"] + 12
 
-            # 4. Draw arrow + text overlay on Step 6 & run live Google Antigravity SDK turn
-            stage06 = page.locator('section#step_06_talking_avatar .stage-wrap[data-side="current"]')
+            # 4. Draw arrow overlay on Unified SnapDiff Stage (Current tab) & capture via @zumer/snapdom v3.7.1 for Google Antigravity SDK
+            page.locator('[data-diff-tabs="06_talking_avatar"] button[data-diff-mode="current"]').click()
+            stage06 = page.locator('section#step_06_talking_avatar .snapdiff-stage')
             stage06.scroll_into_view_if_needed()
             box = stage06.bounding_box()
             assert box is not None
@@ -732,7 +790,7 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             page.locator("#stepJumpTrigger").click()
             page.locator('#stepJumpMenu button[data-step-jump="01_first_load"]').click()
             page.evaluate("window.__noReloadSentinel = 'alive_without_refresh';")
-            img_locator = page.locator('section#step_01_first_load .stage-wrap[data-side="current"] img.preview-img')
+            img_locator = page.locator('section#step_01_first_load .current-pane img.preview-img')
             old_src = img_locator.get_attribute("src") or ""
 
             fqn_01 = "com.clipstudio.previews.StudioJourneyPreviewsKt.Journey01FirstLoadHomePreview"
