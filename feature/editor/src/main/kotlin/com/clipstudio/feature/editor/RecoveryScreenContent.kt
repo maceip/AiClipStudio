@@ -338,7 +338,7 @@ fun MissingSourceScreenContent(
     verticalArrangement = Arrangement.spacedBy(StudioSpace.s16),
   ) {
     Text(
-      text = "The original ${uiState.missingSourceName ?: "train video"} is unavailable.",
+      text = "The original ${uiState.missingSourceName ?: "video"} is unavailable.",
       style = StudioType.title,
       color = colors.ink,
       modifier = Modifier.testTag("missing_source_title"),

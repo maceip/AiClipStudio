@@ -255,7 +255,8 @@ class Tier3CrossFeaturePairwiseTest {
     }
     // The rebuilt sub-screens name their return in visible words, for example "Back to
     // Settings", so the return is a text action and carries no icon content description.
-    val namedReturn = hasText("Back", substring = true, ignoreCase = true) and hasClickAction()
+    val namedReturn = (hasText("Back", substring = true, ignoreCase = true) or
+      hasText("Return to ", substring = true, ignoreCase = true)) and hasClickAction()
     composeRule.onAllNodes(namedReturn)[0].performClick()
   }
 
@@ -780,6 +781,7 @@ class Tier3CrossFeaturePairwiseTest {
 
     val renderVm = RenderQueueViewModel(InMemoryExportJobStore(listOf(exportRecord)))
     val libraryVm = LibraryViewModel(
+      renderQueueRepository = container.renderQueueRepository,
       clipRepository = container.clipRepository,
       modelRepository = container.modelRepository,
       llmEngine = container.llmEngine,
@@ -829,7 +831,8 @@ class Tier3CrossFeaturePairwiseTest {
     showLibrary = true
     composeRule.waitForIdle()
     awaitFlowStatePumpingMain(libraryVm.uiState) { state ->
-      state.clips.any { it.id == clip.id && it.status == ClipStatus.RENDERED }
+      state.clips.any { it.id == clip.id && it.status == ClipStatus.RENDERED } &&
+        state.completedExports[clip.id] == outMp4.absolutePath
     }
     scrollUntilNodeExists(composeRule, hasTestTag("clip_card_${clip.id}"))
     composeRule.onNodeWithTag("clip_card_${clip.id}").assertIsDisplayed()

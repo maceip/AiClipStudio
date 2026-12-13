@@ -58,27 +58,31 @@ object MingVoiceEncoder {
     sampleRate: Int = SAMPLE_RATE,
   ): FloatArray {
     require(rawSamples.size >= MIN_SAMPLES) { "The recording must be at least 1 second long." }
+    var clipped = 0
+    var sum = 0.0
     var sumSq = 0.0
     var peak = 0f
     for (s in rawSamples) {
-      if (!s.isFinite()) continue
+      require(s.isFinite()) { "The voice sample contains invalid audio." }
+      if (kotlin.math.abs(s) >= 0.999f) clipped++
+      sum += s
       val a = kotlin.math.abs(s)
       if (a > peak) peak = a
       sumSq += s.toDouble() * s.toDouble()
     }
-    val rms = kotlin.math.sqrt(sumSq / rawSamples.size)
+    require(clipped * 100L < rawSamples.size) { "The recording is distorted. Move away from the microphone and try again." }
+    val dc = sum / rawSamples.size
+    val rms = kotlin.math.sqrt((sumSq / rawSamples.size - dc * dc).coerceAtLeast(0.0))
     require(rms >= MIN_SPEECH_RMS && peak >= MIN_SPEECH_PEAK) {
       "Your recording was silent — check microphone access and speak clearly."
     }
 
-    val needsTrim = rawSamples.size > MAX_SAMPLES || peak < QUIET_PEAK_THRESHOLD
-    var conditioned = if (needsTrim) {
-      trimEdgeSilence(rawSamples, sampleRate)
-    } else {
-      rawSamples
-    }
-    if (conditioned.size > MAX_SAMPLES) {
-      conditioned = conditioned.copyOf(MAX_SAMPLES)
+    val centered = if (kotlin.math.abs(dc) > 0.001) {
+      FloatArray(rawSamples.size) { (rawSamples[it] - dc.toFloat()).coerceIn(-1f, 1f) }
+    } else rawSamples
+    var conditioned = trimEdgeSilence(centered, sampleRate)
+    require(conditioned.size <= MAX_SAMPLES) {
+      "The spoken sample exceeds 10 seconds. Record a shorter sentence and match its transcript."
     }
 
     var trimmedPeak = 0f
@@ -97,20 +101,21 @@ object MingVoiceEncoder {
 
   private fun trimEdgeSilence(samples: FloatArray, sampleRate: Int): FloatArray {
     val win = (sampleRate * 0.05).toInt().coerceAtLeast(1)
-    val nWin = samples.size / win
+    val nWin = (samples.size + win - 1) / win
     if (nWin < 6) return if (samples.size > MAX_SAMPLES) samples.copyOf(MAX_SAMPLES) else samples
     val winRms = DoubleArray(nWin) { w ->
       var acc = 0.0
       val off = w * win
-      for (i in 0 until win) {
+      val count = minOf(win, samples.size - off)
+      for (i in 0 until count) {
         val v = samples[off + i].toDouble()
         acc += v * v
       }
-      kotlin.math.sqrt(acc / win)
+      kotlin.math.sqrt(acc / count)
     }
     val maxRms = winRms.maxOrNull() ?: return samples
     if (maxRms <= 0.0) return samples
-    val thresh = maxRms * 0.12
+    val thresh = maxRms * 0.025
     val firstActive = winRms.indexOfFirst { it >= thresh }
     val lastActive = winRms.indexOfLast { it >= thresh }
     if (firstActive < 0 || lastActive < firstActive) return samples

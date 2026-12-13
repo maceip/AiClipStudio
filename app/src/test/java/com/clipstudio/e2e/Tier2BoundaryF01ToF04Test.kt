@@ -661,7 +661,8 @@ class Tier2BoundaryF01ToF04Test {
       }
     }
 
-    composeRule.onNodeWithText("No clips match this filter yet").assertIsDisplayed()
+    composeRule.onNodeWithText("No matching clips").assertIsDisplayed()
+    composeRule.onNodeWithTag("library_clear_filters").assertIsDisplayed()
     assertTrue(
       "Filtered empty Library state must not keep the previous clips on screen",
       composeRule.onAllNodesWithTag("clip_card_clip-user-solar").fetchSemanticsNodes().isEmpty(),

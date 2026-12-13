@@ -23,6 +23,8 @@ import kotlin.math.roundToLong
 data class AvatarFrameSegment(
   val startMs: Long,
   val frameFiles: List<File>,
+  val sourceStartMs: Long = 0,
+  val durationMs: Long = Long.MAX_VALUE,
 )
 
 /** Talking-head frames for a whole clip; time outside every segment shows the still portrait. */
@@ -38,8 +40,8 @@ data class AvatarFrameTrack(
   fun frameFileAt(timeMs: Long): File? {
     for (segment in segments) {
       val local = timeMs - segment.startMs
-      if (local < 0L) continue
-      val index = (local * fps / 1000L).toInt()
+      if (local < 0L || local >= segment.durationMs) continue
+      val index = ((local + segment.sourceStartMs) * fps / 1000L).toInt()
       if (index < segment.frameFiles.size) return segment.frameFiles[index]
     }
     return null
@@ -143,7 +145,11 @@ class AvatarFrameSequenceOverlay(
   override fun getBitmap(presentationTimeUs: Long): Bitmap {
     val timelineMs = ((presentationTimeUs.coerceAtLeast(0L) / 1_000.0) * safeSpeed).roundToLong()
     val file = track.frameFileAt(timelineMs)
-      ?: return still ?: compose(stillPortrait, timelineMs).also { still = it }
+      ?: return still ?: run {
+        // The unmodified high-resolution portrait is already on the backdrop.
+        if (isFullResPasteBack) Bitmap.createBitmap(overlayW, overlayH, Bitmap.Config.ARGB_8888)
+        else compose(stillPortrait, timelineMs)
+      }.also { still = it }
     shown?.let { if (file == shownFile) return it }
     val decoded = BitmapFactory.decodeFile(file.absolutePath)
     if (decoded == null) {
@@ -180,10 +186,11 @@ class AvatarFrameSequenceOverlay(
     featherMask?.let { if (!it.isRecycled) return it }
     val bmp = Bitmap.createBitmap(overlayW, overlayH, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
-    val cx = overlayW * 0.5f
-    val cy = overlayH * 0.5f
-    val rx = overlayW * 0.50f
-    val ry = overlayH * 0.50f
+    // Clipping at an output edge must not move the center of the face mask.
+    val cx = fullRect.centerX() - visibleRect.left
+    val cy = fullRect.centerY() - visibleRect.top
+    val rx = fullRect.width() * 0.50f
+    val ry = fullRect.height() * 0.50f
     val grad = RadialGradient(
       cx,
       cy,
@@ -197,6 +204,15 @@ class AvatarFrameSequenceOverlay(
     c.scale(1f, (ry / rx.coerceAtLeast(1f)), cx, cy)
     c.drawCircle(cx, cy, rx, p)
     c.restore()
+    // On the 256px network output, rows around 224 can contain a strip of corrupt
+    // pixels across the shoulders. Restore the original portrait below the jaw.
+    val top = fullRect.top - visibleRect.top
+    val fade = Paint().apply {
+      shader = LinearGradient(0f, top + fullRect.height() * 0.79f,
+        0f, top + fullRect.height() * 0.85f, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+      xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    c.drawRect(0f, 0f, overlayW.toFloat(), overlayH.toFloat(), fade)
     featherMask = bmp
     return bmp
   }

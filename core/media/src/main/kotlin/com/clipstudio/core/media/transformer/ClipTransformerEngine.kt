@@ -435,9 +435,9 @@ class ClipTransformerEngine @Inject constructor(
             }
           }
 
-          // Match Media3 output cadence directly to Ditto's native 25 fps when talking-head frames
-          // are active so every encoded frame is 1:1 with a unique avatar frame (zero 3:2 pulldown stutter).
-          val effectiveVideoFps = request.avatarFrameTrack?.fps?.takeIf { it > 0 } ?: plan.videoSegment.fps
+          // Avatar frames are sampled by presentation time. Keep the requested output
+          // cadence for generated backdrops and still images even when Ditto runs at 25 fps.
+          val effectiveVideoFps = plan.videoSegment.fps
 
           val speedParams = if (abs(safeSpeed - 1.0f) > 0.01f) {
             val provider = object : SpeedProvider {

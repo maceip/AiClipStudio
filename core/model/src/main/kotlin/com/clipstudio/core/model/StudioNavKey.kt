@@ -25,14 +25,6 @@ sealed interface StudioNavKey : NavKey {
   @Serializable
   data class Editor(val clipId: String) : StudioNavKey
 
-  /** The First render section, entries 016 to 025. */
-  @Serializable
-  data class FirstRender(val clipId: String) : StudioNavKey
-
-  /** The Speech editing section, entries 026 to 035. */
-  @Serializable
-  data class SpeechEditing(val clipId: String) : StudioNavKey
-
   @Serializable
   data class VoiceRecord(val clipId: String) : StudioNavKey
 
@@ -41,10 +33,6 @@ sealed interface StudioNavKey : NavKey {
 
   @Serializable
   data class BrollLibrary(val clipId: String) : StudioNavKey
-
-  /** The Second render section, entries 062 to 067. */
-  @Serializable
-  data class SecondRender(val clipId: String) : StudioNavKey
 
   /** The Export and return section, entries 068 to 073. */
   @Serializable
@@ -59,10 +47,6 @@ sealed interface StudioNavKey : NavKey {
    */
   @Serializable
   data class RenderJob(val jobId: String, val projectId: String, val revision: Int) : StudioNavKey
-
-  /** Entry 094: the detour demo. A clip is set when the detour returns to an editor. */
-  @Serializable
-  data class DetourDemo(val clipId: String? = null) : StudioNavKey
 
   @Serializable
   data object Settings : StudioNavKey

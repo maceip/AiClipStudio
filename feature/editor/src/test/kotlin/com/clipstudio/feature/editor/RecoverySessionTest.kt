@@ -270,6 +270,12 @@ class RecoverySessionTest {
   // ---- 091: reconnect the source ----------------------------------------------------------------
 
   @Test
+  fun a_new_clip_without_media_does_not_need_recovery() {
+    assertFalse(MissingSourceSession().missingMediaVisible)
+    assertFalse(MissingSourceSession(missingUri = " ").missingMediaVisible)
+  }
+
+  @Test
   fun a_missing_source_is_recovered_through_a_picker_in_place() {
     val missing = MissingSourceSession(
       stage = MissingSourceStage.MISSING,

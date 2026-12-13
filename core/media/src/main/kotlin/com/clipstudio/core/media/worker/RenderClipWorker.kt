@@ -146,6 +146,7 @@ class RenderClipWorker @AssistedInject constructor(
       }
       val pasteBack: Pair<Bitmap, Rect>? = portraitFile?.parentFile?.let { enrollDir ->
         loadFullResPasteBack(enrollDir)
+          ?: bmp?.let { com.clipstudio.core.ml.avatar.PortraitAcquisition.recoverLegacy(applicationContext, enrollDir, it) }
       }
       val uriStr = clip.sourceVideoUri?.trim()?.takeIf { it.isNotEmpty() }
       val mime = if (uriStr != null) {
@@ -254,7 +255,11 @@ class RenderClipWorker @AssistedInject constructor(
           val facePct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
           if (facePct != lastFacePct && !isStopped) {
             lastFacePct = facePct
-            val stage = "Step 1 of 2: animating your face ($facePct%)"
+            val stage = if (done == 0) {
+              "Step 1 of 2 · Preparing avatar animation…"
+            } else {
+              "Step 1 of 2 · Animating your face ($facePct%)"
+            }
             val overall = facePct / 2
             scheduleDbProgress(overall, stage, facePct % 5 == 0)
           }
@@ -461,10 +466,11 @@ class RenderClipWorker @AssistedInject constructor(
       val metaFile = File(enrollDir, PortraitCropper.CROP_META_FILE)
       if (!srcFile.isFile || !metaFile.isFile) return null
       return runCatching {
-        val parts = metaFile.readText().trim().split(',').mapNotNull { it.trim().toIntOrNull() }
-        if (parts.size < 6) return@runCatching null
+        val parts = metaFile.readText().trim().split(',').map { it.trim().toInt() }
+        if (parts.size != 6) return@runCatching null
         val rect = Rect(parts[0], parts[1], parts[2], parts[3])
-        if (rect.isEmpty) return@runCatching null
+        if (rect.isEmpty || rect.width() != rect.height() ||
+          !Rect(0, 0, parts[4], parts[5]).contains(rect)) return@runCatching null
         val bmp = BitmapFactory.decodeFile(srcFile.absolutePath) ?: return@runCatching null
         if (bmp.width != parts[4] || bmp.height != parts[5]) {
           bmp.recycle()

@@ -25,6 +25,13 @@ interface DittoAvatarHarness {
     accelerator: AvatarAccelerator = AvatarAccelerator.GPU,
   ): Result<AvatarEnrollmentProfile>
 
+  suspend fun enrollCapture(
+    croppedPortraitRgba256: Bitmap,
+    profileId: String,
+    accelerator: AvatarAccelerator,
+    source: PortraitSource,
+  ): Result<AvatarEnrollmentProfile> = enrollPortrait(croppedPortraitRgba256, profileId, accelerator)
+
   suspend fun loadRuntimeSubgraphs(
     accelerator: AvatarAccelerator = AvatarAccelerator.GPU,
   ): Result<Unit>

@@ -117,7 +117,7 @@ class VoiceRecorderEngine @Inject constructor(
   }
 
   @SuppressLint("MissingPermission")
-  fun startRecording(clipId: String, beatId: String? = null) {
+  fun startRecording(clipId: String, beatId: String? = null, maxDurationMs: Long? = null) {
     var attempts = 0
     while (attempts++ < 3) {
       val hasActivePriorJob = synchronized(recordLifecycleLock) {
@@ -182,8 +182,9 @@ class VoiceRecorderEngine @Inject constructor(
       recordJob = scope.launch {
         val pcmBytes = ByteArrayOutputStream()
         val shortBuffer = ShortArray(minBuffer / 2)
-        var accumulatedActiveMs = 0L
-        var lastTickMs = System.currentTimeMillis()
+        val maxSamples = maxDurationMs?.let { it * sampleRate / 1000L } ?: Long.MAX_VALUE
+        val byteBuf = ByteBuffer.allocate(shortBuffer.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var interrupted = false
         var peakHold = 0f
         var maxAbsSample = 0
 
@@ -192,11 +193,9 @@ class VoiceRecorderEngine @Inject constructor(
             recorder.startRecording()
           }
           while (isActive && !stopRequested.get()) {
-            val now = System.currentTimeMillis()
             if (pausedFlag.get()) {
               // Drain mic buffer while paused so hardware stays warm without recording audio
               recorder.read(shortBuffer, 0, shortBuffer.size)
-              lastTickMs = now
               peakHold = peakHold * 0.92f
               _state.update { current ->
                 current.copy(
@@ -209,18 +208,17 @@ class VoiceRecorderEngine @Inject constructor(
               continue
             }
 
-            val read = recorder.read(shortBuffer, 0, shortBuffer.size)
+            val remaining = maxSamples - pcmBytes.size() / 2
+            if (remaining <= 0) break
+            val read = recorder.read(shortBuffer, 0, minOf(remaining, shortBuffer.size.toLong()).toInt())
             if (read < 0) {
+              interrupted = true
               _state.update { it.copy(error = "Microphone capture interrupted (code $read)") }
               break
             }
-            val deltaMs = (now - lastTickMs).coerceIn(0L, 250L)
-            lastTickMs = now
-            accumulatedActiveMs += deltaMs
-
             if (read > 0) {
               var sumSq = 0.0
-              val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
+              byteBuf.clear()
               for (i in 0 until read) {
                 val s = shortBuffer[i]
                 val absSample = kotlin.math.abs(s.toInt())
@@ -229,7 +227,7 @@ class VoiceRecorderEngine @Inject constructor(
                 val normalized = s / 32768.0
                 sumSq += normalized * normalized
               }
-              pcmBytes.write(byteBuf.array())
+              pcmBytes.write(byteBuf.array(), 0, read * 2)
               val rms = sqrt(sumSq / read).toFloat().coerceIn(0.0001f, 1f)
               val db = (20f * log10(rms)).coerceIn(-60f, 0f)
               val boosted = meterLevelFromDb(db)
@@ -237,7 +235,7 @@ class VoiceRecorderEngine @Inject constructor(
 
               _state.update { current ->
                 current.copy(
-                  elapsedMs = accumulatedActiveMs,
+                  elapsedMs = pcmBytes.size() * 500L / sampleRate,
                   currentAmplitude = boosted,
                   peakHoldAmplitude = peakHold,
                   currentDb = db,
@@ -247,6 +245,7 @@ class VoiceRecorderEngine @Inject constructor(
             }
           }
         } catch (e: Exception) {
+          interrupted = true
           _state.update { it.copy(error = e.message) }
         } finally {
           runCatching { recorder.stop() }
@@ -255,7 +254,7 @@ class VoiceRecorderEngine @Inject constructor(
           val outDir = File(context.filesDir, "recordings").apply { mkdirs() }
           val beatSuffix = beatId?.let { "_${it.takeLast(8)}" } ?: ""
           val outFile = File(outDir, "voice_${clipId}${beatSuffix}_${System.currentTimeMillis()}.wav")
-          val raw = pcmBytes.toByteArray()
+          val raw = if (interrupted) ByteArray(0) else pcmBytes.toByteArray()
           if (raw.isNotEmpty() && maxAbsSample < 32) {
             android.util.Log.w(
               "VoiceRecorderEngine",
@@ -284,7 +283,7 @@ class VoiceRecorderEngine @Inject constructor(
                 clipId = clipId,
                 beatId = beatId,
                 filePath = outFile.absolutePath,
-                durationMs = maxOf(pcmDurationMs, accumulatedActiveMs).coerceAtLeast(200L),
+                durationMs = pcmDurationMs,
               )
               _state.update {
                 it.copy(

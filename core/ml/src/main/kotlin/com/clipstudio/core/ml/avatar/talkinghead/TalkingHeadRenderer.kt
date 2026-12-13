@@ -86,6 +86,8 @@ class TalkingHeadRenderer(
   private val preferredAccelerator: AvatarAccelerator = AvatarAccelerator.GPU,
   private val resolveGenericGraph: ((DittoSubgraphSlot) -> File?)? = null,
   private val socFamily: DeviceSocFamily = DeviceSocFamily.GENERIC_ARM64,
+  // Opt-in comparison only. No production caller enables interpolation.
+  private val benchmarkHalfRate: Boolean = false,
 ) {
   constructor(
     context: Context,
@@ -340,6 +342,8 @@ class TalkingHeadRenderer(
                   for (item in prepared) {
                     for (i in 0 until item.n) {
                       if (workerCancelled.get() || workerError.get() != null) return@Runnable
+                      // Preserve the final endpoint and never interpolate across utterances.
+                      if (benchmarkHalfRate && i % 2 == 1 && i < item.n - 1) continue
                       val globalFrame = item.frameOffset + i
                       val row = fullBlink[globalFrame % fullBlink.size]
                       val deltaEye = consts.deltaEyeArr.copyOfRange(row * DittoHostMath.KP_FLOATS, (row + 1) * DittoHostMath.KP_FLOATS)
@@ -375,6 +379,7 @@ class TalkingHeadRenderer(
             val worker = pipeExec.submit(
               Runnable {
                 var globalDone = 0
+                var previous: PendingFrame? = null
                 while (!workerCancelled.get()) {
                   val pending = try {
                     queue.take()
@@ -383,6 +388,15 @@ class TalkingHeadRenderer(
                   }
                   if (pending === endSentinel || workerCancelled.get()) break
                   try {
+                    val prior = previous
+                    if (prior != null && prior.itemIndex == pending.itemIndex && pending.frameIndex == prior.frameIndex + 2) {
+                      val middle = FloatArray(pending.rgb.size) { (prior.rgb[it] + pending.rgb[it]) * 0.5f }
+                      workerBitmap.setPixels(DittoHostMath.renderToArgb(middle, size, size), 0, size, 0, 0, size, size)
+                      val file = writeFrame(prepared[pending.itemIndex].outDir, workerBitmap, pending.frameIndex - 1)
+                      synchronized(writtenPerItem) { writtenPerItem[pending.itemIndex] += file }
+                      onProgress(++globalDone, totalFrames)
+                    }
+                    if (benchmarkHalfRate) previous = pending
                     val argb = DittoHostMath.renderToArgb(pending.rgb, size, size)
                     workerBitmap.setPixels(argb, 0, size, 0, 0, size, size)
                     val outFile = writeFrame(prepared[pending.itemIndex].outDir, workerBitmap, pending.frameIndex)

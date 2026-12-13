@@ -78,8 +78,7 @@ enum class NeuralVoiceOption(
   MING_3_0("Ming-3.0 0.5B", primaryBundleId = ModelHarnessRegistry.BUNDLE_MING_TTS),
   QWEN3_TTS(
     label = "Qwen3-TTS",
-    primaryBundleId = ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B,
-    fallbackBundleId = ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT,
+    primaryBundleId = ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT,
   ),
 }
 
@@ -121,8 +120,9 @@ data class VoiceRecordUiState(
 
   val enrollableWavPath: String?
     get() = selectedBeat?.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
-      ?: recorderState.lastRecordedPath?.takeIf { it.isNotBlank() && File(it).isFile }
-      ?: clip?.voiceoverPath?.takeIf { it.isNotBlank() && File(it).isFile }
+      ?: recorderState.lastRecordedTake?.takeIf {
+        it.clipId == clip?.id && it.beatId != null && it.beatId == selectedBeat?.id && File(it.filePath).isFile
+      }?.filePath
 }
 
 @HiltViewModel
@@ -141,12 +141,10 @@ class VoiceRecordViewModel @Inject constructor(
 
   private var boundClipId: String? = null
   private var lastPersistedTakePath: String? = null
-  private var preferredVoiceBundleId: String = ModelHarnessRegistry.BUNDLE_MING_TTS
 
   init {
     viewModelScope.launch {
       settingsRepository.settings.collect { settings ->
-        preferredVoiceBundleId = settings.selectedVoiceBundleId
         val mapped = when (settings.speechEngine) {
           SpeechEnginePreference.SYSTEM_TTS -> NeuralVoiceOption.SYSTEM_TTS
           SpeechEnginePreference.MING_3_0 -> NeuralVoiceOption.MING_3_0
@@ -461,18 +459,7 @@ class VoiceRecordViewModel @Inject constructor(
 
         val bundleId = when (selectedVoice) {
           NeuralVoiceOption.MING_3_0 -> ModelHarnessRegistry.BUNDLE_MING_TTS
-          NeuralVoiceOption.QWEN3_TTS -> {
-            val fromSettings = preferredVoiceBundleId.takeIf {
-              it == ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B ||
-                it == ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT
-            }
-            if (fromSettings != null && withContext(Dispatchers.IO) { harnessRegistry.inspectBundleOnDisk(fromSettings).ready }) {
-              fromSettings
-            } else {
-              withContext(Dispatchers.IO) { resolveBundleId(NeuralVoiceOption.QWEN3_TTS) }
-                ?: ModelHarnessRegistry.BUNDLE_QWEN3_TTS_0_6B
-            }
-          }
+          NeuralVoiceOption.QWEN3_TTS -> ModelHarnessRegistry.BUNDLE_QWEN3_TTS_1_7B_LITERT
           NeuralVoiceOption.SYSTEM_TTS -> error("Unreachable")
         }
 
@@ -494,12 +481,7 @@ class VoiceRecordViewModel @Inject constructor(
           }
         }
 
-        val speakerPath = if (selectedVoice == NeuralVoiceOption.MING_3_0) {
-          clonePath
-        } else {
-          _uiState.value.creatorCloneProfile.voiceRefWavPath?.takeIf { it.isNotBlank() && File(it).isFile }
-            ?: clonePath
-        }
+        val speakerPath = clonePath.takeIf { selectedVoice == NeuralVoiceOption.MING_3_0 }
 
         for ((idx, beat) in targets.withIndex()) {
           _uiState.update {
@@ -690,6 +672,7 @@ fun VoiceRecordScreen(
    */
   onChooseWavFile: () -> Unit = {},
   viewModel: VoiceRecordViewModel = hiltViewModel(),
+  onChangeEngine: (() -> Unit)? = null,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
@@ -790,6 +773,8 @@ fun VoiceRecordScreen(
     uiState = uiState,
     onBack = onBack,
     onOpenCloneStudio = onOpenCloneStudio,
+    onChangeEngine = onChangeEngine,
+    showAvatarStepAction = true,
     onSpeakAll = viewModel::synthesizeAllBeats,
     onCancelSpeaking = viewModel::cancelSpeaking,
     onSpeakBeat = viewModel::speakBeat,

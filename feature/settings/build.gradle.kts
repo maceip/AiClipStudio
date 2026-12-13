@@ -8,6 +8,7 @@ android {
 
 dependencies {
   implementation(project(":core:ml"))
+  implementation(project(":core:media"))
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

@@ -115,7 +115,6 @@ fun LibraryScreenContent(
   // Entry 075 is a second decision: the project is only asked about once the person asks for
   // it, and the confirmation closes on either answer.
   var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
-  val shareContext = androidx.compose.ui.platform.LocalContext.current
   val bottomBarClearance = LocalStudioBottomBarClearance.current
   val colors = studioColors()
   val filterOptions = listOf<ClipStatus?>(
@@ -191,21 +190,24 @@ fun LibraryScreenContent(
       }
     }
 
-    item(span = { GridItemSpan(maxLineSpan) }) {
-      Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s12)) {
-        StudioField(
-          value = uiState.searchQuery,
-          onValueChange = onSearchChange,
-          placeholder = "Search clips or scripts",
-          testTag = "library_search_input",
-        )
-        StudioUnderlineTabs(
-          options = filterOptions,
-          selectedOption = uiState.selectedStatus,
-          labelProvider = { status -> status?.label ?: "All" },
-          onSelect = onStatusFilterSelect,
-          testTagPrefix = "library_filter_tab",
-        )
+    val hasLibrary = uiState.clips.isNotEmpty() || uiState.searchQuery.isNotEmpty() || uiState.selectedStatus != null
+    if (hasLibrary) {
+      item(span = { GridItemSpan(maxLineSpan) }) {
+        Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s12)) {
+          StudioField(
+            value = uiState.searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = "Search clips or scripts",
+            testTag = "library_search_input",
+          )
+          StudioUnderlineTabs(
+            options = filterOptions,
+            selectedOption = uiState.selectedStatus,
+            labelProvider = { status -> status?.label ?: "All" },
+            onSelect = onStatusFilterSelect,
+            testTagPrefix = "library_filter_tab",
+          )
+        }
       }
     }
 
@@ -218,35 +220,17 @@ fun LibraryScreenContent(
           modifier = Modifier.testTag("library_loading"),
         )
       }
-    } else if (uiState.filteredClips.isEmpty()) {
+    } else if (uiState.filteredClips.isEmpty() && hasLibrary) {
       item(span = { GridItemSpan(maxLineSpan) }) {
-        // No second accent action: the create surface above already owns the one primary.
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = StudioSpace.s24)
-            .testTag("library_empty_state"),
-          verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
-        ) {
-          Text(
-            text = if (uiState.searchQuery.isBlank() && uiState.selectedStatus == null) {
-              "No clips yet"
-            } else {
-              "No clips match this filter yet"
-            },
-            style = StudioType.script,
-            color = colors.ink,
-          )
-          Text(
-            text = "Write one sentence above and generate your first clip.",
-            style = StudioType.helper,
-            color = colors.muted,
-          )
-          // Entry 074 offers the way forward when nothing was found.
+        Column(modifier = Modifier.testTag("library_empty_state")) {
+          Text("No matching clips", style = StudioType.script, color = colors.ink)
           StudioTextAction(
-            label = "New clip",
-            onClick = { onNewSpark("") },
-            testTag = "library_new_clip_button",
+            label = "Clear search and filters",
+            onClick = {
+              onSearchChange("")
+              onStatusFilterSelect(null)
+            },
+            testTag = "library_clear_filters",
           )
         }
       }
@@ -255,20 +239,7 @@ fun LibraryScreenContent(
         ClipGridCard(
           clip = clip,
           onOpen = { onOpenClip(clip.id) },
-          onShare = {
-            val body = buildString {
-              appendLine(clip.title)
-              clip.beats.forEachIndexed { i, b -> appendLine("${i + 1}. ${b.narration}") }
-            }.trim()
-            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-              type = "text/plain"
-              putExtra(android.content.Intent.EXTRA_SUBJECT, clip.title)
-              putExtra(android.content.Intent.EXTRA_TEXT, body)
-            }
-            runCatching {
-              shareContext.startActivity(android.content.Intent.createChooser(sendIntent, clip.title))
-            }
-          },
+          exportPath = uiState.completedExports[clip.id],
           onDelete = { pendingDeleteId = clip.id },
         )
       }
@@ -369,14 +340,33 @@ fun ProjectDeleteScopeContent(
 private fun ClipGridCard(
   clip: ClipProject,
   onOpen: () -> Unit,
-  onShare: () -> Unit = {},
+  exportPath: String?,
   onDelete: () -> Unit,
 ) {
   val colors = studioColors()
   val sharedTransitionScope = LocalSharedTransitionScope.current
   val animatedVisibilityScope = LocalNavAnimatedVisibilityScope.current
   // Entry 074: the row offers what the project can do next, not one generic action.
-  val plan = projectReturnPlan(clip)
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var exportError by rememberSaveable(clip.id, exportPath) { mutableStateOf<String?>(null) }
+  fun openExport(share: Boolean) {
+    val file = exportPath?.let { java.io.File(it) }
+    if (file == null || !file.isFile || file.length() == 0L) {
+      exportError = "The export is missing. Open the project to render it again."
+      return
+    }
+    val result = if (share) {
+      com.clipstudio.core.media.export.ExportMediaActions.launchShareExport(context, file)
+    } else {
+      com.clipstudio.core.media.export.ExportMediaActions.launchPlayExport(context, file)
+    }
+    exportError = result.exceptionOrNull()?.message
+  }
+  val plan = when {
+    exportPath != null -> ProjectReturnPlan(ProjectReturnAction.WATCH_EXPORT, offersShare = true)
+    clip.status == ClipStatus.DRAFT -> projectReturnPlan(clip)
+    else -> ProjectReturnPlan(ProjectReturnAction.RESUME_EDIT, offersShare = false)
+  }
 
   val sharedThumbModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
     with(sharedTransitionScope) {
@@ -440,6 +430,7 @@ private fun ClipGridCard(
         overflow = TextOverflow.Ellipsis,
         modifier = sharedTitleModifier,
       )
+      exportError?.let { Text(it, style = StudioType.helper, color = colors.error) }
       Text(
         text = clipMetaLine(clip),
         style = StudioType.time,
@@ -455,13 +446,13 @@ private fun ClipGridCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
           StudioTextAction(
             label = plan.label,
-            onClick = onOpen,
+            onClick = { if (exportPath != null) openExport(false) else onOpen() },
             testTag = "clip_open_${clip.id}",
           )
           if (plan.offersShare) {
             StudioTextAction(
               label = "Share",
-              onClick = onShare,
+              onClick = { openExport(true) },
               testTag = "clip_share_${clip.id}",
             )
           }

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -99,8 +98,8 @@ import com.clipstudio.core.ml.avatar.DittoAvatarHarness
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadStage
-import com.clipstudio.core.ml.avatar.PortraitCropResult
-import com.clipstudio.core.ml.avatar.PortraitCropper
+import com.clipstudio.core.ml.avatar.PortraitAcquisition
+import com.clipstudio.core.ml.avatar.PortraitSource
 import com.clipstudio.core.ml.harness.MemoryBudgetOrchestrator
 import com.clipstudio.core.ml.harness.ModelHarnessRegistry
 import com.clipstudio.core.model.ActivePipelinePhase
@@ -442,21 +441,25 @@ class AvatarPreviewViewModel @Inject constructor(
     }
   }
 
+  private var portraitJob: kotlinx.coroutines.Job? = null
+
   fun attachPortraitPhoto(uri: Uri) {
+    if (portraitJob?.isActive == true) return
     val uriStr = uri.toString()
-    viewModelScope.launch {
+    portraitJob = viewModelScope.launch {
       _uiState.update {
         it.copy(
           selectedPhotoUri = uriStr,
-          dittoStatusMessage = "Cropping photo to 256×256 with FaceDetector…",
+          dittoStatusMessage = "Finding a clear view of your face…",
         )
       }
       val cropResult = runCatching {
         withContext(Dispatchers.IO) {
-          PortraitCropper.decodeAndCropPortrait256(appContext, uri)
+          PortraitAcquisition.read(appContext, uri)
         }
       }
-      cropResult.onSuccess { res ->
+      cropResult.onSuccess { capture ->
+        val res = capture.crop
         if (!res.faceDetected) {
           // No clear face was found. The previous enrollment stays usable: the crop that found
           // no face never replaces the portrait that is already enrolled.
@@ -477,16 +480,7 @@ class AvatarPreviewViewModel @Inject constructor(
           }
           return@onSuccess
         }
-        _uiState.update {
-          it.copy(
-            enrolledCropBitmap = res.bitmap256,
-            lastCropFaceDetected = res.faceDetected,
-            enrolledProfile = null,
-            dittoDrivenBitmap = null,
-            dittoStatusMessage = null,
-          )
-        }
-        enrollPortrait256()
+        enrollCapture(capture)
       }.onFailure { err ->
         _uiState.update {
           it.copy(dittoStatusMessage = "Photo crop failed: ${err.message ?: "unable to decode photo"}")
@@ -496,46 +490,34 @@ class AvatarPreviewViewModel @Inject constructor(
   }
 
   fun enrollPortrait256() {
-    viewModelScope.launch {
-      val style = _uiState.value.clip?.avatarStyle ?: AvatarStyle.NEWSROOM_ANCHOR
-      val photoUri = _uiState.value.selectedPhotoUri
-      val videoUri = _uiState.value.portraitVideoUri
-      val existingCrop = _uiState.value.enrolledCropBitmap
-      val profileId = com.clipstudio.core.model.CreatorCloneProfile.DEFAULT_PROFILE_ID
-      val accel = _uiState.value.selectedAccelerator
+    val snapshot = _uiState.value
+    val photo = snapshot.selectedPhotoUri
+    val video = snapshot.portraitVideoUri
+    if (photo != null) return attachPortraitPhoto(Uri.parse(photo))
+    if (video == null || portraitJob?.isActive == true) return
+    portraitJob = viewModelScope.launch {
+      runCatching {
+        val capture = withContext(Dispatchers.IO) { PortraitAcquisition.read(appContext, Uri.parse(video), video = true) }
+        require(capture.crop.faceDetected) { "No clear face found in this video." }
+        enrollCapture(capture)
+      }.onFailure { err -> _uiState.update { it.copy(dittoStatusMessage = err.message) } }
+    }
+  }
 
-      _uiState.update {
-        it.copy(dittoStatusMessage = "Preparing 256×256 portrait & extracting f_ref / m_ref…")
+  private suspend fun enrollCapture(capture: com.clipstudio.core.ml.avatar.PortraitCapture) {
+      capture.review.problem?.let { message ->
+        _uiState.update { it.copy(dittoStatusMessage = message) }
+        return
       }
-
-      val (bitmapToEnroll, faceDetected) = if (existingCrop != null && photoUri == null) {
-        existingCrop to (_uiState.value.lastCropFaceDetected ?: true)
-      } else {
-        val cropOutcome = runCatching {
-          withContext(Dispatchers.IO) {
-            cropPortraitForEnrollment(photoUri, videoUri, style)
-          }
-        }
-        val cropResult = cropOutcome.getOrElse { err ->
-          _uiState.update {
-            it.copy(dittoStatusMessage = "Portrait crop failed: ${err.message ?: "unknown error"}")
-          }
-          return@launch
-        }
-        cropResult.bitmap256 to cropResult.faceDetected
-      }
-
-      _uiState.update {
-        it.copy(
-          enrolledCropBitmap = bitmapToEnroll,
-          lastCropFaceDetected = faceDetected,
-        )
-      }
-
-      val result = dittoHarness.enrollPortrait(
+      val bitmapToEnroll = capture.crop.bitmap256
+      val faceDetected = capture.crop.faceDetected
+      require(faceDetected)
+      _uiState.update { it.copy(dittoStatusMessage = "Building your avatar…") }
+      val result = dittoHarness.enrollCapture(
         croppedPortraitRgba256 = bitmapToEnroll,
-        profileId = profileId,
-        accelerator = accel,
+        profileId = com.clipstudio.core.model.CreatorCloneProfile.DEFAULT_PROFILE_ID,
+        accelerator = _uiState.value.selectedAccelerator,
+        source = PortraitSource(capture.source, capture.crop.cropRect),
       )
       refreshDittoSubgraphs()
       result.onSuccess { profile ->
@@ -553,6 +535,9 @@ class AvatarPreviewViewModel @Inject constructor(
         val modeLabel = if (faceDetected) "Face locked" else "Center-upper framed"
         _uiState.update {
           it.copy(
+            enrolledCropBitmap = bitmapToEnroll,
+            lastCropFaceDetected = true,
+            dittoDrivenBitmap = null,
             enrolledProfile = profile,
             dittoStatusMessage = "Enrolled Video Clone ($modeLabel) — ready to drive from beat audio!",
           )
@@ -564,7 +549,6 @@ class AvatarPreviewViewModel @Inject constructor(
           )
         }
       }
-    }
   }
 
   fun loadDittoRuntime() {
@@ -801,35 +785,6 @@ class AvatarPreviewViewModel @Inject constructor(
     _uiState.update { it.copy(isDrivingDitto = false, dittoStatusMessage = null) }
   }
 
-  private fun cropPortraitForEnrollment(
-    photoUriStr: String?,
-    videoUriStr: String?,
-    style: AvatarStyle,
-  ): PortraitCropResult {
-    if (!photoUriStr.isNullOrBlank()) {
-      return PortraitCropper.decodeAndCropPortrait256(appContext, Uri.parse(photoUriStr))
-    }
-    if (!videoUriStr.isNullOrBlank()) {
-      val frame0 = runCatching {
-        val retriever = MediaMetadataRetriever()
-        try {
-          retriever.setDataSource(appContext, Uri.parse(videoUriStr))
-          retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        } finally {
-          retriever.release()
-        }
-      }.getOrNull()
-      if (frame0 != null) {
-        return try {
-          PortraitCropper.cropPortraitWithMetadata(frame0)
-        } finally {
-          frame0.recycle()
-        }
-      }
-    }
-    error("Take a selfie or pick a portrait photo first.")
-  }
-
   fun toggleLipSyncPreview() {
     driveFromBeatAudio()
   }
@@ -981,7 +936,7 @@ fun AvatarPreviewScreen(
     },
     onPickPhoto = {
       photoPicker.launch(
-        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
       )
     },
     onEnrollPortrait = viewModel::enrollPortrait256,
@@ -1003,7 +958,7 @@ fun AvatarPreviewScreen(
           openStudioAppSettings(context)
         PermissionRecoveryIntent.ChooseFile ->
           photoPicker.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
           )
         PermissionRecoveryIntent.Cancel ->
           viewModel.updatePermissionRecovery { it.cancel() }
@@ -1014,7 +969,7 @@ fun AvatarPreviewScreen(
             viewModel.updatePermissionRecovery { it.importCancelled() }
           OperationAction.RETRY ->
             photoPicker.launch(
-              PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+              PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
             )
           else -> Unit
         }
@@ -1306,6 +1261,7 @@ fun AvatarPreviewScreenContent(
       // Per-clip Take Selfie | Pick Photo ONLY appears in legacy as-is mode;
       // in global-persona architecture (showBeatTabsAndEditorAction = true), Avatar Clone is configured once in Clones!
       if (!showBeatTabsAndEditorAction) {
+        item { Text(com.clipstudio.core.ml.avatar.FaceReview.GUIDE) }
         item {
           if (uiState.isCameraActive) {
             Row(
@@ -1336,7 +1292,7 @@ fun AvatarPreviewScreenContent(
                 testTag = "avatar_take_selfie_button",
               )
               StudioTextAction(
-                label = "Pick Photo",
+                label = "Pick photo or video",
                 onClick = onPickPhoto,
                 modifier = Modifier.weight(1f),
                 testTag = "ditto_pick_photo_button",

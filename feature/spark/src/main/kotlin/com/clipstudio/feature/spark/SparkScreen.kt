@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -164,6 +165,7 @@ fun SparkScreen(
 
   SparkDictationHost(
     onIntent = viewModel::onIntent,
+    capturing = uiState.dictation.capturing,
   ) { requestDictation ->
     SparkScreenContent(
       uiState = uiState,
@@ -185,6 +187,7 @@ fun SparkScreen(
  */
 @Composable
 private fun SparkDictationHost(
+  capturing: Boolean,
   onIntent: (SparkIntent) -> Unit,
   content: @Composable (requestDictation: () -> Unit) -> Unit,
 ) {
@@ -197,21 +200,15 @@ private fun SparkDictationHost(
     recognizer = null
   }
 
-  val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (granted) {
-      onIntent(SparkIntent.StartDictation)
-    } else {
-      onIntent(SparkIntent.DictationPermissionDenied)
-    }
-  }
+  LaunchedEffect(capturing) { if (!capturing) stopRecognizer() }
 
   fun startRecognizer() {
     if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
       onIntent(SparkIntent.DictationFailed("Dictation is not available on this device. Type instead."))
       return
     }
+    stopRecognizer()
+    onIntent(SparkIntent.StartDictation)
     val created = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
     created.setRecognitionListener(object : android.speech.RecognitionListener {
       override fun onPartialResults(partialResults: android.os.Bundle?) {
@@ -255,18 +252,21 @@ private fun SparkDictationHost(
     onDispose { stopRecognizer() }
   }
 
-  // Returning from Android settings rechecks the permission and restores the recorder to idle.
+  val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted) {
+      startRecognizer()
+    } else {
+      onIntent(SparkIntent.DictationPermissionDenied)
+    }
+  }
+
   androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-      if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-          context,
-          android.Manifest.permission.RECORD_AUDIO,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-          stopRecognizer()
-          onIntent(SparkIntent.DictationPermissionDenied)
-        }
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && recognizer != null) {
+        stopRecognizer()
+        onIntent(SparkIntent.DiscardDictation)
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -334,6 +334,7 @@ fun SparkScreenContent(
             onIntent = onIntent,
             unifiedContinueFooter = unifiedContinueFooter,
             onRequestDictation = onRequestDictation,
+            onOpenModelManager = onOpenModelManager,
           )
       }
     }
@@ -391,6 +392,7 @@ fun SparkScreenContent(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun SparkScriptBody(
+  onOpenModelManager: () -> Unit,
   uiState: SparkUiState,
   onIntent: (SparkIntent) -> Unit,
   unifiedContinueFooter: Boolean,
@@ -406,6 +408,7 @@ private fun SparkScriptBody(
   // A move shows its undo until the person acknowledges it; a later move shows it again.
   var moveNoticeDismissed by remember(uiState.moveHistory.size) { mutableStateOf(false) }
 
+  val ideaFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   val estimatedTotalMs = uiState.beats.sumOf { it.durationMs }
 
   Column(
@@ -420,6 +423,7 @@ private fun SparkScriptBody(
       verticalArrangement = Arrangement.spacedBy(StudioSpace.s12),
     ) {
       StudioField(
+        modifier = Modifier.focusRequester(ideaFocus),
         value = uiState.ideaInput,
         onValueChange = { onIntent(SparkIntent.UpdateIdea(it)) },
         placeholder = "What do you want to explain?",
@@ -505,28 +509,43 @@ private fun SparkScriptBody(
         }
       }
 
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
-        verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
-      ) {
-        StudioTextAction(
-          label = "Explore angles",
-          onClick = { onIntent(SparkIntent.OpenAngles) },
-          testTag = "spark_angles_button",
-        )
-        StudioTextAction(
-          label = "Use the microphone",
-          onClick = onRequestDictation,
-          enabled = !uiState.dictation.capturing,
-          testTag = "spark_dictate_button",
-        )
+      if (uiState.generateOperation?.phase == com.clipstudio.core.model.OperationPhase.FAILED) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
+          StudioTextAction(label = "Open AI Models", onClick = onOpenModelManager, testTag = "spark_models")
+          StudioTextAction(
+            label = "Write it myself",
+            onClick = { onIntent(SparkIntent.WriteManually) },
+            testTag = "spark_manual",
+          )
+        }
+      } else if (uiState.beats.isEmpty() && !uiState.isGeneratingBeats) {
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16),
+          verticalArrangement = Arrangement.spacedBy(StudioSpace.s8),
+        ) {
+          StudioTextAction(
+            label = "Explore angles",
+            onClick = { onIntent(SparkIntent.OpenAngles) },
+            testTag = "spark_angles_button",
+          )
+          StudioTextAction(
+            label = "Use the microphone",
+            onClick = onRequestDictation,
+            enabled = !uiState.dictation.capturing,
+            testTag = "spark_dictate_button",
+          )
+        }
       }
     }
 
     // ---- 002 Speak the idea ----------------------------------------------------------
     if (uiState.dictation.capturing || uiState.dictation.ready || uiState.dictation.unavailableReason != null) {
-      DictationPanel(dictation = uiState.dictation, onIntent = onIntent)
+      DictationPanel(dictation = uiState.dictation, onIntent = onIntent) {
+        onIntent(SparkIntent.DiscardDictation)
+        ideaFocus.requestFocus()
+        keyboardController?.show()
+      }
     }
 
     // ---- 003 Choose an opening -------------------------------------------------------
@@ -538,18 +557,37 @@ private fun SparkScriptBody(
     if (uiState.beats.isNotEmpty()) {
       Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s4)) {
         Text(
-          text = "A " + (estimatedTotalMs / 1_000L) + "-second draft",
+          text = if (uiState.beats.any { it.narration.isBlank() }) "Write your four beats" else "A " + (estimatedTotalMs / 1_000L) + "-second draft",
           style = StudioType.title,
           color = colors.ink,
         )
         Text(
-          text = "Durations are estimates until you hear it.",
+          text = if (uiState.beats.any { it.narration.isBlank() }) "Write each line as you’d say it." else "Durations are estimates until you hear it.",
           style = StudioType.helper,
           color = colors.muted,
         )
       }
 
       uiState.beats.forEachIndexed { index, beat ->
+        if (beat.id.startsWith("manual-")) {
+          Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s4)) {
+            Text("${index + 1}  ${beat.role.displayTitle}", style = StudioType.helper, color = colors.muted)
+            StudioField(
+              value = beat.narration,
+              onValueChange = { onIntent(SparkIntent.EditBeatNarration(beat.id, it)) },
+              placeholder = when (index) {
+                0 -> "What will make them stop?"
+                1 -> "Why does it matter?"
+                2 -> "Give one concrete example."
+                else -> "What should they remember?"
+              },
+              textStyle = StudioType.script,
+              maxLines = 8,
+              testTag = "beat_narration_$index",
+            )
+          }
+          return@forEachIndexed
+        }
         val isDragging = draggingIndex == index
         BeatCard(
           beat = beat,
@@ -623,8 +661,11 @@ private fun SparkScriptBody(
         IdentityPanel(uiState = uiState, onIntent = onIntent)
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s8)) {
+          val missing = uiState.beats.firstOrNull { it.narration.isBlank() }
           StudioPrimaryAction(
             label = "Make my clip",
+            enabled = missing == null,
+            unavailableReason = missing?.let { "Write the ${it.role.displayTitle.lowercase()} before continuing." },
             onClick = { onIntent(SparkIntent.MakeMyClip) },
             operation = uiState.saveOperation,
             testTag = "spark_to_voice_button",
@@ -632,7 +673,7 @@ private fun SparkScriptBody(
           StudioTextAction(
             label = if (unifiedContinueFooter) "Skip straight to timeline" else "Skip to the timeline",
             onClick = { onIntent(SparkIntent.SaveAndOpenEditor) },
-            enabled = uiState.saveOperation == null,
+            enabled = uiState.saveOperation == null && missing == null,
             testTag = "spark_to_editor_button",
           )
         }
@@ -645,6 +686,7 @@ private fun SparkScriptBody(
 private fun DictationPanel(
   dictation: DictationState,
   onIntent: (SparkIntent) -> Unit,
+  onType: () -> Unit,
 ) {
   val colors = studioColors()
   Column(
@@ -680,7 +722,7 @@ private fun DictationPanel(
           )
           StudioTextAction(
             label = "Type instead",
-            onClick = { onIntent(SparkIntent.DiscardDictation) },
+            onClick = onType,
             testTag = "spark_dictation_discard",
           )
         }
@@ -694,7 +736,7 @@ private fun DictationPanel(
         Row(horizontalArrangement = Arrangement.spacedBy(StudioSpace.s16)) {
           StudioTextAction(
             label = "Type instead",
-            onClick = { onIntent(SparkIntent.DiscardDictation) },
+            onClick = onType,
             testTag = "spark_dictation_discard",
           )
         }
@@ -860,7 +902,7 @@ private fun BeatCard(
             StudioIcon(glyph = glyph, contentDescription = "Drag beat ${index + 1} to reorder")
           }
         }
-        Text(text = "${index + 1}", style = StudioType.helper, color = colors.muted)
+        Text(text = "${index + 1}  ${beat.role.displayTitle}", style = StudioType.helper, color = colors.muted)
       }
     }
     // The accessible moves sit on their own line, so a large text size can never squeeze them.
@@ -952,6 +994,7 @@ private fun BeatCard(
     if (sentences.isEmpty()) {
       StudioField(
         value = beat.narration,
+        placeholder = beat.role.displayTitle,
         onValueChange = { onIntent(SparkIntent.EditBeatNarration(beat.id, it)) },
         textStyle = StudioType.transcript,
         minLines = 2,

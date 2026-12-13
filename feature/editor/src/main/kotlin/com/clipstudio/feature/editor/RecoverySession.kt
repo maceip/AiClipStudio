@@ -518,9 +518,12 @@ data class MissingSourceSession(
    * purpose.
    */
   val missingMediaVisible: Boolean
-    get() = stage == MissingSourceStage.MISSING ||
-      stage == MissingSourceStage.PICKING_REPLACEMENT ||
-      stage == MissingSourceStage.PREVIEWING_REPLACEMENT
+    get() = !missingUri.isNullOrBlank() && when (stage) {
+      MissingSourceStage.MISSING,
+      MissingSourceStage.PICKING_REPLACEMENT,
+      MissingSourceStage.PREVIEWING_REPLACEMENT -> true
+      else -> false
+    }
 
   /** The original trim was restored because the replacement fits it. */
   val trimRestored: Boolean

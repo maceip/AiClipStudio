@@ -77,16 +77,14 @@ import com.clipstudio.core.data.repository.DataStoreExportJobStore
 import com.clipstudio.core.data.repository.DataStoreSessionCheckpointStore
 import com.clipstudio.core.model.OperationRecord
 import com.clipstudio.core.model.ReturnRequest
-import com.clipstudio.core.model.SessionCheckpoint
 import com.clipstudio.core.model.StudioNavKey
 import com.clipstudio.feature.editor.ExportReturnHost
-import com.clipstudio.feature.editor.FirstRenderHost
-import com.clipstudio.feature.editor.SecondRenderHost
-import com.clipstudio.feature.editor.SpeechEditingHost
 import com.clipstudio.feature.editor.AvatarPreviewScreen
 import com.clipstudio.feature.editor.BrollLibraryScreen
 import com.clipstudio.feature.editor.CloneStudioScreen
-import com.clipstudio.feature.editor.ClipEditorHost
+import com.clipstudio.feature.editor.EditorScreen
+import com.clipstudio.feature.render.WorkRenderQueueScreen
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.clipstudio.feature.editor.VoiceRecordScreen
 import com.clipstudio.feature.library.LibraryDetailPlaceholder
 import com.clipstudio.feature.library.LibraryScreen
@@ -151,9 +149,6 @@ internal fun computeStudioPaneDirective(
 
 internal fun isSubScreenKey(key: NavKey?): Boolean = when (key) {
   is StudioNavKey.Editor,
-  is StudioNavKey.FirstRender,
-  is StudioNavKey.SpeechEditing,
-  is StudioNavKey.SecondRender,
   is StudioNavKey.ExportFlow,
   is StudioNavKey.VoiceRecord,
   is StudioNavKey.AvatarPreview,
@@ -163,7 +158,6 @@ internal fun isSubScreenKey(key: NavKey?): Boolean = when (key) {
   is StudioNavKey.Settings,
   is StudioNavKey.Restore,
   is StudioNavKey.RenderJob,
-  is StudioNavKey.DetourDemo,
   -> true
   else -> false
 }
@@ -258,7 +252,7 @@ fun ClipStudioAppShell(
   )
 
   val currentKey = navController.current
-  val showCompactGlassDock = !shouldHideNavigationSuite(
+  val showCompactGlassDock = backStack.size == 1 && !shouldHideNavigationSuite(
     currentKey = currentKey,
     isExpandedDesktopOrTablet = windowConfig.isExpandedDesktopOrTablet,
   )
@@ -294,13 +288,21 @@ fun ClipStudioAppShell(
   // A cold start with a saved checkpoint offers the restore surface instead of inventing a
   // project. Nothing is forced: a person who deliberately opened another project is never
   // redirected, because the restore only opens from the root of a fresh stack.
-  LaunchedEffect(checkpointStore, backStack.size) {
-    if (backStack.size == 1 && backStack.lastOrNull() is StudioNavKey.Home) {
+  var checkedRestore by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(checkpointStore) {
+    if (checkedRestore) return@LaunchedEffect
+    checkedRestore = true
+    if (requestedClipId == null && backStack.size == 1 && navController.current == StudioNavKey.Home) {
       val checkpoint = checkpointStore.read()
-      if (checkpoint != null) {
+      if (checkpoint != null && backStack.size == 1 && navController.current == StudioNavKey.Home) {
         navController.push(StudioNavKey.Restore(checkpoint.projectId))
       }
     }
+  }
+
+  fun goHome() {
+    navController.switchTab(StudioRootTab.SPARK)
+    navController.returnToOrOpen(StudioNavKey.Home)
   }
 
   /** Opens a detour. The request is durable before the person leaves. */
@@ -314,9 +316,8 @@ fun ClipStudioAppShell(
 
   /** A named return finishes the whole request chain and pops only what that chain opened. */
   fun resolveDetour(requestId: String) {
-    scope.launch {
-      navController.resolveRequest(requestId)
-      ledger.resolve(requestId)
+    if (navController.resolveRequest(requestId)) {
+      scope.launch { ledger.resolve(requestId) }
     }
   }
 
@@ -344,8 +345,12 @@ fun ClipStudioAppShell(
   }
 
   // The visible named return of the detour that owns the current entry, if any.
-  val activeRequest = openRequests.firstOrNull { request ->
-    request.isOpen && request.openedRoutes.lastOrNull() == currentKey?.let(::routeOf)
+  val ownerId = navController.requestForTop()
+  val activeRequest = openRequests.firstOrNull { it.isOpen && it.id == ownerId }
+
+  fun backToCaller() {
+    val owner = navController.requestForTop()
+    if (owner == null) navController.popBack() else resolveDetour(owner)
   }
 
   val coordinator = remember(ledger, navController, backState) {
@@ -383,7 +388,7 @@ fun ClipStudioAppShell(
                 BackStep.DISMISS_KEYBOARD -> backState.keyboardOpen = false
                 BackStep.DISMISS_TEMPORARY_SELECTION -> backState.temporarySelection = false
                 BackStep.DISMISS_SHEET -> backState.sheetOpen = false
-                BackStep.POP_ONE_CALLER -> navController.popBack()
+                BackStep.POP_ONE_CALLER -> backToCaller()
                 BackStep.LEAVE_ROOT -> (context as? Activity)?.finish()
               }
             },
@@ -498,11 +503,7 @@ fun ClipStudioAppShell(
               entry<StudioNavKey.CloneStudio> { key ->
                 // Creator setup opened from a clip is a detour: the request carries the project and
                 // the named return, and finishing setup resolves exactly that request.
-                val setupRequest = openRequests.firstOrNull { request ->
-                  request.isOpen &&
-                    request.projectId != null &&
-                    request.openedRoutes.lastOrNull() == routeOf(key)
-                }
+                val setupRequest = activeRequest?.takeIf { it.projectId != null && currentKey == key }
                 CloneStudioScreen(
                   initialTab = key.initialTab,
                   onOpenModelManager = { navController.push(StudioNavKey.ModelManager) },
@@ -510,7 +511,7 @@ fun ClipStudioAppShell(
                   // starts a second project with the saved creator and fresh media.
                   onOpenSpark = {
                     openNextClip = true
-                    navController.switchTab(StudioRootTab.SPARK)
+                    goHome()
                   },
                   onOpenSettings = {
                     openDetour(detourRequest("CloneStudio", "Return to Clones"), StudioNavKey.Settings)
@@ -575,52 +576,25 @@ fun ClipStudioAppShell(
                 CompositionLocalProvider(
                   LocalNavAnimatedVisibilityScope provides LocalNavAnimatedContentScope.current,
                 ) {
-                  // Opening a clip lands on the rebuilt editor: the batch 2 speech editing surfaces
-                  // with the picture and sound tools on top of them. The old timeline editor is no
-                  // longer reachable from the shell. Every destination it owned stays reachable.
-                  ClipEditorHost(
+                  EditorScreen(
                     clipId = key.clipId,
                     onNavigateBack = { navController.popBack() },
                     onOpenVoice = { id -> navController.push(StudioNavKey.VoiceRecord(id)) },
                     onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
                     onOpenBroll = { id -> navController.push(StudioNavKey.BrollLibrary(id)) },
-                    onOpenSecondRender = { id -> navController.push(StudioNavKey.SecondRender(id)) },
-                    onOpenRenderQueue = { navController.switchTab(StudioRootTab.RENDER) },
-                    // The checkpoint is saved before the person can leave, so an interruption can
-                    // rehydrate exactly the text, time, revision, selection and sheet they had.
-                    onCheckpoint = { checkpoint: SessionCheckpoint ->
-                      scope.launch {
-                        val knownJobIds = exportJobStore.jobs.first().map { it.id }
-                        checkpointStore.save(checkpoint.copy(savedJobIds = knownJobIds))
-                      }
+                    onOpenRenderQueue = {
+                      navController.switchTab(StudioRootTab.RENDER)
+                      navController.returnToOrOpen(StudioNavKey.RenderQueue)
                     },
                   )
                 }
-              }
-
-              entry<StudioNavKey.FirstRender> { key ->
-                FirstRenderHost(clipId = key.clipId)
-              }
-
-              entry<StudioNavKey.SpeechEditing> { key ->
-                SpeechEditingHost(clipId = key.clipId)
-              }
-
-              // Second render (062 to 067) and Export and return (068 to 073). Only stable
-              // references travel in the key; the version and job state live in the session.
-              entry<StudioNavKey.SecondRender> { key ->
-                SecondRenderHost(
-                  clipId = key.clipId,
-                  onOpenExport = { clipId -> navController.push(StudioNavKey.ExportFlow(clipId)) },
-                  onBack = { navController.popBack() },
-                )
               }
 
               entry<StudioNavKey.ExportFlow> { key ->
                 ExportReturnHost(
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
-                  onBackToSpark = { navController.switchTab(StudioRootTab.SPARK) },
+                  onBackToSpark = { goHome() },
                   // "Edit a copy" reaches a real fork route: a new project that starts from the
                   // exact delivered revision, opened in the editor.
                   onOpenFork = { request ->
@@ -641,12 +615,15 @@ fun ClipStudioAppShell(
                 RestoreHost(
                   deliberatelyOpenedProjectId = null,
                   onResumeSentence = { checkpoint ->
-                    navController.push(StudioNavKey.Editor(checkpoint.projectId))
+                    navController.replaceTop(StudioNavKey.Editor(checkpoint.projectId))
                   },
-                  onResumeJob = { _ -> navController.switchTab(StudioRootTab.RENDER) },
-                  onOpenSpark = { navController.switchTab(StudioRootTab.SPARK) },
-                  onOpenHistory = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
-                  onOpenSavedProject = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
+                  onResumeJob = { _ ->
+                    navController.popBack()
+                    navController.switchTab(StudioRootTab.RENDER)
+                  },
+                  onOpenSpark = { goHome() },
+                  onOpenHistory = { clipId -> navController.replaceTop(StudioNavKey.Editor(clipId)) },
+                  onOpenSavedProject = { clipId -> navController.replaceTop(StudioNavKey.Editor(clipId)) },
                 )
               }
 
@@ -654,9 +631,14 @@ fun ClipStudioAppShell(
                 metadata = subStudioPaneMetadata,
               ) { key ->
                 VoiceRecordScreen(
+                  onChangeEngine = {
+                    openDetour(detourRequest("Voice", "Return to Voice", projectId = key.clipId), StudioNavKey.Settings)
+                  },
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
-                  onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(0)) },
+                  onOpenCloneStudio = {
+                    openDetour(detourRequest("Voice", "Return to Voice", projectId = key.clipId), StudioNavKey.CloneStudio(0))
+                  },
                   onOpenAvatar = { id -> navController.push(StudioNavKey.AvatarPreview(id)) },
                   onNext = { id -> navController.returnToOrOpen(StudioNavKey.Editor(id)) },
                 )
@@ -668,7 +650,9 @@ fun ClipStudioAppShell(
                 AvatarPreviewScreen(
                   clipId = key.clipId,
                   onBack = { navController.popBack() },
-                  onOpenCloneStudio = { navController.push(StudioNavKey.CloneStudio(1)) },
+                  onOpenCloneStudio = {
+                    openDetour(detourRequest("Avatar", "Return to Avatar", projectId = key.clipId), StudioNavKey.CloneStudio(1))
+                  },
                   onOpenEditor = { id -> navController.returnToOrOpen(StudioNavKey.Editor(id)) },
                 )
               }
@@ -682,18 +666,13 @@ fun ClipStudioAppShell(
                 )
               }
 
-              // Entries 078, 086, 087, 088 and 093: the Render surface.
+              // The timeline enqueues WorkManager jobs. Observe the same repository here.
               entry<StudioNavKey.RenderQueue> {
-                RenderQueueScreen(
+                WorkRenderQueueScreen(
                   onOpenClip = { clipId -> navController.push(StudioNavKey.Editor(clipId)) },
-                  onOpenSettings = { navController.push(StudioNavKey.Settings) },
-                  onOpenResult = { jobId -> openJobProject(jobId) { clipId -> StudioNavKey.Editor(clipId) } },
-                  onBackToSpark = { navController.switchTab(StudioRootTab.SPARK) },
-                  onCheckExport = { jobId -> openJobProject(jobId) { clipId -> StudioNavKey.ExportFlow(clipId) } },
-                  onProjectHistory = { projectId -> navController.push(StudioNavKey.Editor(projectId)) },
-                  onFindProject = { navController.switchTab(StudioRootTab.SPARK) },
-                  onOpenRender = { navController.returnToOrOpen(StudioNavKey.RenderQueue) },
-                  onBack = { navController.returnToOrOpen(StudioNavKey.RenderQueue) },
+                  onOpenSettings = {
+                    openDetour(detourRequest("Render", "Return to Render"), StudioNavKey.Settings)
+                  },
                 )
               }
 
@@ -710,10 +689,10 @@ fun ClipStudioAppShell(
                   ),
                   hasPreviousStack = backStack.size > 1,
                   onOpenResult = { jobId -> openJobProject(jobId) { clipId -> StudioNavKey.Editor(clipId) } },
-                  onBackToSpark = { navController.switchTab(StudioRootTab.SPARK) },
+                  onBackToSpark = { goHome() },
                   onCheckExport = { jobId -> openJobProject(jobId) { clipId -> StudioNavKey.ExportFlow(clipId) } },
                   onProjectHistory = { projectId -> navController.push(StudioNavKey.Editor(projectId)) },
-                  onFindProject = { navController.switchTab(StudioRootTab.SPARK) },
+                  onFindProject = { goHome() },
                   onOpenRender = { navController.returnToOrOpen(StudioNavKey.RenderQueue) },
                   // Back leads to Render, never to a different project.
                   onBack = { navController.returnToOrOpen(StudioNavKey.RenderQueue) },
@@ -724,24 +703,6 @@ fun ClipStudioAppShell(
                 )
               }
 
-              // Entry 094: the detour demo. It is opened from AI Models, and it returns to the
-              // editor when a clip was named.
-              entry<StudioNavKey.DetourDemo> { key ->
-                val clipId = key.clipId
-                DetourDemoHost(
-                  clipId = clipId,
-                  returnLabel = if (clipId != null) "Return to editor" else "Back to AI Models",
-                  onReturn = {
-                    if (clipId != null) {
-                      navController.returnToOrOpen(StudioNavKey.Editor(clipId))
-                    } else {
-                      navController.popBack()
-                    }
-                  },
-                  onBack = { navController.popBack() },
-                )
-              }
-
               entry<StudioNavKey.Settings>(
                 metadata = ListDetailSceneStrategy.listPane(
                   sceneKey = LIST_DETAIL_SCENE_KEY,
@@ -749,13 +710,14 @@ fun ClipStudioAppShell(
                 ),
               ) {
                 SettingsScreen(
+                  shellProvidesReturn = activeRequest != null,
                   onOpenModelManager = {
                     if (!windowConfig.isExpandedDesktopOrTablet) {
                       navController.push(StudioNavKey.ModelManager)
                     }
                   },
                   onBack = if (windowConfig.isExpandedDesktopOrTablet && backStack.size <= 1) null else {
-                    { navController.popBack() }
+                    { backToCaller() }
                   },
                 )
               }
@@ -764,10 +726,16 @@ fun ClipStudioAppShell(
                 metadata = ListDetailSceneStrategy.detailPane(sceneKey = LIST_DETAIL_SCENE_KEY),
               ) {
                 ModelManagerScreen(
-                  onBack = { navController.popBack() },
+                  returnLabel = when (backStack.getOrNull(backStack.lastIndex - 1)) {
+                    is StudioNavKey.Home, is StudioNavKey.Spark -> "Return to your script"
+                    is StudioNavKey.CloneStudio -> "Return to Clones"
+                    else -> "Back to Settings"
+                  },
+                  onBack = if (activeRequest == null) ({ backToCaller() }) else null,
                   // The saved voice is repaired where the creator voice lives.
-                  onOpenVoiceRepair = { navController.push(StudioNavKey.CloneStudio(0)) },
-                  onOpenReturnFlowDemo = { navController.push(StudioNavKey.DetourDemo()) },
+                  onOpenVoiceRepair = {
+                    openDetour(detourRequest("Models", "Return to AI Models"), StudioNavKey.CloneStudio(0))
+                  },
                 )
               }
             },
@@ -778,7 +746,7 @@ fun ClipStudioAppShell(
 
       val rootContent: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier = modifier.fillMaxSize()) {
-          if (activeRequest != null) {
+          if (activeRequest != null && !(currentKey is StudioNavKey.CloneStudio && activeRequest.projectId != null)) {
             // Every detour names its return, even when a gesture also works.
             StudioReturnAction(
               returnLabel = activeRequest.returnLabel,

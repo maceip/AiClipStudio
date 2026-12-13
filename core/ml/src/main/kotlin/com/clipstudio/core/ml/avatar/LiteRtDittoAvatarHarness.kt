@@ -138,6 +138,20 @@ class LiteRtDittoAvatarHarness @Inject constructor(
     croppedPortraitRgba256: Bitmap,
     profileId: String,
     accelerator: AvatarAccelerator,
+  ): Result<AvatarEnrollmentProfile> = enroll(croppedPortraitRgba256, profileId, accelerator, null)
+
+  override suspend fun enrollCapture(
+    croppedPortraitRgba256: Bitmap,
+    profileId: String,
+    accelerator: AvatarAccelerator,
+    source: PortraitSource,
+  ): Result<AvatarEnrollmentProfile> = enroll(croppedPortraitRgba256, profileId, accelerator, source)
+
+  private suspend fun enroll(
+    croppedPortraitRgba256: Bitmap,
+    profileId: String,
+    accelerator: AvatarAccelerator,
+    source: PortraitSource?,
   ): Result<AvatarEnrollmentProfile> {
     memoryOrchestrator.enterPhase(ActivePipelinePhase.AVATAR_ENROLLMENT)
     return try {
@@ -161,63 +175,73 @@ class LiteRtDittoAvatarHarness @Inject constructor(
               croppedPortraitRgba256.scale(PORTRAIT_SIZE, PORTRAIT_SIZE)
             }
             val enrollDir = File(context.filesDir, "enrollments/avatar/$profileId").apply { mkdirs() }
-            val portraitFile = File(enrollDir, "cropped_256.png")
-            val fRef: FloatArray
-            val mRef: FloatArray
-            val cRef: FloatArray
-            try {
-              val rgbTensor = bitmapToFloatChw(resized)
+            val required = setOf("cropped_256.png", "f_ref.bin", "m_ref.bin", "c_ref.bin")
+            val sourceFiles = setOf(PortraitCropper.SOURCE_PORTRAIT_FILE, PortraitCropper.CROP_META_FILE)
+            com.clipstudio.core.ml.EnrollmentFiles(enrollDir, required + sourceFiles).use { transaction ->
+              val portraitFile = File(transaction.stage, "cropped_256.png")
+              val fRef: FloatArray
+              val mRef: FloatArray
+              val cRef: FloatArray
+              try {
+                val rgbTensor = bitmapToFloatChw(resized)
 
-              val appSession = checkNotNull(enrollmentAppearance)
-              fRef = appSession.withExecutionLock {
-                appSession.inputs.first().writeFloat(rgbTensor)
-                appSession.model.run(appSession.inputs, appSession.outputs)
-                appSession.outputs.first().readFloat()
-              }
-
-              val motSession = checkNotNull(enrollmentMotion)
-              val motionResult = motSession.withExecutionLock {
-                motSession.inputs.first().writeFloat(rgbTensor)
-                motSession.model.run(motSession.inputs, motSession.outputs)
-                Triple(
-                  motSession.outputs.first().readFloat(),
-                  motSession.outputs.getOrNull(1)?.readFloat(),
-                  motSession.outputs.getOrNull(2)?.readFloat(),
-                )
-              }
-              mRef = motionResult.first
-              val kpSource = motionResult.second
-              val kpCanonical = motionResult.third
-              cRef = when {
-                kpSource != null && kpCanonical != null -> FloatArray(kpSource.size + kpCanonical.size).apply {
-                  System.arraycopy(kpSource, 0, this, 0, kpSource.size)
-                  System.arraycopy(kpCanonical, 0, this, kpSource.size, kpCanonical.size)
+                val appSession = checkNotNull(enrollmentAppearance)
+                fRef = appSession.withExecutionLock {
+                  appSession.inputs.first().writeFloat(rgbTensor)
+                  appSession.model.run(appSession.inputs, appSession.outputs)
+                  appSession.outputs.first().readFloat()
                 }
-                kpSource != null -> kpSource
-                else -> FloatArray(0)
-              }
 
-              FileOutputStream(portraitFile).use { out ->
-                resized.compress(Bitmap.CompressFormat.PNG, 100, out)
+                val motSession = checkNotNull(enrollmentMotion)
+                val motionResult = motSession.withExecutionLock {
+                  motSession.inputs.first().writeFloat(rgbTensor)
+                  motSession.model.run(motSession.inputs, motSession.outputs)
+                  Triple(
+                    motSession.outputs.first().readFloat(),
+                    motSession.outputs.getOrNull(1)?.readFloat(),
+                    motSession.outputs.getOrNull(2)?.readFloat(),
+                  )
+                }
+                mRef = motionResult.first
+                val kpSource = motionResult.second
+                val kpCanonical = motionResult.third
+                cRef = when {
+                  kpSource != null && kpCanonical != null -> FloatArray(kpSource.size + kpCanonical.size).apply {
+                    System.arraycopy(kpSource, 0, this, 0, kpSource.size)
+                    System.arraycopy(kpCanonical, 0, this, kpSource.size, kpCanonical.size)
+                  }
+                  kpSource != null -> kpSource
+                  else -> FloatArray(0)
+                }
+
+                FileOutputStream(portraitFile).use { out ->
+                  check(resized.compress(Bitmap.CompressFormat.PNG, 100, out))
+                }
+              } finally {
+                if (resized !== croppedPortraitRgba256) {
+                  resized.recycle()
+                }
               }
-            } finally {
-              if (resized !== croppedPortraitRgba256) {
-                resized.recycle()
+              require(fRef.size == 512 * 64 * 64 && mRef.size == 265 && cRef.size == 126 &&
+                fRef.all { it.isFinite() } && mRef.all { it.isFinite() } && cRef.all { it.isFinite() }) {
+                "The face model returned an invalid profile. Your previous portrait was kept."
               }
+              writeFloatBin(File(transaction.stage, "f_ref.bin"), fRef)
+              writeFloatBin(File(transaction.stage, "m_ref.bin"), mRef)
+              writeFloatBin(File(transaction.stage, "c_ref.bin"), cRef)
+              source?.persist(transaction.stage)
+              transaction.publish(if (source == null) required else required + sourceFiles)
             }
-            val fRefFile = File(enrollDir, "f_ref.bin").also { writeFloatBin(it, fRef) }
-            val mRefFile = File(enrollDir, "m_ref.bin").also { writeFloatBin(it, mRef) }
-            val cRefFile = File(enrollDir, "c_ref.bin").also { writeFloatBin(it, cRef) }
             enrollmentCache.remove(profileId)
 
             val profile = AvatarEnrollmentProfile(
               profileId = profileId,
-              fRefPath = fRefFile.absolutePath,
-              mRefPath = mRefFile.absolutePath,
-              cRefPath = cRefFile.absolutePath,
+              fRefPath = File(enrollDir, "f_ref.bin").absolutePath,
+              mRefPath = File(enrollDir, "m_ref.bin").absolutePath,
+              cRefPath = File(enrollDir, "c_ref.bin").absolutePath,
               sourceWidth = PORTRAIT_SIZE,
               sourceHeight = PORTRAIT_SIZE,
-              portraitPngPath = portraitFile.absolutePath,
+              portraitPngPath = File(enrollDir, "cropped_256.png").absolutePath,
             )
             _state.update {
               it.copy(
