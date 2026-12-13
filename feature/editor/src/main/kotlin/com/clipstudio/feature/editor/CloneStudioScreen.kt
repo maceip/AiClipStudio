@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -73,6 +74,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1980,6 +1989,7 @@ data class CloneStudioActions(
   val onOfferAvatar: () -> Unit = {},
   val onPickPhoto: () -> Unit = {},
   val onTakeSelfie: () -> Unit = {},
+  val onTakeVideo: () -> Unit = {},
   val onCaptureSelfie: () -> Unit = {},
   val onCloseCamera: () -> Unit = {},
   val onLeaveCamera: () -> Unit = {},
@@ -2050,15 +2060,22 @@ fun CloneStudioScreen(
     viewModel.onPermissionResult(granted)
   }
 
-  var hasCameraPermission by remember { mutableStateOf(checkCameraPermission(context)) }
+  var requestVideo by rememberSaveable { mutableStateOf(false) }
   val cameraPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
-    hasCameraPermission = granted
     if (granted) {
-      viewModel.setCameraActive(true)
+      viewModel.setCameraActive(true, requestVideo)
     } else {
       viewModel.reportCameraError(CAMERA_PERMISSION_MESSAGE)
+    }
+  }
+  fun enterCapture(video: Boolean) {
+    requestVideo = video
+    if (checkCameraPermission(context)) {
+      viewModel.setCameraActive(true, video)
+    } else {
+      cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
   }
 
@@ -2078,7 +2095,13 @@ fun CloneStudioScreen(
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
-        Lifecycle.Event.ON_PAUSE -> viewModel.stopRecordingSafely()
+        Lifecycle.Event.ON_PAUSE -> {
+          viewModel.stopRecordingSafely()
+          if (uiState.step == CreatorSetupStep.CAMERA) {
+            cameraSession.unbind()
+            viewModel.setCameraActive(false)
+          }
+        }
         Lifecycle.Event.ON_RESUME -> {
           val granted = checkMicPermission(context)
           hasMicPermission = granted
@@ -2139,26 +2162,42 @@ fun CloneStudioScreen(
           PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
         )
       },
-      onTakeSelfie = {
-        viewModel.setCameraActive(true)
-        if (!hasCameraPermission) {
-          cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-      },
+      onTakeSelfie = { enterCapture(false) },
+      onTakeVideo = { enterCapture(true) },
       onCaptureSelfie = {
-        viewModel.setCapturingSelfie(true)
-        val outDir = File(context.filesDir, "enrollments/avatar/${CreatorCloneProfile.DEFAULT_PROFILE_ID}")
-        val outFile = File(outDir, "selfie_${System.currentTimeMillis()}.jpg")
-        cameraSession.captureSelfiePhoto(outFile) { result ->
-          result
-            .onSuccess { captured ->
+        if (uiState.isCapturingSelfie) {
+          // A scan or photo is already being captured; never start a second one.
+        } else if (uiState.speakingVideo) {
+          viewModel.setCapturingSelfie(true)
+          val session = uiState.scanSession
+          cameraSession.startVideoCapture(clipId = "avatar", withAudio = false, avatarScan = true, onRecordedMs = viewModel::setScanElapsed) { result ->
+            if (viewModel.uiState.value.scanSession == session && viewModel.uiState.value.isCameraActive && viewModel.uiState.value.isCapturingSelfie) {
               cameraSession.unbind()
-              viewModel.onSelfieCaptured(captured)
+              result.onSuccess { viewModel.onSelfieCaptured(it) }.onFailure { viewModel.reportCameraError(it.message ?: "Could not record video.") }
+            } else {
+              result.onSuccess { runCatching { it.delete() } }
             }
-            .onFailure { err ->
-              viewModel.setCapturingSelfie(false)
-              viewModel.reportCameraError(err.message ?: "The photo could not be taken.")
+          }
+        } else {
+          viewModel.setCapturingSelfie(true)
+          val session = uiState.scanSession
+          val outDir = File(context.cacheDir, "avatar-scans")
+          val outFile = File(outDir, "selfie_${System.currentTimeMillis()}.jpg")
+          cameraSession.captureSelfiePhoto(outFile) { result ->
+            if (viewModel.uiState.value.scanSession != session) {
+              result.onSuccess { runCatching { it.delete() } }
+              return@captureSelfiePhoto
             }
+            result
+              .onSuccess { captured ->
+                cameraSession.unbind()
+                viewModel.onSelfieCaptured(captured)
+              }
+              .onFailure { err ->
+                viewModel.setCapturingSelfie(false)
+                viewModel.reportCameraError(err.message ?: "The photo could not be taken.")
+              }
+          }
         }
       },
       onCloseCamera = {
@@ -2186,24 +2225,34 @@ fun CloneStudioScreen(
     ),
     cameraViewContent = {
       var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
-      DisposableEffect(uiState.isCameraActive, previewViewRef, lifecycleOwner) {
+      DisposableEffect(uiState.isCameraActive, uiState.speakingVideo, previewViewRef, lifecycleOwner) {
         val pv = previewViewRef
         if (uiState.isCameraActive && pv != null) {
-          cameraSession.bindPhotoCaptureToLifecycle(
-            lifecycleOwner = lifecycleOwner,
-            previewView = pv,
-            onError = viewModel::reportCameraError,
-          )
+          if (uiState.speakingVideo) {
+            cameraSession.bindToLifecycle(lifecycleOwner, pv, CameraSelector.LENS_FACING_FRONT, viewModel::reportCameraError)
+          } else {
+            cameraSession.bindPhotoCaptureToLifecycle(
+              lifecycleOwner = lifecycleOwner,
+              previewView = pv,
+              onError = viewModel::reportCameraError,
+            )
+          }
         }
         onDispose {
           cameraSession.unbind()
         }
       }
       AndroidView(
-        factory = { ctx -> PreviewView(ctx).also { previewViewRef = it } },
+        factory = { ctx ->
+          PreviewView(ctx).also {
+            it.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            previewViewRef = it
+          }
+        },
         update = { pv -> if (previewViewRef !== pv) previewViewRef = pv },
         modifier = Modifier.fillMaxSize(),
       )
+      LiveScanOverlay(previewViewRef, uiState.isCameraActive)
     },
   )
 }
