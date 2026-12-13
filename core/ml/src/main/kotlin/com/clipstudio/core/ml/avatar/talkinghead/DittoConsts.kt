@@ -87,6 +87,22 @@ class DittoConsts(
   val emoRows: Int get() = emoSeq.size / EMO_DIM
   val blinkLen: Int get() = deltaEyeArr.size / 63
 
+  /** Swap geometry as a unit: the diffusion seed, per-frame shape and relative scale must agree. */
+  internal fun withSourceGeometry(condFrame: FloatArray, canonical: FloatArray): DittoConsts {
+    require(condFrame.size == DittoHostMath.MOTION_DIM && canonical.size == DittoHostMath.KP_FLOATS)
+    return DittoConsts(
+      emoSeq = emoSeq,
+      chCondFrame = condFrame.copyOf(),
+      chSc = canonical.copyOf(),
+      chEyeOpen = chEyeOpen,
+      chEyeBall = chEyeBall,
+      chScale = condFrame[0] + 1f,
+      vMin = vMin,
+      vMax = vMax,
+      deltaEyeArr = deltaEyeArr,
+    )
+  }
+
   init {
     require(emoSeq.size == 600 * EMO_DIM && chCondFrame.size == 265 && chSc.size == 63 && chEyeOpen.size == 2 &&
       chEyeBall.size == 6 && vMin.size == 265 && vMax.size == 265 && deltaEyeArr.size == 15 * 63) {
