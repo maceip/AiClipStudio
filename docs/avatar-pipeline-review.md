@@ -70,3 +70,63 @@ Use tools/model-pipeline/rewrite_warp_clamps.py with the Xiaomi graph and a new 
 On Pixel, XNNPACK profiling attributed 66.8% of instrumented warp time to convolutions. Counting dense convolution shapes gives about 159.5 billion multiply-accumulates per frame. The depth-sliced network represents depth as batches of up to 16. tools/model-pipeline/probe_warp_slice.py extracts one depth plane from the largest convolution for a standalone timing test. With the same Pixel weights, six CPU threads, FP32 OpenCL, three warmups and 15 timed invocations, the second run averaged 22.53 ms CPU and 10.43 ms GPU on Pixel, 7.68 ms CPU and 6.66 ms GPU on Xiaomi. This excludes the other planes, transfers between models and contention with the existing GPU decoder. It cannot predict end-to-end savings.
 
 A dedicated implementation should benchmark a fused depth convolution with resident weights and a tiled depth dimension, retain the existing boundary padding and verify the entire feature tensor before comparing lip closures and teeth in motion. A loop with a separate GPU dispatch and host transfer for every plane risks losing the isolated speedup. The existing verified frame cache remains active for repeat exports.
+
+## Matched capture and native reconstruction pass
+
+The phones no longer have identical active profiles. The Pixel now has a new portrait and crop metadata. The Xiaomi still has a studio headshot with no matching full-size image. Its camera selfie is a different picture. Neither default profile was replaced. The tests enrolled a separate copy of the same camera selfie on each phone. The resulting 1440 x 1920 JPEG, approved crop PNG, and one-second WAV matched byte for byte between devices. The source rectangle was (79,277)-(1347,1545). This is **not** a before/after comparison against the studio portrait.
+
+Voice review and Ming enrollment now share the same preparation function. Imported takes are checked for clipping before conversion to 44.1 kHz as well as after it. Large camera and video crops use successive filtered reductions, including after a pan, instead of sampling just four source pixels per output pixel. Legacy recovery still reproduces the old sampler and demands exact equality. The device checks used stored recordings, not a fresh microphone take. Video still supplies one selected frame.
+
+### What changed visually
+
+The decoder already computes RGB at 512 x 512 before its final resize. `tools/model-pipeline/export_native_decoder.py` exposes that tensor in a separate file. Given a real warp feature tensor, the maximum CPU error after reducing the native RGB back to 256 was 5.96e-8 on both model files. The native output skips the Android 256-only sharpening pass. More pixels did not correct the generated tooth shape. Xiaomi raw frames still showed the bright horizontal shoulder artifact; the high-resolution composite masked it.
+
+`compare_lip_geometry.py` is an offline alternative: align the generated face to the photo using eye and nose landmarks, warp the photographed lip texture, and take the mouth interior from Ditto. It preserves the surrounding face, but also freezes blinks and head motion. It does not learn the person's teeth. Neither variant has been selected as the production default.
+
+### One second of identical speech
+
+One run per mode, seed 7, 25 PNGs per result. Times include model setup, motion, rendering and writing the raw frames. The last column measures loading and compositing all 25 frames using the Android overlay, excluding saving the proof JPEGs. No video encoding is included. The first-frame times show why these single runs should not be interpreted as steady-state speedups.
+
+| Phone | Mode | First frame (s) | Render (s) | Warp mean (ms/call) | Decoder mean (ms/call) | Composite (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Xiaomi | 256 | 19.19 | 71.34 | 2174 | 1045 | 4.23 |
+| Xiaomi | 512 | 26.04 | 81.75 | 2323 | 1120 | 0.60 |
+| Xiaomi | 512 half rate | 18.22 | 47.02 | 2373 | 1192 | 0.71 |
+| Pixel | 256 | 38.97 | 109.04 | 2944 | 757 | 4.75 |
+| Pixel | 512 | 61.92 | 132.80 | 2974 | 798 | 0.79 |
+| Pixel | 512 half rate | 27.16 | 62.90 | 3008 | 779 | 0.66 |
+
+Xiaomi ran 256 then 512; half rate ran separately. Pixel ran 512, 256, half rate. Thermal status was NONE at Xiaomi endpoints and changed from NONE to LIGHT during Pixel's 256 run. Both selected CPU audio features, CPU warp and GPU reconstruction. Motion selected GPU on Pixel and the NPU artifact on Xiaomi; XNNPACK also delegated 56/123 nodes in the latter. Graph selection is not proof of exclusive NPU execution.
+
+At half rate, all 13 inferred frames matched the corresponding 512 frames exactly. Averaging adjacent predictions visibly doubled the edges of teeth during quick changes, especially frame 23. `compare_warp_interpolation.py` evaluates an alternative using mesh alignment before averaging. On 12 held-out odd frames, mean absolute RGB error around the lips fell from 3.02 to 2.48 on Pixel and 2.56 to 1.98 on Xiaomi (0-255). Only 7 of 12 frames improved per device. The region is the bounding box of both neighboring lip contours plus four pixels. This measures agreement with Ditto, not phoneme sync or real likeness.
+
+The one-second measurements above were written before an additional forced-FP16 trial aborted both instrumentation processes while packing weights. Retrying without that cache on Xiaomi failed in `EMBEDDING_LOOKUP` with an invalid index on the real input. The forced-FP16 option was removed. A successful standalone timing run with arbitrary inputs was not sufficient.
+
+### GPU warp partition
+
+`export_warp_hourglass.py` isolates the 40 convolutions and surrounding operations between the initial deformation sampler and the mask/occlusion outputs. It stacks the depth slices vertically, pads between planes and removes each gutter before other layers. Both output tensors matched the original CPU partition exactly for a seeded input. This is **not** the whole warp model; sampling, stitching, transfers and GPU contention with the decoder remain outside the measurement.
+
+Same Pixel-derived weights on both phones. Standalone Android `benchmark_model`, six CPU threads or FP32 OpenCL, two warmups and five timed calls. The GPU delegated 424/424 operators in one partition on each phone. The CPU returned exactly the host reference; GPU maximum absolute errors across the mask and occlusion tensors respectively were 3.41e-5 and 6.10e-5 on Xiaomi, 3.79e-5 and 6.10e-5 on Pixel. All 10,747,904 values per invocation were finite in the saved outputs; correlations exceeded 0.99999999999 on both tensors.
+
+| Phone | Tiled CPU (ms) | Tiled GPU (ms) |
+| --- | ---: | ---: |
+| Xiaomi | 1974 | 1069 |
+| Pixel | 1768 | 1076 |
+
+### Reproducing the comparison
+
+Use the bundled LiteRT runtime for the vendor dispatch libraries. Supply explicit local input filenames from `files/enrollments/{avatar,voice}/creator_default`. The candidate is separate from installed models. `proofName` must be a new private cache directory name. The retained test intentionally leaves personal media there; do not commit or upload it.
+
+```sh
+python tools/model-pipeline/export_native_decoder.py "$DECODER" "$OUTPUT" "$FP32_WARP_FEATURES"
+adb -s "$SERIAL" shell run-as com.clipstudio mkdir cache/native-probe
+adb -s "$SERIAL" shell -T 'run-as com.clipstudio sh -c "cat > cache/native-probe/decoder512.tflite"' < "$OUTPUT"
+adb -s "$SERIAL" shell am instrument -w -r \
+  -e class 'com.clipstudio.FacePipelineBenchmark#retainedComparison' \
+  -e benchmarkFace true -e proofName matched-proof -e seconds 1 \
+  -e modes base.native.half -e photoFile "$PHOTO" -e voiceFile "$WAV" \
+  -e candidateDir native-probe com.clipstudio.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$SERIAL" exec-out run-as com.clipstudio tar -cf - -C cache matched-proof > "$ARCHIVE"
+```
+
+After extracting locally, run the two `compare_*.py` scripts with the proof directory and the Ditto `face_landmarker.task` (also pass `native` as the second argument to `compare_lip_geometry.py`). They require NumPy, Pillow, SciPy and ai-edge-litert. Neither host experiment is part of the measured phone timings.
