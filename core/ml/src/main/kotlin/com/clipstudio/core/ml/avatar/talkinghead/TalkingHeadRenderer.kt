@@ -90,6 +90,7 @@ class TalkingHeadRenderer(
   private val benchmarkHalfRate: Boolean = false,
   private val benchmarkNativeDecoder: Boolean = false,
   private val benchmarkWarpDir: File? = null,
+  private val benchmarkSourceGeometry: Boolean = false,
 ) {
   constructor(
     context: Context,
@@ -203,7 +204,7 @@ class TalkingHeadRenderer(
         prepareOutDir(item.outDir)
       }
 
-      val consts = context.assets.open(DittoConsts.ASSET_BLOB).use { blob ->
+      val template = context.assets.open(DittoConsts.ASSET_BLOB).use { blob ->
         context.assets.open(DittoConsts.ASSET_MANIFEST).use { manifest -> DittoConsts.load(blob, manifest) }
       }
       val env = NpuDispatchDirectoryResolver.createEnvironment(context, socFamily)
@@ -238,6 +239,9 @@ class TalkingHeadRenderer(
         onStage(TalkingHeadStage.LOADING_PORTRAIT)
         val portrait = loadPortrait(env)
         val src = DittoHostMath.makeSource(portrait.condFrame, portrait.kpCanonical)
+        val consts = if (benchmarkSourceGeometry) {
+          template.withSourceGeometry(portrait.condFrame, portrait.kpCanonical)
+        } else template
         val scaleRatio = DittoHostMath.scaleRatio(consts, src)
         require(scaleRatio.isFinite() && scaleRatio > 0f) { "The enrolled portrait has an invalid face scale." }
 

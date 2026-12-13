@@ -252,6 +252,22 @@ class DittoHostMathTest {
     assertClose("cond_all", v("smoke_cond_all"), DittoHostMath.buildCond(v("smoke_aud_feat"), consts), rel = 0.0, absFloor = 0.0)
   }
 
+  @Test fun `source conditioning preserves speech and uses the same portrait for shape and motion scale`() {
+    val reference = v("smoke_cond_all")
+    val frame = v("smoke_src_cond_frame")
+    val kp = v("smoke_kp_canonical")
+    val personalized = consts.withSourceGeometry(frame, kp)
+    val actual = DittoHostMath.buildCond(v("smoke_aud_feat"), personalized)
+    assertArrayEquals(frame, personalized.chCondFrame, 0f)
+    assertEquals(1f, DittoHostMath.scaleRatio(personalized, smokeSource()), 0f)
+    for (start in actual.indices step DittoHostMath.COND_DIM) {
+      val end = start + DittoHostMath.COND_DIM
+      val shape = end - DittoHostMath.KP_FLOATS
+      assertArrayEquals(reference.copyOfRange(start, shape), actual.copyOfRange(start, shape), 0f)
+      assertArrayEquals(kp, actual.copyOfRange(shape, end), 0f)
+    }
+  }
+
   // ---------------------------------------------------------------------------------------------- S5 schedule
 
   @Test
