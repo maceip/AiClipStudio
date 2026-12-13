@@ -4,6 +4,7 @@ import com.clipstudio.core.ml.audio.DecodedMonoWav
 import com.clipstudio.core.ml.audio.VoiceTakeReview
 import com.clipstudio.core.ml.avatar.FaceReview
 import kotlin.math.sin
+import org.junit.Assert.assertThrows
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -26,5 +27,12 @@ class CaptureReviewTest {
     assertNull(review(0.012f).problem)
     assertNotNull(review(0.012f).advice)
     assertNull(review(0.15f).advice)
+  }
+
+  @Test fun checkClippingBeforeDownsampling() {
+    val samples = FloatArray(96000 * 5) { if (it % 50 == 0) 1f else sin(it * 0.04).toFloat() * 0.15f }
+    val wav = DecodedMonoWav(96000, samples)
+    assertTrue(VoiceTakeReview.inspect(wav).problem.orEmpty().contains("distorted"))
+    assertThrows(IllegalArgumentException::class.java) { com.clipstudio.core.ml.audio.ming.MingVoiceEncoder.prepareReference(wav) }
   }
 }

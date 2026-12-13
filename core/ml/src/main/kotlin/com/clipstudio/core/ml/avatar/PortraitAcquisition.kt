@@ -61,7 +61,7 @@ object PortraitAcquisition {
           decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
       }.getOrNull() ?: continue
-      val crop = PortraitCropper.cropPortraitWithMetadata(source)
+      val crop = PortraitCropper.cropPortraitWithMetadata(source, legacySampling = true)
       val match = crop.faceDetected && crop.bitmap256.sameAs(enrolled)
       crop.bitmap256.recycle()
       if (match) return source to crop.cropRect

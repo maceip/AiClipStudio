@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.aspectRatio
 import com.clipstudio.core.ml.avatar.FaceReview
+import com.clipstudio.core.ml.avatar.PortraitCropper
 import com.clipstudio.core.ml.audio.VoiceTakeReview
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -1855,8 +1856,7 @@ private fun cropToSquare(source: Bitmap, frame: PortraitFrame): Bitmap? = runCat
   val height = frame.height.coerceIn(1, source.height)
   val left = frame.left.coerceIn(0, source.width - width)
   val top = frame.top.coerceIn(0, source.height - height)
-  val crop = Bitmap.createBitmap(source, left, top, width, height)
-  Bitmap.createScaledBitmap(crop, 256, 256, true)
+  PortraitCropper.sampleFace(source, android.graphics.Rect(left, top, left + width, top + height))
 }.getOrNull()
 
 /**

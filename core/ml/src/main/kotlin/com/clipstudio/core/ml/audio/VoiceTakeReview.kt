@@ -1,7 +1,6 @@
 package com.clipstudio.core.ml.audio
 
 import com.clipstudio.core.ml.audio.ming.MingVoiceEncoder
-import com.clipstudio.core.ml.avatar.talkinghead.DittoHostMath
 import kotlin.math.sqrt
 
 /** Amplitude checks cannot distinguish noise from words. Keep subjective advice optional. */
@@ -11,10 +10,8 @@ data class VoiceTakeReview(val problem: String? = null, val advice: String? = nu
       if (wav.durationMs !in 4000L..10000L) return VoiceTakeReview(problem = "Record 4 to 10 seconds.")
       val samples = wav.samples
       val rate = wav.sampleRateHz
-      val reference = if (rate == MingVoiceEncoder.SAMPLE_RATE) samples else
-        DittoHostMath.resampleSinc(samples, rate, MingVoiceEncoder.SAMPLE_RATE)
       try {
-        MingVoiceEncoder.prepareReferenceWaveform(reference)
+        MingVoiceEncoder.prepareReference(wav)
       } catch (e: IllegalArgumentException) {
         return VoiceTakeReview(problem = e.message ?: "Record another take.")
       }

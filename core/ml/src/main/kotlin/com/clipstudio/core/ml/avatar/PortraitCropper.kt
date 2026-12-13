@@ -42,7 +42,27 @@ object PortraitCropper {
 
   fun cropPortrait256(source: Bitmap): Bitmap = cropPortraitWithMetadata(source).bitmap256
 
-  fun cropPortraitWithMetadata(source: Bitmap): PortraitCropResult {
+  fun sampleFace(source: Bitmap, rect: Rect, legacySampling: Boolean = false): Bitmap {
+    require(rect.width() > 0 && rect.width() == rect.height() && Rect(0, 0, source.width, source.height).contains(rect))
+    // One bilinear fetch skips fine detail when a camera crop spans many model pixels.
+    var side = TARGET_SIZE
+    if (!legacySampling) while (side * 2 < rect.width()) side *= 2
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    var input = source
+    var region = rect
+    while (true) {
+      val next = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+      val dst = Rect(0, 0, side, side)
+      Canvas(next).drawBitmap(input, region, dst, paint)
+      if (input !== source) input.recycle()
+      if (side == TARGET_SIZE) return next
+      input = next
+      region = dst
+      side /= 2
+    }
+  }
+
+  fun cropPortraitWithMetadata(source: Bitmap, legacySampling: Boolean = false): PortraitCropResult {
     require(source.width > 0 && source.height > 0) {
       "Cannot crop empty portrait bitmap (${source.width}x${source.height})"
     }
@@ -93,15 +113,7 @@ object PortraitCropper {
       cropRect = Rect(left, top, left + side, top + side)
     }
 
-    val cropped = Bitmap.createBitmap(TARGET_SIZE, TARGET_SIZE, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(cropped)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    canvas.drawBitmap(
-      softwareSource,
-      cropRect,
-      Rect(0, 0, TARGET_SIZE, TARGET_SIZE),
-      paint,
-    )
+    val cropped = sampleFace(softwareSource, cropRect, legacySampling)
     if (softwareSource !== source) {
       softwareSource.recycle()
     }

@@ -16,6 +16,7 @@ import com.clipstudio.core.media.worker.RenderClipWorker
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.audio.ming.MingVoiceEncoder
 import com.clipstudio.core.ml.avatar.PortraitAcquisition
+import com.clipstudio.core.ml.avatar.PortraitCropper
 import com.clipstudio.core.ml.avatar.PortraitSource
 import java.io.File
 import org.junit.Assert.*
@@ -105,5 +106,21 @@ class AcquisitionLiveTest {
     Log.i("AcquisitionProbe", "Voice samples ${wav.samples.size} -> ${prepared.size}, peak ${wav.samples.maxOf { kotlin.math.abs(it) }} -> ${prepared.maxOf { kotlin.math.abs(it) }}")
     assertTrue(prepared.size in MingVoiceEncoder.MIN_SAMPLES..MingVoiceEncoder.MAX_SAMPLES)
     assertTrue(prepared.all { it.isFinite() && kotlin.math.abs(it) <= 1 })
+  }
+
+  @Test fun approvedCropAveragesFineDetailWithoutSamplingOutsideIt() {
+    val input = Bitmap.createBitmap(1056, 1024, Bitmap.Config.ARGB_8888)
+    input.eraseColor(Color.RED)
+    val row = IntArray(1024) { if (it % 4 == 0) Color.WHITE else Color.BLACK }
+    for (y in 0 until 1024) input.setPixels(row, 0, 1024, 16, y, 1024, 1)
+    val face = PortraitCropper.sampleFace(input, Rect(16, 0, 1040, 1024))
+    try {
+      for (x in 0 until 256) {
+        val p = face.getPixel(x, 128)
+        assertTrue(Color.green(p) in 63..65)
+        assertEquals(Color.green(p), Color.red(p))
+      }
+      assertFalse(input.isRecycled)
+    } finally { face.recycle(); input.recycle() }
   }
 }

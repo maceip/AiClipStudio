@@ -1,5 +1,7 @@
 package com.clipstudio.core.ml.audio.ming
 
+import com.clipstudio.core.ml.audio.DecodedMonoWav
+import com.clipstudio.core.ml.avatar.talkinghead.DittoHostMath
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -53,6 +55,16 @@ object MingVoiceEncoder {
    *  - For quiet raw-mic recordings (`peak < 0.25f`) or takes longer than 10 s, trims leading and
    *    trailing dead air and normalizes peak amplitude into Ming-3.0's trained dynamic range.
    */
+  fun prepareReference(wav: DecodedMonoWav): FloatArray {
+    require(wav.sampleRateHz in 8000..96000) { "Choose a recording at 8 to 96 kHz." }
+    if (wav.sampleRateHz == SAMPLE_RATE) return prepareReferenceWaveform(wav.samples)
+    // Resampling can smooth away clipping that already damaged the take.
+    require(wav.samples.count { kotlin.math.abs(it) >= 0.999f } * 100L < wav.samples.size) {
+      "The recording is distorted. Move away from the microphone and try again."
+    }
+    return prepareReferenceWaveform(DittoHostMath.resampleSinc(wav.samples, wav.sampleRateHz, SAMPLE_RATE))
+  }
+
   fun prepareReferenceWaveform(
     rawSamples: FloatArray,
     sampleRate: Int = SAMPLE_RATE,

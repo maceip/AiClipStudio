@@ -408,18 +408,9 @@ class LiteRtAudioGenHarness @Inject constructor(
               "Reference voice clip missing or empty: $referenceWavPath"
             }
             val decoded = PcmAudioResampler.parsePcm16MonoWav(wavFile)
-            val samples44k = if (decoded.sampleRateHz == MingVoiceEncoder.SAMPLE_RATE) {
-              decoded.samples
-            } else {
-              com.clipstudio.core.ml.avatar.talkinghead.DittoHostMath.resampleSinc(
-                decoded.samples,
-                decoded.sampleRateHz,
-                MingVoiceEncoder.SAMPLE_RATE,
-              )
-            }
             // Validate non-silence, trim edge dead air if needed, and normalize quiet mic takes
             // before overwriting any existing enrollment files.
-            val wave = MingVoiceEncoder.prepareReferenceWaveform(samples44k, MingVoiceEncoder.SAMPLE_RATE)
+            val wave = MingVoiceEncoder.prepareReference(decoded)
 
             val enrollDir = File(context.filesDir, "enrollments/voice/$profileId").apply { mkdirs() }
             val modelDir = harnessRegistry.resolveBundleDirectory(ModelHarnessRegistry.BUNDLE_MING_TTS)
