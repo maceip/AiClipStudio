@@ -24,14 +24,17 @@ def rebuild_inline_vendor_js() -> Path:
         return out_path
 
     entry_code = f"""
-import * as ExtApps from "{VENDOR_DIR}/ext-apps.mjs";
-import * as SnapDiff from "{VENDOR_DIR}/snapdiff.mjs";
-import * as SnapDom from "{VENDOR_DIR}/snapdom.mjs";
-import * as LimrunCore from "{VENDOR_DIR}/limrun-core.mjs";
+import {{ App, applyDocumentTheme, applyHostStyleVariables }} from "{VENDOR_DIR}/ext-apps.mjs";
+import {{ diffCanvas, diffPixels, createRunner, BaselineStore, Reporter, canvasToBlob, blobToCanvas }} from "{VENDOR_DIR}/snapdiff.mjs";
+import {{ snapdom }} from "{VENDOR_DIR}/snapdom.mjs";
+import {{ createDeviceStream }} from "{VENDOR_DIR}/limrun-core.mjs";
 
-window.__mcpExtApps = ExtApps;
-window.__zumerSnapPreloaded = {{ snapdiff: SnapDiff, snapdom: SnapDom }};
-window.__limrunCorePreloaded = LimrunCore;
+window.__mcpExtApps = {{ App, applyDocumentTheme, applyHostStyleVariables }};
+window.__zumerSnapPreloaded = {{
+  snapdiff: {{ diffCanvas, diffPixels, createRunner, BaselineStore, Reporter, canvasToBlob, blobToCanvas }},
+  snapdom: {{ snapdom }},
+}};
+window.__limrunCorePreloaded = {{ createDeviceStream }};
 """
     with tempfile.NamedTemporaryFile("w", suffix=".mjs", dir=str(VENDOR_DIR), delete=False) as tf:
         tf.write(entry_code)

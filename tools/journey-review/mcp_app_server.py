@@ -606,9 +606,10 @@ def create_human_review_mcp_server(ctx: dict[str, Any]) -> tuple[MCPServer, Any]
         await event_bus.publish("remote_devices_changed", {"deleted": instance_id})
         return _json_result({"ok": True, "deleted": instance_id}, summary_text="deleted")
 
-    # Streamable HTTP Starlette app with tunnel Host-header support (prevents 421 Misdirected Request on ChatGPT tunnels)
+    # Streamable HTTP Starlette app with JSON responses (avoids 1 MiB SSE line limit) & tunnel Host-header support
     mcp_starlette = mcp.streamable_http_app(
         streamable_http_path="/mcp",
+        json_response=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     return mcp, mcp_starlette
