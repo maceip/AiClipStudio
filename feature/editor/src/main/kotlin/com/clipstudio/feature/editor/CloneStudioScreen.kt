@@ -56,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -2098,7 +2099,7 @@ fun CloneStudioScreen(
       when (event) {
         Lifecycle.Event.ON_PAUSE -> {
           viewModel.stopRecordingSafely()
-          if (uiState.step == CreatorSetupStep.CAMERA) {
+          if (viewModel.uiState.value.step == CreatorSetupStep.CAMERA) {
             cameraSession.unbind()
             viewModel.setCameraActive(false)
           }
@@ -2657,7 +2658,12 @@ private fun ChoosePortraitStep(uiState: CloneStudioUiState, actions: CloneStudio
       Text(text = label, style = StudioType.helper, color = colors.muted)
     }
     uiState.errorMessage?.let { message ->
-      Text(text = message, style = StudioType.helper, color = colors.error)
+      Text(
+        text = message,
+        style = StudioType.helper,
+        color = colors.error,
+        modifier = Modifier.testTag("clone_portrait_error"),
+      )
     }
   }
 }
@@ -2884,6 +2890,112 @@ private fun FaceGuide(modifier: Modifier = Modifier) {
       size = Size(ovalWidth, ovalHeight),
       style = Stroke(width = StudioSize.iconStroke.toPx()),
     )
+  }
+}
+
+/**
+ * Live scan feedback over the camera preview: four thin corner brackets, a red scan beam that
+ * sweeps only once real frames are analyzed, and plain-text guidance from the actual frame review.
+ */
+@Composable
+private fun LiveScanOverlay(view: PreviewView?, active: Boolean) {
+  var feedback by remember(view) { mutableStateOf<String?>(null) }
+  val owner = LocalLifecycleOwner.current
+  LaunchedEffect(view, active, owner) {
+    if (view == null || !active) return@LaunchedEffect
+    owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      try {
+        while (isActive) {
+          val image = view.bitmap
+          if (image != null) {
+            val review = try {
+              withContext(Dispatchers.Default) { PortraitAcquisition.reviewPreview(image) }
+            } finally {
+              image.recycle()
+            }
+            feedback = review.problem ?: review.advice ?: "Hold steady"
+          }
+          delay(350)
+        }
+      } finally {
+        feedback = null
+      }
+    }
+  }
+  val scanning = feedback != null
+  val beamColor = Color(0xFFFF2D20)
+  val transition = rememberInfiniteTransition(label = "scanBeam")
+  val sweep by transition.animateFloat(
+    initialValue = 0f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2200), repeatMode = RepeatMode.Reverse),
+    label = "scanBeamPosition",
+  )
+  Box(modifier = Modifier.fillMaxSize()) {
+    Canvas(modifier = Modifier.fillMaxSize().testTag("clone_scan_beam")) {
+      val guideWidth = size.width * 0.44f
+      val guideHeight = size.height * 0.68f
+      val left = (size.width - guideWidth) / 2f
+      val top = (size.height - guideHeight) / 2f
+      val right = left + guideWidth
+      val bottom = top + guideHeight
+      val strokeWidth = StudioSize.iconStroke.toPx()
+      val arm = guideWidth * 0.16f
+      val bracket = beamColor.copy(alpha = 0.85f)
+      // Four thin corner brackets. Nothing covers the face itself.
+      fun bracketLine(x1: Float, y1: Float, x2: Float, y2: Float) {
+        drawLine(bracket, Offset(x1, y1), Offset(x2, y2), strokeWidth = strokeWidth)
+      }
+      bracketLine(left, top + arm, left, top); bracketLine(left, top, left + arm, top)
+      bracketLine(right - arm, top, right, top); bracketLine(right, top, right, top + arm)
+      bracketLine(left, bottom - arm, left, bottom); bracketLine(left, bottom, left + arm, bottom)
+      bracketLine(right - arm, bottom, right, bottom); bracketLine(right, bottom - arm, right, bottom)
+      if (scanning) {
+        val beamY = top + sweep * guideHeight
+        val haloHeight = guideHeight * 0.10f
+        clipRect(left = left, top = top, right = right, bottom = bottom) {
+          drawRect(
+            brush = Brush.verticalGradient(
+              colors = listOf(Color.Transparent, beamColor.copy(alpha = 0.35f), Color.Transparent),
+              startY = beamY - haloHeight / 2f,
+              endY = beamY + haloHeight / 2f,
+            ),
+            topLeft = Offset(left, beamY - haloHeight / 2f),
+            size = Size(guideWidth, haloHeight),
+          )
+          drawLine(
+            color = beamColor,
+            start = Offset(left, beamY),
+            end = Offset(right, beamY),
+            strokeWidth = strokeWidth * 1.5f,
+          )
+        }
+      }
+    }
+    val text = feedback
+    if (text != null) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .background(
+            Brush.verticalGradient(
+              colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+            ),
+          ),
+      ) {
+        Text(
+          text = text,
+          style = StudioType.helper,
+          color = Color.White,
+          modifier = Modifier
+            .align(Alignment.Center)
+            .padding(horizontal = StudioSpace.s20, vertical = StudioSpace.s12)
+            .semantics { contentDescription = text }
+            .testTag("clone_live_guidance"),
+        )
+      }
+    }
   }
 }
 
