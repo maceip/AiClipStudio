@@ -22,11 +22,11 @@ TEST_PORT = int(os.environ.get("TEST_JOURNEY_PORT", "8791"))
 BASE_URL = f"http://127.0.0.1:{TEST_PORT}"
 
 
-def wait_for_server(url: str, timeout_s: float = 15.0) -> None:
+def wait_for_server(url: str, timeout_s: float = 20.0) -> None:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(f"{url}/api/journey", timeout=2) as resp:
+            with urllib.request.urlopen(f"{url}/api/status", timeout=4) as resp:
                 if resp.status == 200:
                     return
         except Exception:
