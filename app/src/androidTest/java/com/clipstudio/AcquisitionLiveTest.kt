@@ -3,6 +3,8 @@ package com.clipstudio
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.RectF
 import com.clipstudio.core.media.avatar.AvatarFrameTrack
 import com.clipstudio.core.media.avatar.AvatarFrameSegment
@@ -83,6 +85,33 @@ class AcquisitionLiveTest {
       result.first.recycle()
     } finally {
       scratch.deleteRecursively()
+    }
+  }
+
+  @Test fun levelsARealPortraitBeforeSavingItsCrop() {
+    val original = selfie()
+    assumeTrue(original != null)
+    val source = PortraitAcquisition.read(context, Uri.fromFile(original!!)).source
+    val tilted = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    Canvas(tilted).apply {
+      rotate(10f, source.width / 2f, source.height / 2f)
+      drawBitmap(source, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+    val sample = File.createTempFile("roll-", ".png", context.cacheDir)
+    try {
+      sample.outputStream().use { check(tilted.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+      val corrected = PortraitAcquisition.read(context, Uri.fromFile(sample))
+      assertNull(corrected.review.problem)
+      assertTrue(kotlin.math.abs(requireNotNull(corrected.mapping).roll) < 3f)
+      val approved = PortraitCropper.sampleFace(corrected.source, corrected.crop.cropRect)
+      assertTrue(corrected.crop.bitmap256.sameAs(approved))
+      approved.recycle()
+      corrected.crop.bitmap256.recycle()
+      corrected.source.recycle()
+    } finally {
+      sample.delete()
+      tilted.recycle()
+      source.recycle()
     }
   }
 
