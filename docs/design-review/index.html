@@ -479,7 +479,7 @@
       white-space: nowrap;
     }
     .snapdiff-stage {
-      min-height: 220px;
+      aspect-ratio: var(--stage-aspect, 412 / 915);
     }
     .snapdiff-canvas,
     .snapdiff-solo-img {
@@ -709,6 +709,7 @@
 
     /* Strictly Two Side-by-Side Views: Current (Left) vs Proposed (Right) even in narrow side panes */
     .renders-pair {
+      position: relative;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 440px));
       justify-content: center;
@@ -2869,6 +2870,9 @@
       });
 
       paintDarkContextualDiff(outCanvas, curCanvas, propCanvas, diffResult);
+      if (snapStage && diffResult.width && diffResult.height) {
+        snapStage.style.setProperty("--stage-aspect", `${diffResult.width} / ${diffResult.height}`);
+      }
       appState.snapDiffStats[step.id] = {
         diff: diffResult.diff,
         total: diffResult.total,
@@ -3259,7 +3263,7 @@
       const step = appState.steps[index];
       const targetSec = step ? document.getElementById(`step_${step.id}`) : null;
       if (targetSec) {
-        programmaticScrollUntil = performance.now() + 700;
+        programmaticScrollUntil = performance.now() + 350;
         const headerEl = document.querySelector("header.app-header");
         const headerH = headerEl ? headerEl.getBoundingClientRect().height : 82;
         const targetTop = Math.max(0, window.scrollY + targetSec.getBoundingClientRect().top - headerH - 6);
@@ -3282,7 +3286,7 @@
         }
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
-          selectStep(idx, true);
+          selectStep(idx, false);
         });
         menu.appendChild(btn);
       });
