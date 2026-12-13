@@ -49,7 +49,7 @@ class FacePipelineBenchmark {
       require(it.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
     }
     val modes = name("modes").split(".")
-    require(modes.distinct() == modes && modes.all { it in setOf("base", "native", "fast", "half") })
+    require(modes.distinct() == modes && modes.all { it in setOf("base", "native", "half") })
     val seconds = name("seconds").toInt().also { require(it in 1..5) }
     val photo = File(app.filesDir, "enrollments/avatar/creator_default/${name("photoFile")}")
     val wav = File(app.filesDir, "enrollments/voice/creator_default/${name("voiceFile")}")
@@ -95,7 +95,7 @@ class FacePipelineBenchmark {
             },
             resolveGenericGraph = { registry.resolveDittoSubgraphFile(it, allowSocAot = false) },
             socFamily = registry.detectDeviceSocFamily(), benchmarkHalfRate = half,
-            benchmarkNativeDecoder = native, benchmarkFp16Warp = mode == "fast")
+            benchmarkNativeDecoder = native)
           val initial = thermal()
           val before = SystemClock.elapsedRealtime()
           var firstMs: Long? = null

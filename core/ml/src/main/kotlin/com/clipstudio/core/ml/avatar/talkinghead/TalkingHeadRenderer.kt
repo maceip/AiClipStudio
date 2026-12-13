@@ -89,7 +89,6 @@ class TalkingHeadRenderer(
   // Opt-in comparison only. No production caller enables interpolation.
   private val benchmarkHalfRate: Boolean = false,
   private val benchmarkNativeDecoder: Boolean = false,
-  private val benchmarkFp16Warp: Boolean = false,
 ) {
   constructor(
     context: Context,
@@ -671,7 +670,6 @@ class TalkingHeadRenderer(
         val outputs = ArrayList<TensorBuffer>()
         try {
           val onGpu = candidate == AvatarAccelerator.GPU
-          val fp16Warp = benchmarkFp16Warp && slot == DittoSubgraphSlot.WARP_NETWORK && candidate == AvatarAccelerator.CPU
           val xnnCache = File(xnnCacheDir, "${file.name}_${file.length()}-v1.xnnpack_cache")
           val accel = when (candidate) {
             AvatarAccelerator.NPU -> Accelerator.NPU
@@ -693,16 +691,11 @@ class TalkingHeadRenderer(
               } else {
                 4
               }
-              // Forced FP16 repacks constants. LiteRT 2.4.2 aborts building a disk cache for those buffers.
-              cpuOptions = if (fp16Warp) {
-                CompiledModel.CpuOptions(numThreads = cpuThreads, xnnPackFlags = 0x27)
-              } else {
-                CompiledModel.CpuOptions(
-                  numThreads = cpuThreads,
-                  xnnPackFlags = 0x23,
-                  xnnPackWeightCachePath = xnnCache.absolutePath,
-                )
-              }
+              cpuOptions = CompiledModel.CpuOptions(
+                numThreads = cpuThreads,
+                xnnPackFlags = 0x23,
+                xnnPackWeightCachePath = xnnCache.absolutePath,
+              )
             }
           }
           val m = CompiledModel.create(file.absolutePath, options, env)

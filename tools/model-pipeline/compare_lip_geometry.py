@@ -113,7 +113,7 @@ def compare(proof, mode, task):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("proof", type=Path)
-    parser.add_argument("mode", choices=["native", "fast", "half", "base"])
+    parser.add_argument("mode", choices=["native", "half", "base"])
     parser.add_argument("task", type=Path)
     args = parser.parse_args()
     compare(args.proof, args.mode, args.task)
