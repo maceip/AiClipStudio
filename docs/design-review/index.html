@@ -22,29 +22,34 @@
       --fg-muted: var(--muted-foreground, color-mix(in srgb, var(--text) 70%, var(--bg)));
       --danger: var(--error, var(--vscode-errorForeground, var(--color-text-danger, #ff6464)));
       --info: var(--link, var(--vscode-textLink-foreground, var(--color-text-info, #38bdf8)));
-      --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.04) 100%), color-mix(in srgb, var(--bg) 18%, transparent);
-      --glass-menu-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.05) 100%), color-mix(in srgb, var(--bg) 68%, transparent);
-      --glass-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.10) 100%);
-      --glass-border: rgba(255, 255, 255, 0.24);
+      --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.01) 48%, rgba(255, 255, 255, 0.06) 100%), rgba(255, 255, 255, 0.02);
+      --glass-menu-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%), color-mix(in srgb, var(--bg) 56%, transparent);
+      --glass-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.03) 100%);
+      --glass-border: rgba(255, 255, 255, 0.34);
       --glass-shadow:
-        inset 0 1px 0.5px rgba(255, 255, 255, 0.36),
-        inset 0 -0.5px 0 rgba(255, 255, 255, 0.10),
-        0 10px 28px rgba(0, 0, 0, 0.28);
-      --glass-filter: blur(18px) saturate(190%) brightness(1.05);
+        inset 0 1px 1px rgba(255, 255, 255, 0.56),
+        inset 0 -1px 1px rgba(255, 255, 255, 0.18),
+        inset 1px 0 1px rgba(255, 255, 255, 0.22),
+        inset -1px 0 1px rgba(255, 255, 255, 0.22),
+        0 6px 18px rgba(0, 0, 0, 0.20);
+      --glass-filter: url(#liquidGlassRefract) blur(1.2px) saturate(155%) brightness(1.06);
+      --glass-webkit-filter: blur(2.6px) saturate(165%) brightness(1.06);
       --title-font: "Goldman", sans-serif;
       --sans: "Inter", sans-serif;
       --mono: "Inter", sans-serif;
     }
 
     html[data-theme="light"] {
-      --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.24) 100%);
-      --glass-menu-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.62) 100%);
-      --glass-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.58) 100%);
-      --glass-border: rgba(15, 23, 42, 0.16);
+      --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.06) 50%, rgba(255, 255, 255, 0.18) 100%), rgba(255, 255, 255, 0.08);
+      --glass-menu-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(255, 255, 255, 0.54) 100%);
+      --glass-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.16) 100%);
+      --glass-border: rgba(15, 23, 42, 0.22);
       --glass-shadow:
-        inset 0 1px 0.5px rgba(255, 255, 255, 0.90),
-        0 8px 24px rgba(15, 23, 42, 0.12);
-      --glass-filter: blur(18px) saturate(180%);
+        inset 0 1px 1px rgba(255, 255, 255, 0.92),
+        inset 0 -1px 1px rgba(255, 255, 255, 0.45),
+        0 6px 18px rgba(15, 23, 42, 0.12);
+      --glass-filter: url(#liquidGlassRefract) blur(1.2px) saturate(145%);
+      --glass-webkit-filter: blur(2.6px) saturate(155%);
     }
 
     * { box-sizing: border-box; }
@@ -167,8 +172,8 @@
       padding: 0 12px;
       border-radius: 999px;
       background: var(--glass-bg);
+      -webkit-backdrop-filter: var(--glass-webkit-filter, blur(2.6px) saturate(165%));
       backdrop-filter: var(--glass-filter);
-      -webkit-backdrop-filter: var(--glass-filter);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-shadow);
       color: var(--text);
@@ -341,8 +346,8 @@
       padding: 7px 4px 6px;
       border-radius: 999px;
       background: var(--glass-bg);
+      -webkit-backdrop-filter: var(--glass-webkit-filter, blur(2.6px) saturate(165%));
       backdrop-filter: var(--glass-filter);
-      -webkit-backdrop-filter: var(--glass-filter);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-shadow);
       transition: opacity 180ms ease, transform 180ms ease;
@@ -386,9 +391,14 @@
       border-radius: 50%;
       border-bottom: none;
     }
+    .views-floating-rail .icon-tool-tabs button svg {
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65));
+    }
     .views-floating-rail .icon-tool-tabs button.active {
-      background: color-mix(in srgb, var(--accent) 18%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+      background: var(--glass-thumb-bg);
+      box-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.52),
+        inset 0 0 0 1px color-mix(in srgb, var(--accent) 52%, rgba(255, 255, 255, 0.25));
     }
     .views-floating-rail .color-picker-wrap {
       margin-left: 0;
@@ -435,8 +445,9 @@
     }
     /* Unified Visual Diff (@zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1) vs Optional 2-Up Pair */
     html[data-pane-mode="diff"] .renders-pair {
-      grid-template-columns: minmax(0, 456px);
+      display: flex;
       justify-content: center;
+      margin-bottom: 10px;
     }
     html[data-pane-mode="diff"] .render-pane.current-pane,
     html[data-pane-mode="diff"] .render-pane.proposed-pane {
@@ -452,27 +463,40 @@
     html[data-pane-mode="pair"] .render-pane.snapdiff-pane {
       display: none;
     }
+    .render-pane.snapdiff-pane {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: stretch;
+      width: fit-content;
+      max-width: 100%;
+      padding: 4px 4px 5px;
+      border-radius: 13px;
+    }
     .snapdiff-pane .pane-bar {
+      width: 100%;
       flex-wrap: nowrap;
-      gap: 6px;
+      gap: 5px;
+      margin-top: 5px;
+      margin-bottom: 0;
+      padding: 0 2px;
     }
     .snapdiff-mode-tabs {
-      gap: 11px;
+      gap: 7px;
       min-width: 0;
       flex: 1;
     }
     .snapdiff-mode-tabs button {
-      padding: 4px 2px 5px;
-      font-size: 12px;
+      padding: 2px 1px 3px;
+      font-size: 11px;
     }
     .snapdiff-bar-right {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       flex-shrink: 0;
     }
     .snapdiff-delta-text {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       color: var(--accent);
@@ -480,12 +504,17 @@
     }
     .snapdiff-stage {
       aspect-ratio: var(--stage-aspect, 412 / 915);
+      height: clamp(300px, calc(100dvh - var(--header-h, 74px) - 88px), 710px);
+      width: auto;
+      max-width: 100%;
+      margin: 0 auto;
     }
     .snapdiff-canvas,
     .snapdiff-solo-img {
       display: none;
       width: 100%;
-      height: auto;
+      height: 100%;
+      object-fit: contain;
       pointer-events: none;
       user-select: none;
     }
@@ -500,6 +529,7 @@
       display: none;
       position: relative;
       width: 100%;
+      height: 100%;
       --wipe-pct: 50%;
     }
     .snapdiff-stage[data-view-mode="slider"] .snapdiff-wipe-wrap {
@@ -508,7 +538,8 @@
     .snapdiff-wipe-wrap img.wipe-base-img {
       display: block;
       width: 100%;
-      height: auto;
+      height: 100%;
+      object-fit: fill;
       pointer-events: none;
       user-select: none;
     }
@@ -557,8 +588,8 @@
       height: 26px;
       border-radius: 50%;
       background: var(--glass-bg);
+      -webkit-backdrop-filter: var(--glass-webkit-filter, blur(2.6px) saturate(165%));
       backdrop-filter: var(--glass-filter);
-      -webkit-backdrop-filter: var(--glass-filter);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-shadow);
       color: var(--text);
@@ -672,50 +703,24 @@
     }
 
     section.step-section {
-      padding: 8px 0 40px;
+      padding: 2px 0 18px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 28px;
-      scroll-margin-top: calc(var(--header-h, 82px) + 8px);
+      margin-bottom: 14px;
+      scroll-margin-top: calc(var(--header-h, 82px) + 6px);
     }
     section.step-section:last-child {
       border-bottom: none;
-    }
-
-    .step-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 16px;
-      flex-wrap: wrap;
-      margin-bottom: 16px;
-    }
-    .step-header h2 {
-      margin: 0;
-      font-size: 20px;
-      font-weight: 700;
-      letter-spacing: -0.015em;
-    }
-    .step-header p {
-      margin: 4px 0 0;
-      font-size: 13.5px;
-      color: var(--fg-muted);
-      max-width: 78ch;
-    }
-    .step-file-ref {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--fg-muted);
     }
 
     /* Strictly Two Side-by-Side Views: Current (Left) vs Proposed (Right) even in narrow side panes */
     .renders-pair {
       position: relative;
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 440px));
+      grid-template-columns: repeat(2, minmax(0, 380px));
       justify-content: center;
-      gap: 16px;
+      gap: 10px;
       align-items: start;
-      margin-bottom: 22px;
+      margin-bottom: 10px;
     }
     @media (max-width: 480px) {
       .renders-pair {
@@ -726,16 +731,18 @@
     .render-pane {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 12px;
+      border-radius: 13px;
+      padding: 5px 5px 6px;
     }
     .pane-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 8px;
-      font-size: 13px;
+      gap: 6px;
+      margin-top: 5px;
+      margin-bottom: 0;
+      padding: 0 2px;
+      font-size: 11.5px;
       font-weight: 700;
       color: var(--fg-muted);
     }
@@ -744,21 +751,107 @@
     }
     .pane-actions {
       display: inline-flex;
-      gap: 2px;
+      gap: 1px;
       align-items: center;
+    }
+    .pane-actions button.btn-text {
+      padding: 1px 4px;
+      font-size: 10.5px;
     }
 
     .stage-wrap {
       position: relative;
       width: 100%;
       background: #07090b;
-      border-radius: 12px;
+      border-radius: 10px;
       overflow: hidden;
       user-select: none;
       touch-action: none;
     }
     .stage-wrap.tool-arrow, .stage-wrap.tool-text { cursor: crosshair; }
     .stage-wrap.tool-move { cursor: default; }
+
+    /* Inline On-Stage Text Annotation Input (Replaces blocked Electron window.prompt) */
+    .inline-stage-text-editor {
+      position: absolute;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 4px 3px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--bg) 82%, rgba(10, 14, 18, 0.9));
+      -webkit-backdrop-filter: blur(14px) saturate(165%);
+      backdrop-filter: blur(14px) saturate(165%);
+      border: 1.5px solid var(--editor-accent, var(--accent));
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+      max-width: calc(100% - 10px);
+      transform: translate(-12%, -50%);
+    }
+    .inline-stage-text-editor input {
+      width: clamp(112px, 46vw, 178px);
+      max-width: 100%;
+      min-width: 84px;
+      height: 22px;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: #ffffff;
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 0;
+    }
+    .inline-stage-text-editor input::placeholder {
+      color: rgba(255, 255, 255, 0.52);
+      font-weight: 400;
+    }
+    .inline-stage-text-editor button {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: none;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      background: var(--editor-accent, var(--accent));
+      color: #0b0e11;
+    }
+    .inline-stage-text-editor button svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .floating-project-popover {
+      position: fixed;
+      top: 44px;
+      right: 10px;
+      z-index: 120;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px 6px 11px;
+      border-radius: 999px;
+      background: var(--glass-menu-bg);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      backdrop-filter: blur(22px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+      max-width: calc(100vw - 20px);
+    }
+    .floating-project-popover input {
+      width: min(240px, 62vw);
+      height: 24px;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+    }
 
     .stage-wrap img.preview-img {
       display: block;
@@ -778,14 +871,18 @@
     .anno-selected { filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.85)); }
 
     .composable-readout {
-      margin-top: 7px;
-      min-height: 17px;
+      margin-top: 3px;
+      min-height: 0;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10px;
+      line-height: 1.25;
       color: var(--fg-muted);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .composable-readout:empty {
+      display: none;
     }
 
     /* Bottom Details Row Below the 2-Up Views */
@@ -1401,8 +1498,8 @@
       background: var(--glass-bg);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-shadow);
+      -webkit-backdrop-filter: var(--glass-webkit-filter, blur(2.6px) saturate(165%));
       backdrop-filter: var(--glass-filter);
-      -webkit-backdrop-filter: var(--glass-filter);
     }
     .remote-hw-rail .icon-tool-tabs button {
       width: 28px;
@@ -1429,8 +1526,8 @@
       display: flex;
       flex-direction: column;
       background: var(--glass-bg);
+      -webkit-backdrop-filter: var(--glass-webkit-filter, blur(2.6px) saturate(165%));
       backdrop-filter: var(--glass-filter);
-      -webkit-backdrop-filter: var(--glass-filter);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-shadow);
       transition:
@@ -1571,9 +1668,10 @@
       transition: color 160ms ease, transform 140ms ease;
     }
     .dock-tabs-track button svg {
-      width: 16px;
-      height: 16px;
+      width: 18px;
+      height: 18px;
       display: block;
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65));
     }
     .dock-tabs-track button:hover {
       color: var(--text);
@@ -1704,56 +1802,58 @@
     }
     html[data-browser-host="antigravity"][data-pane-mode="pair"] .renders-pair {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-      margin-bottom: 14px;
+      gap: 6px;
+      margin-bottom: 10px;
     }
     html[data-browser-host="antigravity"][data-pane-mode="diff"] .renders-pair {
-      grid-template-columns: minmax(0, 1fr);
-      margin-bottom: 14px;
+      display: flex;
+      justify-content: center;
+      margin-bottom: 10px;
     }
     html[data-browser-host="antigravity"] .snapdiff-mode-tabs {
-      gap: 9px;
+      gap: 7px;
     }
     html[data-browser-host="antigravity"] .snapdiff-mode-tabs button {
-      font-size: 11.5px;
-      padding: 3px 1px 4px;
+      font-size: 11px;
+      padding: 2px 1px 3px;
     }
     html[data-browser-host="antigravity"] .render-pane {
-      padding: 6px;
+      padding: 4px 4px 5px;
       border-radius: 12px;
     }
     html[data-browser-host="antigravity"] .pane-bar {
-      font-size: 11.5px;
-      margin-bottom: 5px;
+      font-size: 11px;
+      margin-top: 4px;
+      margin-bottom: 0;
       gap: 4px;
     }
     html[data-browser-host="antigravity"] .pane-actions button.btn-text {
-      padding: 2px 5px;
-      font-size: 11px;
+      padding: 1px 4px;
+      font-size: 10.5px;
     }
     html[data-browser-host="antigravity"] .stage-wrap {
       border-radius: 9px;
     }
     html[data-browser-host="antigravity"] .composable-readout {
-      margin-top: 4px;
-      min-height: 14px;
+      margin-top: 3px;
+      min-height: 0;
       font-size: 10px;
     }
     html[data-browser-host="antigravity"] .below-pair-grid {
       grid-template-columns: 1fr;
       max-width: 100%;
-      gap: 10px;
+      gap: 8px;
     }
     html[data-browser-host="antigravity"] .fix-box-body,
     html[data-browser-host="antigravity"] .agy-box {
-      padding: 12px;
+      padding: 10px 11px;
     }
     html[data-browser-host="antigravity"] .fix-box-bottom-band {
-      padding: 11px 12px;
+      padding: 9px 11px;
     }
     html[data-browser-host="antigravity"] section.step-section {
-      padding: 4px 0 24px;
-      margin-bottom: 18px;
+      padding: 2px 0 16px;
+      margin-bottom: 12px;
     }
     html[data-browser-host="antigravity"] .draw-stage {
       height: clamp(300px, 54vh, 520px);
@@ -1778,8 +1878,8 @@
       height: 28px;
     }
     html[data-browser-host="antigravity"] .dock-tabs-track button svg {
-      width: 15px;
-      height: 15px;
+      width: 17px;
+      height: 17px;
     }
     html[data-browser-host="antigravity"] #remotePane .pane-inner {
       padding: 3px 6px 45px;
@@ -1800,6 +1900,19 @@
   </style>
 </head>
 <body>
+  <!-- Optical Displacement Normal-Map Lens Filter for True See-Through Liquid Glass -->
+  <svg width="0" height="0" style="position:absolute;width:0;height:0;pointer-events:none;overflow:hidden;" aria-hidden="true">
+    <defs>
+      <filter id="liquidGlassRefract" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">
+        <feImage preserveAspectRatio="none" result="lensMap"
+          href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cdefs%3E%3ClinearGradient id='gx' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0%25' stop-color='%23ff8080'/%3E%3Cstop offset='18%25' stop-color='%23808080'/%3E%3Cstop offset='82%25' stop-color='%23808080'/%3E%3Cstop offset='100%25' stop-color='%23008080'/%3E%3C/linearGradient%3E%3ClinearGradient id='gy' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%2380ff80'/%3E%3Cstop offset='22%25' stop-color='%23808080'/%3E%3Cstop offset='78%25' stop-color='%23808080'/%3E%3Cstop offset='100%25' stop-color='%23800080'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='200' height='200' fill='%23808080'/%3E%3Crect width='200' height='200' fill='url(%23gx)' style='mix-blend-mode:overlay'/%3E%3Crect width='200' height='200' fill='url(%23gy)' style='mix-blend-mode:overlay'/%3E%3C/svg%3E" />
+        <feDisplacementMap in="SourceGraphic" in2="lensMap" scale="13" xChannelSelector="R" yChannelSelector="G" result="refracted" />
+        <feGaussianBlur in="refracted" stdDeviation="1.05" result="softRefracted" />
+        <feColorMatrix in="softRefracted" type="saturate" values="1.45" />
+      </filter>
+    </defs>
+  </svg>
+
   <header class="app-header">
     <div id="liveProgressLine" class="live-progress-line"></div>
     <div class="header-inner">
@@ -2088,26 +2201,29 @@
     <div class="dock-bar-row">
       <div class="dock-tabs-track">
         <div class="liquid-glass-thumb"></div>
-        <!-- Views: Side-by-side cards icon -->
+        <!-- Tab 1 (Views): uix--code-review-comment -->
         <button type="button" data-main-tab="views" class="active" aria-label="Views" title="Views">
-          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2.2" y="2.8" width="5.6" height="12.4" rx="1.5" />
-            <rect x="10.2" y="2.8" width="5.6" height="12.4" rx="1.5" />
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65">
+              <path d="M11.315 19H6.5q-.172 0-.343-.017t-.34-.05t-.333-.084t-.323-.115q-.159-.066-.311-.147t-.294-.177q-.143-.095-.276-.204q-.133-.11-.255-.231q-.121-.122-.231-.255q-.109-.133-.204-.276q-.096-.142-.177-.294t-.147-.311t-.115-.323t-.084-.333q-.033-.169-.05-.34T3 15.5V6q0-.172.017-.343t.05-.34t.084-.333t.115-.323q.066-.159.147-.311t.177-.294q.095-.143.204-.276q.11-.133.231-.255q.122-.121.255-.231q.133-.109.276-.204q.142-.096.294-.177t.311-.147q.158-.065.323-.115t.333-.084t.34-.05T6.5 2.5h6q.172 0 .343.017t.34.05q.168.034.333.084t.323.115q.159.066.311.147t.294.177t.276.204q.133.11.255.231q.121.122.231.255q.109.133.204.276q.096.142.177.294t.147.311q.065.158.115.323t.084.333t.05.34T16 6v4.742" />
+              <path d="M8 7L5.75 9.5L8 12m3-5l2.25 2.5L11 12m4.5 1.5h5A1.5 1.5 0 0 1 22 15v3a1.5 1.5 0 0 1-1.5 1.5h-2.75l-2.25 1.75V19.5A1.5 1.5 0 0 1 14 18v-3a1.5 1.5 0 0 1 1.5-1.5" />
+            </g>
           </svg>
         </button>
-        <!-- Draw: Pen nib icon -->
+        <!-- Tab 2 (Draw): andrsrxn--draw -->
         <button type="button" data-main-tab="draw" aria-label="Draw" title="Draw">
-          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12.9 2.6L15.4 5.1L6.1 14.4L2.6 15.4L3.6 11.9L12.9 2.6Z" />
-            <path d="M10.8 4.7L13.3 7.2" />
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+            <g fill="none">
+              <rect width="4.46" height="4.99" fill="currentColor" opacity=".25" rx="1" transform="rotate(135 7.228 7.675)scale(-1 1)" />
+              <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="m17.9 7.4l-3.13-3.13M8.62 15.95a4 4 0 0 0 .92-.34c.2-.12.37-.29.7-.62l9.38-9.24c.49-.48.73-.72.85-.98q.24-.59 0-1.19c-.11-.27-.35-.5-.84-.99a3 3 0 0 0-.98-.83a1.5 1.5 0 0 0-1.18 0c-.26.11-.5.35-.98.83l-9.34 9.3a4 4 0 0 0-.65.74c-.11.2-.18.43-.32.88c-.46 1.5-.69 2.25-.31 2.67l.07.07c.42.38 1.17.15 2.68-.3m-5.16 2.41c-1.22 1.1-.43 3.55 1.46 3.88c4.7.83 5.55-3.03 9.36-3.38c1.78-.17 3.42.6 3.42 2.6" />
+            </g>
           </svg>
         </button>
-        <!-- Remote: Smartphone icon -->
+        <!-- Tab 3 (Remote): ic--twotone-mobile-screen-share -->
         <button type="button" data-main-tab="remote" aria-label="Remote" title="Remote">
-          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="4.6" y="1.8" width="8.8" height="14.4" rx="1.9" />
-            <path d="M7.8 3.9H10.2" />
-            <path d="M7.5 13.8H10.5" />
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M7 19h10V5H7zm5.8-8.28v-1.7L16 12l-3.2 2.99v-1.75c-2.22 0-3.69.68-4.8 2.18c.45-2.14 1.69-4.27 4.8-4.7" opacity=".32" />
+            <path fill="currentColor" d="M17 1H7c-1.1 0-1.99.85-1.99 1.95v18C5.01 22.05 5.9 23 7 23h10c1.1 0 2-.95 2-2.05V3c0-1.1-.9-2-2-2m0 18H7V5h10zm-4.2-5.76v1.75L16 12l-3.2-2.98v1.7c-3.11.43-4.35 2.56-4.8 4.7c1.11-1.5 2.58-2.18 4.8-2.18" />
           </svg>
         </button>
       </div>
@@ -2954,9 +3070,9 @@
         if (it.kind === "arrow") {
           const mId = `ah_${keyPrefix}_${colorIdx(col)}`;
           const labelSvg = it.text ? `
-            <g transform="translate(${it.x1}, ${Math.max(4, it.y1 - 2.2)})">
-              <text x="0" y="0" fill="${col}" stroke="#0b0d0f" stroke-width="0.9" paint-order="stroke"
-                font-size="3.1" font-weight="700" font-family="sans-serif">${escapeHtml(it.text)}</text>
+            <g transform="translate(${it.x1}, ${Math.max(4, it.y1 - 1.8)}) scale(1, 0.45)">
+              <text x="0" y="0" fill="${col}" stroke="#0b0d0f" stroke-width="1.2" paint-order="stroke"
+                font-size="3.9" font-weight="700" font-family="Inter, sans-serif">${escapeHtml(it.text)}</text>
             </g>
           ` : "";
           return `
@@ -2970,9 +3086,9 @@
         }
         if (it.kind === "text") {
           return `
-            <g class="${selClass}" data-anno-id="${it.id}" transform="translate(${it.x}, ${it.y})">
-              <text x="0" y="0" fill="${col}" stroke="#0b0d0f" stroke-width="1.05" paint-order="stroke"
-                font-size="3.5" font-weight="700" font-family="sans-serif">${escapeHtml(it.text)}</text>
+            <g class="${selClass}" data-anno-id="${it.id}" transform="translate(${it.x}, ${it.y}) scale(1, 0.45)">
+              <text x="0" y="0" fill="${col}" stroke="#0b0d0f" stroke-width="1.35" paint-order="stroke"
+                font-size="4.3" font-weight="700" font-family="Inter, sans-serif">${escapeHtml(it.text)}</text>
             </g>
           `;
         }
@@ -2987,6 +3103,64 @@
       if (oldSvg) oldSvg.remove();
       const keyPrefix = `${stepId}_${side}`.replace(/[^a-zA-Z0-9_]/g, "_");
       stageEl.insertAdjacentHTML("beforeend", buildSvgOverlayMarkup(getAnnotations(stepId, side), keyPrefix));
+    }
+
+    function openStageInlineTextEditor(stageEl, { xPct, yPct, initialValue = "", placeholder = "Add label…", color = "#C4F82A", commitOnBlur = false, onCommit }) {
+      document.querySelectorAll(".inline-stage-text-editor").forEach(el => el.remove());
+      const clampedX = Math.max(8, Math.min(68, xPct));
+      const clampedY = Math.max(8, Math.min(92, yPct));
+      const form = document.createElement("form");
+      form.className = "inline-stage-text-editor";
+      form.style.left = `${clampedX}%`;
+      form.style.top = `${clampedY}%`;
+      form.style.setProperty("--editor-accent", color || "#C4F82A");
+      form.innerHTML = `
+        <input type="text" value="${escapeHtml(initialValue)}" placeholder="${escapeHtml(placeholder)}" aria-label="Annotation text" autocomplete="off" />
+        <button type="submit" aria-label="Save text" title="Save text">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.2 8.4L6.4 11.6L12.8 4.8" />
+          </svg>
+        </button>
+      `;
+      let settled = false;
+      const finish = (shouldSave) => {
+        if (settled) return;
+        settled = true;
+        const val = input.value;
+        form.remove();
+        if (shouldSave) onCommit(val);
+      };
+      form.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      form.addEventListener("click", (ev) => ev.stopPropagation());
+      form.addEventListener("dblclick", (ev) => ev.stopPropagation());
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(true);
+      });
+      const input = form.querySelector("input");
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => {
+        setTimeout(() => {
+          if (settled || form.contains(document.activeElement)) return;
+          if (commitOnBlur && input.value.trim()) {
+            finish(true);
+          } else {
+            finish(false);
+          }
+        }, 120);
+      });
+      stageEl.appendChild(form);
+      requestAnimationFrame(() => {
+        input.focus();
+        input.select();
+      });
     }
 
     function attachStageInteractions(stageEl, step, initialSide, readoutEl) {
@@ -3006,6 +3180,10 @@
         const y = Math.max(1, Math.min(99, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
         return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
       }
+
+      stageEl.onpointerleave = () => {
+        if (readoutEl && !dragState) readoutEl.textContent = "";
+      };
 
       stageEl.onpointermove = (e) => {
         const side = resolveSide();
@@ -3046,14 +3224,14 @@
 
       stageEl.onpointerdown = (e) => {
         if (e.button !== 0) return;
-        if (e.target.closest(".wipe-divider")) return;
+        if (e.target.closest(".wipe-divider") || e.target.closest(".inline-stage-text-editor")) return;
         const side = resolveSide();
         const fqn = resolveFqn();
         const pt = relCoords(e);
         const hitAnnoEl = e.target.closest("[data-anno-id]");
         const existingItems = getAnnotations(step.id, side).map(a => ({ ...a }));
 
-        if (appState.activeTool === "move" || (hitAnnoEl && appState.activeTool !== "arrow")) {
+        if (appState.activeTool === "move" || (hitAnnoEl && appState.activeTool !== "arrow" && appState.activeTool !== "text")) {
           if (hitAnnoEl) {
             const id = hitAnnoEl.dataset.annoId;
             appState.selectedAnnoId = id;
@@ -3065,21 +3243,65 @@
         }
 
         if (appState.activeTool === "text") {
-          const label = prompt("Enter annotation text to place on this screen:");
-          if (!label || !label.trim()) return;
-          const hit = hitTestBounds(appState.boundsCache[fqn], pt.x, pt.y);
-          const newItem = {
-            id: `a_${Date.now().toString(36)}`,
-            kind: "text",
-            x: pt.x,
-            y: pt.y,
-            text: label.trim(),
-            color: appState.activeColor,
-            hit
-          };
-          existingItems.push(newItem);
-          appState.selectedAnnoId = newItem.id;
-          persistAnnotations(step.id, side, existingItems);
+          e.preventDefault();
+          if (hitAnnoEl) {
+            const id = hitAnnoEl.dataset.annoId;
+            const target = existingItems.find(a => a.id === id);
+            if (target) {
+              appState.selectedAnnoId = id;
+              renderSvgInStage(stageEl, step.id, side);
+              const tx = target.kind === "text" ? target.x : target.x1;
+              const ty = target.kind === "text" ? target.y : target.y1;
+              openStageInlineTextEditor(stageEl, {
+                xPct: tx,
+                yPct: ty,
+                initialValue: target.text || "",
+                placeholder: target.kind === "text" ? "Edit label (clear to delete)…" : "Arrow label…",
+                color: target.color || appState.activeColor,
+                commitOnBlur: false,
+                onCommit: (val) => {
+                  const trimmed = val.trim();
+                  const latest = getAnnotations(step.id, side).map(a => ({ ...a }));
+                  const idx = latest.findIndex(a => a.id === id);
+                  if (idx === -1) return;
+                  if (!trimmed && latest[idx].kind === "text") {
+                    latest.splice(idx, 1);
+                  } else {
+                    latest[idx].text = trimmed;
+                  }
+                  persistAnnotations(step.id, side, latest);
+                }
+              });
+              return;
+            }
+          }
+          const placeColor = appState.activeColor;
+          openStageInlineTextEditor(stageEl, {
+            xPct: pt.x,
+            yPct: pt.y,
+            initialValue: "",
+            placeholder: "Type label, press Enter…",
+            color: placeColor,
+            commitOnBlur: true,
+            onCommit: (val) => {
+              const trimmed = val.trim();
+              if (!trimmed) return;
+              const hit = hitTestBounds(appState.boundsCache[fqn], pt.x, pt.y);
+              const latest = getAnnotations(step.id, side).map(a => ({ ...a }));
+              const newItem = {
+                id: `a_${Date.now().toString(36)}`,
+                kind: "text",
+                x: pt.x,
+                y: pt.y,
+                text: trimmed,
+                color: placeColor,
+                hit
+              };
+              latest.push(newItem);
+              appState.selectedAnnoId = newItem.id;
+              persistAnnotations(step.id, side, latest);
+            }
+          });
           return;
         }
 
@@ -3130,10 +3352,28 @@
         const items = getAnnotations(step.id, side).map(a => ({ ...a }));
         const target = items.find(a => a.id === id);
         if (!target) return;
-        const updated = prompt("Edit annotation text (leave empty for plain arrow):", target.text || "");
-        if (updated === null) return;
-        target.text = updated.trim();
-        persistAnnotations(step.id, side, items);
+        const tx = target.kind === "text" ? target.x : target.x1;
+        const ty = target.kind === "text" ? target.y : target.y1;
+        openStageInlineTextEditor(stageEl, {
+          xPct: tx,
+          yPct: ty,
+          initialValue: target.text || "",
+          placeholder: target.kind === "text" ? "Edit label (clear to delete)…" : "Arrow label…",
+          color: target.color || appState.activeColor,
+          commitOnBlur: false,
+          onCommit: (updated) => {
+            const trimmed = updated.trim();
+            const latest = getAnnotations(step.id, side).map(a => ({ ...a }));
+            const idx = latest.findIndex(a => a.id === id);
+            if (idx === -1) return;
+            if (!trimmed && latest[idx].kind === "text") {
+              latest.splice(idx, 1);
+            } else {
+              latest[idx].text = trimmed;
+            }
+            persistAnnotations(step.id, side, latest);
+          }
+        });
       };
     }
 
@@ -3149,7 +3389,7 @@
               scale: 1,
               embedFonts: true,
               invalidate: true,
-              exclude: (el) => el && el.classList && el.classList.contains("wipe-divider"),
+              exclude: (el) => el && el.classList && (el.classList.contains("wipe-divider") || el.classList.contains("inline-stage-text-editor")),
             });
             const domCanvas = await snapResult.toCanvas({ canvas: null });
             if (domCanvas && domCanvas.width > 20 && domCanvas.height > 20) {
@@ -3328,30 +3568,9 @@
         ` : "";
 
         sec.innerHTML = `
-          <div class="step-header">
-            <div>
-              <h2>${step.step}. ${escapeHtml(step.title)}</h2>
-            </div>
-          </div>
-
           <div class="renders-pair">
             <!-- Unified @zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1 Visual Diff Stage (Default) -->
             <div class="render-pane snapdiff-pane">
-              <div class="pane-bar">
-                <div class="underline-tabs snapdiff-mode-tabs" data-diff-tabs="${step.id}">
-                  <button type="button" data-diff-mode="diff" class="active">Diff</button>
-                  <button type="button" data-diff-mode="slider">Wipe</button>
-                  <button type="button" data-diff-mode="proposed">Proposed</button>
-                  <button type="button" data-diff-mode="current">Current</button>
-                </div>
-                <div class="snapdiff-bar-right">
-                  <span class="snapdiff-delta-text" data-diff-stat="${step.id}"></span>
-                  <span class="pane-actions">
-                    <button type="button" class="btn btn-text" data-diff-undo="${step.id}">Undo</button>
-                    <button type="button" class="btn btn-text" data-diff-clear="${step.id}">Clear</button>
-                  </span>
-                </div>
-              </div>
               <div class="stage-wrap snapdiff-stage" data-step="${step.id}" data-side="proposed" data-view-mode="diff">
                 <canvas class="snapdiff-canvas" data-diff-canvas="${step.id}"></canvas>
                 <div class="snapdiff-wipe-wrap" data-wipe-wrap="${step.id}">
@@ -3370,17 +3589,25 @@
                 </div>
                 <img class="snapdiff-solo-img" data-solo-img="${step.id}" alt="${escapeHtml(step.title)}" />
               </div>
+              <div class="pane-bar">
+                <div class="underline-tabs snapdiff-mode-tabs" data-diff-tabs="${step.id}">
+                  <button type="button" data-diff-mode="diff" class="active">Diff</button>
+                  <button type="button" data-diff-mode="slider">Wipe</button>
+                  <button type="button" data-diff-mode="proposed">Proposed</button>
+                  <button type="button" data-diff-mode="current">Current</button>
+                </div>
+                <div class="snapdiff-bar-right">
+                  <span class="snapdiff-delta-text" data-diff-stat="${step.id}"></span>
+                  <span class="pane-actions">
+                    <button type="button" class="btn btn-text" data-diff-undo="${step.id}">Undo</button>
+                    <button type="button" class="btn btn-text" data-diff-clear="${step.id}">Clear</button>
+                  </span>
+                </div>
+              </div>
               <div class="composable-readout" data-readout="${step.id}_diff"></div>
             </div>
 
             <div class="render-pane current-pane">
-              <div class="pane-bar">
-                <span class="pane-kind">Current</span>
-                <span class="pane-actions">
-                  <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="current">Undo</button>
-                  <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="current">Clear</button>
-                </span>
-              </div>
               <div class="stage-wrap" data-step="${step.id}" data-side="current">
                 <img class="preview-img" data-fqn="${escapeHtml(step.currentFqn)}"
                   data-raw-src="${escapeHtml(imageSrcFor(step, "current"))}"
@@ -3388,23 +3615,30 @@
                   src="${escapeHtml(needsAuthenticatedBlobHydration() ? TRANSPARENT_PIXEL : imageSrcFor(step, "current"))}"
                   alt="${escapeHtml(step.title)} current" />
               </div>
+              <div class="pane-bar">
+                <span class="pane-kind">Current</span>
+                <span class="pane-actions">
+                  <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="current">Undo</button>
+                  <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="current">Clear</button>
+                </span>
+              </div>
               <div class="composable-readout" data-readout="${step.id}_current"></div>
             </div>
 
             <div class="render-pane proposed-pane">
-              <div class="pane-bar">
-                <span class="pane-kind">Proposed</span>
-                <span class="pane-actions">
-                  <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="proposed">Undo</button>
-                  <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="proposed">Clear</button>
-                </span>
-              </div>
               <div class="stage-wrap" data-step="${step.id}" data-side="proposed">
                 <img class="preview-img" data-fqn="${escapeHtml(fqnFor(step, "proposed"))}"
                   data-raw-src="${escapeHtml(imageSrcFor(step, "proposed"))}"
                   data-fallback-src="${escapeHtml(fallbackStaticSrcFor(step.id, "proposed", Boolean(step.proposedFqn)))}"
                   src="${escapeHtml(needsAuthenticatedBlobHydration() ? TRANSPARENT_PIXEL : imageSrcFor(step, "proposed"))}"
                   alt="${escapeHtml(step.title)} proposed" />
+              </div>
+              <div class="pane-bar">
+                <span class="pane-kind">Proposed</span>
+                <span class="pane-actions">
+                  <button type="button" class="btn btn-text" data-undo="${step.id}" data-side="proposed">Undo</button>
+                  <button type="button" class="btn btn-text" data-clear="${step.id}" data-side="proposed">Clear</button>
+                </span>
               </div>
               <div class="composable-readout" data-readout="${step.id}_proposed"></div>
             </div>
@@ -4019,8 +4253,7 @@
       cogDrawer.classList.toggle("open");
     });
 
-    document.getElementById("switchProjectBtn").addEventListener("click", async () => {
-      const nextDir = prompt("Android project root directory:", appState.projectDir || "");
+    async function applyProjectDirectorySwitch(nextDir) {
       if (!nextDir || !nextDir.trim()) return;
       if (!appState.liveServer) {
         showToast("Start live server to switch Android projects");
@@ -4045,6 +4278,41 @@
         renderDetailSections();
       }
       renderCognizanceUI();
+    }
+
+    document.getElementById("switchProjectBtn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const existing = document.getElementById("floatingProjectPopover");
+      if (existing) {
+        existing.remove();
+        return;
+      }
+      const form = document.createElement("form");
+      form.id = "floatingProjectPopover";
+      form.className = "floating-project-popover";
+      form.innerHTML = `
+        <input type="text" value="${escapeHtml(appState.projectDir || "")}" placeholder="Android project root path…" aria-label="Android project root directory" autocomplete="off" />
+        <button type="submit" class="btn btn-primary" style="padding:3px 10px;font-size:11px;">Open</button>
+      `;
+      form.addEventListener("click", (e) => e.stopPropagation());
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const val = form.querySelector("input").value;
+        form.remove();
+        await applyProjectDirectorySwitch(val);
+      });
+      const inp = form.querySelector("input");
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          form.remove();
+        }
+      });
+      document.body.appendChild(form);
+      requestAnimationFrame(() => {
+        inp.focus();
+        inp.select();
+      });
     });
 
     // ========================================================================
@@ -4563,13 +4831,24 @@
       return "dark";
     }
 
+    const appliedThemeVarKeys = new Set();
+
     function applyThemeVariablesMap(varsObj, explicitTheme = null, pushToServer = false) {
       const root = document.documentElement;
       const clean = {};
+      for (const prevKey of Array.from(appliedThemeVarKeys)) {
+        if (!varsObj || !(prevKey in varsObj)) {
+          root.style.removeProperty(prevKey);
+          appliedThemeVarKeys.delete(prevKey);
+        }
+      }
       if (varsObj && typeof varsObj === "object") {
+        if (!("--accent" in varsObj)) root.style.removeProperty("--accent");
+        if (!("--border" in varsObj)) root.style.removeProperty("--border");
         for (const [k, v] of Object.entries(varsObj)) {
           if (/^--[A-Za-z0-9_-]+$/.test(k) && typeof v === "string") {
             root.style.setProperty(k, v);
+            appliedThemeVarKeys.add(k);
             clean[k] = v;
           }
         }

@@ -129,6 +129,8 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
                     const h1 = document.getElementById('panelTitle');
                     const paneInner = document.querySelector('#viewsPane .pane-inner');
                     const diffPaneRect = document.querySelector('.render-pane.snapdiff-pane').getBoundingClientRect();
+                    const diffStageRect = document.querySelector('.render-pane.snapdiff-pane .snapdiff-stage').getBoundingClientRect();
+                    const diffBarRect = document.querySelector('.render-pane.snapdiff-pane .pane-bar').getBoundingClientRect();
                     const curPaneCs = getComputedStyle(document.querySelector('.render-pane.current-pane'));
                     const belowGrid = document.querySelector('.below-pair-grid');
                     return {
@@ -137,6 +139,8 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
                       padLeft: getComputedStyle(paneInner).paddingLeft,
                       titleHeight: h1.getBoundingClientRect().height,
                       diffWidth: diffPaneRect.width,
+                      stageWidth: diffStageRect.width,
+                      barBelowStage: diffBarRect.top >= diffStageRect.bottom - 2,
                       curHiddenInDiffMode: curPaneCs.opacity === '0' && curPaneCs.pointerEvents === 'none',
                       belowCols: getComputedStyle(belowGrid).gridTemplateColumns.split(' ').length,
                       overflow: root.scrollWidth - window.innerWidth,
@@ -147,9 +151,12 @@ def test_embedded_antigravity_browser_vs_external_browser_detection_and_layout()
             assert emb_metrics["paneMode"] == "diff", f"Default mode must be Unified SnapDiff visual diff: {emb_metrics}"
             assert emb_metrics["padLeft"] == "8px", f"Expected reclaimed 8px gutters in embedded mode: {emb_metrics}"
             assert emb_metrics["titleHeight"] < 30, f"Title must remain 1 line in narrow embedded pane: {emb_metrics}"
-            assert emb_metrics["diffWidth"] >= 440 and emb_metrics["curHiddenInDiffMode"], (
-                f"Expected full-width unified SnapDiff card instead of squished side-by-side: {emb_metrics}"
-            )
+            assert (
+                emb_metrics["diffWidth"] >= 280
+                and (emb_metrics["diffWidth"] - emb_metrics["stageWidth"]) <= 18
+                and emb_metrics["barBelowStage"]
+                and emb_metrics["curHiddenInDiffMode"]
+            ), f"Expected condensed unified SnapDiff frame with bottom control bar: {emb_metrics}"
             assert emb_metrics["belowCols"] == 1, f"Below-pair cards must stack 1fr in narrow embedded browser: {emb_metrics}"
             assert emb_metrics["overflow"] <= 0, f"Zero horizontal overflow allowed in embedded browser: {emb_metrics}"
 
@@ -349,6 +356,14 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
                       stopText: document.getElementById('cancelAgentBtn').textContent.trim(),
                       titleClipped: h1.scrollWidth > h1.clientWidth,
                       titleCenterOffsetPx: Math.abs((h1.getBoundingClientRect().left + h1.getBoundingClientRect().width / 2) - (window.innerWidth / 2)),
+                      hasStepHeaderRow: Boolean(document.querySelector('#viewsPane .step-header')),
+                      snapPaneW: document.querySelector('section#step_01_first_load .render-pane.snapdiff-pane').getBoundingClientRect().width,
+                      snapStageW: document.querySelector('section#step_01_first_load .snapdiff-stage').getBoundingClientRect().width,
+                      snapStageH: document.querySelector('section#step_01_first_load .snapdiff-stage').getBoundingClientRect().height,
+                      snapStageBottom: document.querySelector('section#step_01_first_load .snapdiff-stage').getBoundingClientRect().bottom,
+                      snapBarTop: document.querySelector('section#step_01_first_load .render-pane.snapdiff-pane .pane-bar').getBoundingClientRect().top,
+                      viewportH: window.innerHeight,
+                      headerH: document.querySelector('header.app-header').getBoundingClientRect().height,
                       hasOldViewsToolbar: Boolean(document.querySelector('#viewsPane .anno-toolbar')),
                       allImgsLoaded: imgs.length === 24 && imgs.every(i => i.complete && i.naturalWidth > 200),
                       usesDataUrlInSidecar: imgs.every(i => i.src.startsWith('data:image/')),
@@ -375,10 +390,42 @@ def test_sidecar_plugin_launcher_host_theme_sync_and_remote_usb_limrun_tab() -> 
             assert views_sidecar_check["titleCenterOffsetPx"] <= 4.0, (
                 f"HUMAN REVIEW PANEL must be centered at the top of the side panel title bar: {views_sidecar_check}"
             )
+            assert not views_sidecar_check["hasStepHeaderRow"], "Redundant per-screen .step-header title row must be removed"
+            assert views_sidecar_check["snapStageH"] <= (views_sidecar_check["viewportH"] - views_sidecar_check["headerH"] - 60), (
+                f"Phone stage must fit cleanly inside viewport height without overflowing screen: {views_sidecar_check}"
+            )
+            assert (views_sidecar_check["snapPaneW"] - views_sidecar_check["snapStageW"]) <= 18, (
+                f"Outer view frame must condense snugly around the phone stage without wide empty shoulders: {views_sidecar_check}"
+            )
+            assert views_sidecar_check["snapBarTop"] >= (views_sidecar_check["snapStageBottom"] - 2), (
+                f"View control bar (Diff/Wipe/Proposed/Current % Δ Undo Clear) must sit at the BOTTOM of each frame: {views_sidecar_check}"
+            )
             assert not views_sidecar_check["hasOldViewsToolbar"], "Horizontal #viewsPane .anno-toolbar must be removed"
             assert views_sidecar_check["allImgsLoaded"] and views_sidecar_check["usesDataUrlInSidecar"], (
                 f"Sidecar preview images must hydrate via window.sidecar.fetch data URLs without breaking: {views_sidecar_check}"
             )
+
+            # 2b. Verify T (Add text) tool places & edits text labels via inline on-stage input WITHOUT blocked Electron window.prompt!
+            native_dialogs: list[str] = []
+            page.on("dialog", lambda d: (native_dialogs.append(d.type), d.dismiss()))
+            page.locator('#annoToolTabs button[data-tool="text"]').click()
+            s1_stage = page.locator("section#step_01_first_load .snapdiff-stage")
+            s1_box = s1_stage.bounding_box()
+            assert s1_box is not None
+            page.mouse.click(s1_box["x"] + s1_box["width"] * 0.34, s1_box["y"] + s1_box["height"] * 0.42)
+            inline_editor = s1_stage.locator("form.inline-stage-text-editor input")
+            inline_editor.wait_for(state="visible", timeout=3_000)
+            inline_editor.fill("Tighten top spacing")
+            inline_editor.press("Enter")
+            page.wait_for_timeout(200)
+            assert native_dialogs == [], f"Text tool must never rely on blocked native prompt() dialogs in Electron sidecar: {native_dialogs}"
+            placed_svg_texts = [t.strip() for t in s1_stage.locator("svg.anno-svg text").all_text_contents()]
+            assert "Tighten top spacing" in placed_svg_texts, f"Expected placed SVG text label on view, got: {placed_svg_texts}"
+            page.locator('[data-diff-undo="01_first_load"]').click()
+            page.wait_for_timeout(150)
+            after_undo_texts = [t.strip() for t in s1_stage.locator("svg.anno-svg text").all_text_contents()]
+            assert "Tighten top spacing" not in after_undo_texts
+            page.locator('#annoToolTabs button[data-tool="arrow"]').click()
 
             # 2c. Verify @zumer/snapdiff v0.3.1 + @zumer/snapdom v3.7.1 engine computed live pixel diff canvas & DOM capture!
             page.wait_for_function(
