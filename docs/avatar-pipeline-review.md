@@ -125,6 +125,31 @@ Same Pixel-derived weights on both phones. Standalone Android `benchmark_model`,
 
 The Linux x86-64 LiteRT 2.4.1 AOT test produced no usable NPU binary. MediaTek's plugin could not load NeuronAdapter even after installing the SDK package. The Tensor SDK download returned 404; the local Tensor compiler required AVX, which was unavailable in the translated environment. Retry on a native AVX-capable Linux host with working vendor libraries. Do not deploy the partial outputs.
 
+### Complete split warp and synchronization follow-up
+
+`export_split_warp.py` exports the full computation as three models. The two CPU samplers retain the original stitching, grid lookup and skip tensors. Only the batch-one convolution section runs on the GPU. On each installed export, CPU execution of the three parts gave zero maximum absolute feature error for two tests: the enrolled source as both keypoint arrays, then canonical points as the driving array. The latter is a wiring check, not speech.
+
+`FacePipelineBenchmark#retainedComparison` with `-e modes split -e splitDir NAME` uses `front.tflite`, `tiled.tflite` and `back.tflite` in a new versioned `cache/NAME` and the native decoder. One second of matched 25 fps speech, seed 7, 25 calls per partition excluding warmup:
+
+| Phone | CPU warp + concurrent decoder (s) | Split + serial decoder (s) | Split first frame (s) | Front / tiled / back / decode (ms per frame) |
+| --- | ---: | ---: | ---: | --- |
+| Xiaomi | 81.75 | 101.99 | 27.05 | 624 / 1269 / 167 / 1057 |
+| Pixel | 132.80 | 131.54 | 53.96 | 652 / 1322 / 513 / 749 |
+
+`compare_avatar_motion.py` checked the speech, source, crop and indices before comparing raw RGB frames. Maximum channel difference was 1/255 on each phone. The largest measured change in inner gap, width or outer height was under 0.002 pixels in the 256 crop on either phone. This reproduces the *rejected* mouth closely. Both GPUs delegated the 424-node middle; extra transfers and serial decoder execution are included in wall time. Do not enable the split: Xiaomi regressed and the single Pixel run cannot establish a gain. The native compilation blockers above still apply.
+
+`measure_avatar_sync.py` uses [Oxford SyncNet](https://github.com/joonson/syncnet_python) v2 with a fixed portrait-derived face box and equal interior support at offsets from -15 through +15 frames. For the five-second Xiaomi proof, full rate, averaging held-out odd frames' neighbors and mesh-aligned interpolation all minimized distance at a one-frame video lag (40 ms). The three-frame delayed control moved each minimum to four frames. Median minus minimum distance was 4.01, 3.56 and 3.65 respectively. These are relative diagnostics on one utterance, not evidence of phoneme accuracy. Neither interpolation variant resolved tooth ghosting.
+
+### Dedicated reconstruction alternatives
+
+The tested accelerated reconstruction path is the native 512 GPU decoder after the split above. Neither it nor the offline local lip replacement fixed the mouth. The following are architecture feasibility checks, **not** measured replacement renders:
+
+- [MuseTalk](https://github.com/TMElyralab/MuseTalk) changes a 256-square face region using Whisper Tiny, a VAE and a cross-attention UNet. It can use a real speaking reference video, but cannot consume Ditto's HuBERT tensors or replace just the decoder. Its published real-time result uses a Tesla V100, not either phone.
+- [LivePortrait](https://github.com/KlingTeam/LivePortrait) provides retargeting and video-driven reconstruction, not an audio-to-motion replacement. Moving to its standard warper still requires dense 3D sampling. A matched recorded driving clip would isolate reconstruction quality from audio prediction.
+- [EchoMimic](https://github.com/BadToBest/EchoMimic) supports audio plus selected landmarks; the accelerated pipeline reports about 50 seconds for 240 frames on a V100. No deployable phone artifact or comparable mobile measurements were found here.
+
+None supplies the missing evidence of this speaker's real mouth shapes. Keep production rendering unchanged. Use speaking enrollment to obtain reference geometry; validate on held-out real speech before claiming accuracy or enabling an experimental driver.
+
 ### Reproducing the comparison
 
 Use the bundled LiteRT runtime for the vendor dispatch libraries. Supply explicit local input filenames from `files/enrollments/{avatar,voice}/creator_default`. The candidate is separate from installed models. `proofName` must be a new private cache directory name. The retained test intentionally leaves personal media there; do not commit or upload it.
