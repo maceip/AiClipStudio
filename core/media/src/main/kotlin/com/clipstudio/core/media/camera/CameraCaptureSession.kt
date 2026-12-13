@@ -142,15 +142,23 @@ class CameraCaptureSession(
   fun startVideoCapture(
     clipId: String,
     withAudio: Boolean,
+    avatarScan: Boolean = false,
+    onRecordedMs: (Long) -> Unit = {},
     onFinalized: (Result<File>) -> Unit,
   ) {
     val capture = videoCapture ?: run {
       onFinalized(Result.failure(IllegalStateException("Camera not bound")))
       return
     }
-    val dir = File(context.filesDir, "broll").apply { mkdirs() }
+    val dir = if (avatarScan) {
+      File(context.cacheDir, "avatar-scans").apply { mkdirs() }
+    } else {
+      File(context.filesDir, "broll").apply { mkdirs() }
+    }
     val outFile = File(dir, "capture_${clipId}_${System.currentTimeMillis()}.mp4")
-    val outputOptions = FileOutputOptions.Builder(outFile).build()
+    val outputBuilder = FileOutputOptions.Builder(outFile)
+    if (avatarScan) outputBuilder.setDurationLimitMillis(6000L)
+    val outputOptions = outputBuilder.build()
 
     var pending = capture.output.prepareRecording(context, outputOptions)
     if (withAudio) {
@@ -160,11 +168,13 @@ class CameraCaptureSession(
     try {
       var startedRecording: Recording? = null
       startedRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+        if (event is VideoRecordEvent.Status) onRecordedMs(event.recordingStats.recordedDurationNanos / 1000000L)
         if (event is VideoRecordEvent.Finalize) {
           if (activeRecording === startedRecording) {
             activeRecording = null
           }
-          if (event.hasError()) {
+          val durationLimitReached = event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+          if (event.hasError() && !(durationLimitReached && outFile.isFile && outFile.length() > 0L)) {
             runCatching { outFile.delete() }
             onFinalized(Result.failure(IllegalStateException("Capture error code ${event.error}")))
           } else {

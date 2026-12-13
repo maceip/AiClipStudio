@@ -64,6 +64,10 @@ data class VoiceRecorderState(
   val error: String? = null,
   val activeClipId: String? = null,
   val isFinalizingTake: Boolean = false,
+  /** Samples at full-scale (abs >= 32760) in the current take, measured on raw PCM. */
+  val clippedSampleCount: Int = 0,
+  /** Raw (unboosted) decibel levels of recent read windows, newest last, capped. */
+  val dbHistory: List<Float> = emptyList(),
 )
 
 @Singleton
@@ -104,6 +108,8 @@ class VoiceRecorderEngine @Inject constructor(
       peakHoldAmplitude = 0f,
       currentDb = -60f,
       waveformHistory = List(48) { 0f },
+      clippedSampleCount = 0,
+      dbHistory = emptyList(),
     )
   }
 
@@ -173,6 +179,8 @@ class VoiceRecorderEngine @Inject constructor(
           peakHoldAmplitude = 0f,
           currentDb = -60f,
           waveformHistory = List(48) { 0f },
+          clippedSampleCount = 0,
+          dbHistory = emptyList(),
           lastRecordedPath = null,
           lastRecordedTake = null,
           error = null,
@@ -187,6 +195,7 @@ class VoiceRecorderEngine @Inject constructor(
         var interrupted = false
         var peakHold = 0f
         var maxAbsSample = 0
+        var clippedSamples = 0
 
         try {
           if (!stopRequested.get()) {
@@ -223,6 +232,7 @@ class VoiceRecorderEngine @Inject constructor(
                 val s = shortBuffer[i]
                 val absSample = kotlin.math.abs(s.toInt())
                 if (absSample > maxAbsSample) maxAbsSample = absSample
+                if (absSample >= 32760) clippedSamples++
                 byteBuf.putShort(s)
                 val normalized = s / 32768.0
                 sumSq += normalized * normalized
@@ -240,6 +250,8 @@ class VoiceRecorderEngine @Inject constructor(
                   peakHoldAmplitude = peakHold,
                   currentDb = db,
                   waveformHistory = (current.waveformHistory.drop(1) + boosted),
+                  clippedSampleCount = clippedSamples,
+                  dbHistory = (current.dbHistory + db).takeLast(64),
                 )
               }
             }
