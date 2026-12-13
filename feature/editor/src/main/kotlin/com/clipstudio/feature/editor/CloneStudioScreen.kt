@@ -1985,6 +1985,7 @@ data class CloneStudioActions(
   val onTranscriptChange: (String) -> Unit = {},
   val onVoiceNameChange: (String) -> Unit = {},
   val onSaveVoice: () -> Unit = {},
+  val onToggleIsolation: () -> Unit = {},
   val onRecordAgain: () -> Unit = {},
   val onOfferAvatar: () -> Unit = {},
   val onPickPhoto: () -> Unit = {},
@@ -2155,6 +2156,7 @@ fun CloneStudioScreen(
       onTranscriptChange = viewModel::updateTranscript,
       onVoiceNameChange = viewModel::updateVoiceName,
       onSaveVoice = viewModel::saveVoice,
+      onToggleIsolation = viewModel::toggleIsolation,
       onRecordAgain = viewModel::recordAgain,
       onOfferAvatar = viewModel::offerAvatar,
       onPickPhoto = {
@@ -2314,7 +2316,7 @@ fun CloneStudioScreenContent(
           testTag = "clone_setup_return",
         )
       }
-    } else {
+    } else if (uiState.step != CreatorSetupStep.CAMERA) {
       // Entry 077: standalone Clones stays in its own tab and offers the second project. Inside a
       // clip setup the only way out is the named return to that clip, so this never shows there.
       CreatorIdentityLine(uiState)
@@ -2482,14 +2484,25 @@ private fun RecordingStep(uiState: CloneStudioUiState, actions: CloneStudioActio
       color = colors.muted,
       modifier = Modifier.testTag("recording_elapsed"),
     )
+    val history = uiState.recorderState.dbHistory
+    val sustained = if (uiState.recorderState.elapsedMs >= 1500 && history.size >= 8) {
+      val sorted = history.sorted()
+      val quiet = sorted[sorted.size / 10]
+      val loud = sorted[minOf(sorted.size - 1, sorted.size * 9 / 10)]
+      loud - quiet <= 9f && quiet > -45f
+    } else {
+      false
+    }
     val guidance = when {
+      uiState.recorderState.clippedSampleCount > 0 -> "Audio clipped. Move farther away and record again."
       uiState.recorderState.elapsedMs >= 8500 -> "Finish now. Recording stops at 10 seconds."
       uiState.recorderState.currentDb > -5 -> "Move slightly farther away."
+      sustained -> "Pause briefly. If the room stays loud, try a quieter spot."
       uiState.recorderState.elapsedMs > 1500 && uiState.recorderState.waveformHistory.maxOrNull()?.let { it < 0.24f } == true ->
         "Move a little closer to the microphone."
       else -> "Speak naturally. Pause briefly before stopping."
     }
-    Text(guidance, style = StudioType.helper, color = colors.muted)
+    Text(guidance, style = StudioType.helper, color = colors.muted, modifier = Modifier.testTag("clone_voice_guidance"))
     StudioMicRecordButton(
       capturing = true,
       onToggle = actions.onStopRecording,
@@ -2557,12 +2570,20 @@ private fun NameAndSaveStep(uiState: CloneStudioUiState, actions: CloneStudioAct
         onClick = actions.onRecordAgain,
         testTag = "clone_voice_record_again",
       )
+      if (uiState.hasStagedVoiceTake) {
+        StudioTextAction(
+          label = if (uiState.unprocessedTake == null) "Reduce background noise" else "Use original recording",
+          onClick = actions.onToggleIsolation,
+          enabled = !uiState.cleaningVoice && uiState.voiceOperation?.isActive != true,
+          testTag = "clone_voice_isolate",
+        )
+      }
     }
     StudioCompactAction(
       label = "Save Voice",
       onClick = actions.onSaveVoice,
-      enabled = uiState.hasUsableVoiceTake,
-      unavailableReason = uiState.saveVoiceUnavailableReason,
+      enabled = uiState.hasUsableVoiceTake && !uiState.cleaningVoice,
+      unavailableReason = if (uiState.cleaningVoice) "Processing the audio…" else uiState.saveVoiceUnavailableReason,
       testTag = "clone_voice_save",
     )
     StudioOperationPresenter(
@@ -2593,7 +2614,7 @@ private fun ChoosePortraitStep(uiState: CloneStudioUiState, actions: CloneStudio
   val colors = studioColors()
   Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
     Text(
-      text = FaceReview.GUIDE + " For video, hold still for a few seconds. We choose one frame.",
+      text = FaceReview.GUIDE + " For video, start with relaxed lips, then say “Maybe we should go” and smile. We use a still for the portrait and measure how your mouth moves.",
       style = StudioType.script,
       color = colors.ink,
     )
@@ -2614,6 +2635,11 @@ private fun ChoosePortraitStep(uiState: CloneStudioUiState, actions: CloneStudio
         label = "Take selfie",
         onClick = actions.onTakeSelfie,
         testTag = "clone_portrait_selfie",
+      )
+      StudioTextAction(
+        label = "Record speaking video",
+        onClick = actions.onTakeVideo,
+        testTag = "clone_portrait_video",
       )
       StudioTextAction(
         label = "Voice",
@@ -2646,7 +2672,11 @@ private fun CameraStep(
   val colors = studioColors()
   Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
     Text(
-      text = FaceReview.GUIDE,
+      text = if (uiState.speakingVideo) {
+        "Relax your lips, say “Maybe we should go”, then smile. The six-second scan records video only."
+      } else {
+        FaceReview.GUIDE
+      },
       style = StudioType.script,
       color = colors.ink,
     )
@@ -2658,13 +2688,16 @@ private fun CameraStep(
         .background(colors.surface),
     ) {
       cameraViewContent?.invoke()
-      FaceGuide(modifier = Modifier.fillMaxSize())
     }
     StudioPrimaryAction(
-      label = "Take photo",
+      label = if (uiState.speakingVideo) "Record 6 seconds" else "Take photo",
       onClick = actions.onCaptureSelfie,
       enabled = !uiState.isCapturingSelfie,
-      unavailableReason = if (uiState.isCapturingSelfie) "Taking the photo…" else null,
+      unavailableReason = if (uiState.isCapturingSelfie) {
+        if (uiState.speakingVideo) "Recording… ${uiState.scanElapsedMs / 1000} of 6 seconds" else "Taking the photo…"
+      } else {
+        null
+      },
       testTag = "clone_camera_capture",
     )
     StudioTextAction(
