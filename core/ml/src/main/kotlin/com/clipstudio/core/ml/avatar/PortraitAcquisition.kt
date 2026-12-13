@@ -151,7 +151,8 @@ object PortraitAcquisition {
           ) ?: continue
           val candidate = mapped(frame, mapper)
           val mesh = candidate.mapping
-          if (mesh != null && candidate.review.problem == null && candidate.review.advice == null) {
+          // Advice ranks the still; it is not a rejection of a valid single-face measurement.
+          if (mesh != null && candidate.review.problem == null) {
             samples += mesh to candidate.crop.bitmap256
           }
           val previous = best
@@ -162,10 +163,17 @@ object PortraitAcquisition {
         }
       }
       val selected = requireNotNull(best) { "Could not read a frame from this video." }
-      if (samples.size < 3 || selected.review.problem != null) return selected
+      if (selected.review.problem != null) return selected
+      fun stillOnly() = selected.copy(review = selected.review.copy(
+        advice = "Only a still was selected. Record again with your face in view as you open your mouth and smile.",
+      ))
+      if (samples.size < 3) return stillOnly()
       val rest = samples.minBy { it.first.opening }
       val open = samples.maxBy { it.first.opening }
       val wide = samples.maxBy { it.first.width }
+      if (open.first.opening <= rest.first.opening || wide.first.width <= samples.minOf { it.first.width }) {
+        return stillOnly()
+      }
       val jaw = samples.maxBy { it.first.jaw }
       val interior = samples.maxBy { it.first.innerDetail(it.second) }
       val refs = MouthReferences(rest.second, open.second, wide.second, interior.second, jaw.second,
