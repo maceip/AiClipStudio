@@ -49,7 +49,7 @@ class FacePipelineBenchmark {
       require(it.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
     }
     val modes = name("modes").split(".")
-    require(modes.distinct() == modes && modes.all { it in setOf("base", "native", "half") })
+    require(modes.distinct() == modes && modes.all { it in setOf("base", "native", "half", "split") })
     val seconds = name("seconds").toInt().also { require(it in 1..5) }
     val photo = File(app.filesDir, "enrollments/avatar/creator_default/${name("photoFile")}")
     val wav = File(app.filesDir, "enrollments/voice/creator_default/${name("voiceFile")}")
@@ -95,7 +95,8 @@ class FacePipelineBenchmark {
             },
             resolveGenericGraph = { registry.resolveDittoSubgraphFile(it, allowSocAot = false) },
             socFamily = registry.detectDeviceSocFamily(), benchmarkHalfRate = half,
-            benchmarkNativeDecoder = native)
+            benchmarkNativeDecoder = native,
+            benchmarkWarpDir = if (mode == "split") File(app.cacheDir, name("splitDir")) else null)
           val initial = thermal()
           val before = SystemClock.elapsedRealtime()
           var firstMs: Long? = null
@@ -109,9 +110,9 @@ class FacePipelineBenchmark {
           assertEquals(25, result.fps)
           assertEquals(seconds * 25, result.frameFiles.size)
           val calls = if (half) result.frameFiles.size / 2 + 1 else result.frameFiles.size
-          for (slot in listOf(DittoSubgraphSlot.WARP_NETWORK, DittoSubgraphSlot.DECODER_STITCH)) {
-            assertEquals(calls, result.graphCalls[slot.fileName])
-          }
+          val warpNames = if (mode == "split") listOf("front.tflite", "tiled.tflite", "back.tflite") else listOf(DittoSubgraphSlot.WARP_NETWORK.fileName)
+          for (graph in warpNames + DittoSubgraphSlot.DECODER_STITCH.fileName) assertEquals(calls, result.graphCalls[graph])
+          if (mode == "split") assertEquals(AvatarAccelerator.GPU, result.graphAccelerators["tiled.tflite"])
           val track = AvatarFrameTrack(25, listOf(AvatarFrameSegment(0, result.frameFiles)))
           val overlay = AvatarFrameSequenceOverlay(track, capture.crop.bitmap256, RectF(rect),
             portrait.width, portrait.height, isFullResPasteBack = true)
