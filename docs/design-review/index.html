@@ -2226,7 +2226,7 @@
       <div class="dock-composer-inner">
         <form class="dock-composer-form" id="dockComposerForm">
           <input type="text" id="dockComposerInput" name="composerText" placeholder="Type onto remote device…" autocomplete="off" />
-          <button type="submit" id="dockComposerSendBtn" class="dock-send-circle" aria-label="Submit" title="Submit">
+          <button type="button" id="dockComposerSendBtn" class="dock-send-circle" aria-label="Submit" title="Submit">
             <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 14V4" />
               <path d="M4.8 8.2L9 4L13.2 8.2" />
@@ -3432,7 +3432,7 @@
       form.style.setProperty("--editor-accent", color || "#C4F82A");
       form.innerHTML = `
         <input type="text" value="${escapeHtml(initialValue)}" placeholder="${escapeHtml(placeholder)}" aria-label="Annotation text" autocomplete="off" />
-        <button type="submit" aria-label="Save text" title="Save text">
+        <button type="button" aria-label="Save text" title="Save text">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3.2 8.4L6.4 11.6L12.8 4.8" />
           </svg>
@@ -3454,9 +3454,18 @@
         ev.stopPropagation();
         finish(true);
       });
+      form.querySelector("button").addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        finish(true);
+      });
       const input = form.querySelector("input");
       input.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(true);
+        } else if (ev.key === "Escape") {
           ev.preventDefault();
           ev.stopPropagation();
           finish(false);
@@ -4112,18 +4121,28 @@
 
         const form = sec.querySelector(`[data-comment-form="${step.id}"]`);
         const ta = form.querySelector("textarea");
-        ta.addEventListener("keydown", (e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-            e.preventDefault();
-            form.requestSubmit();
-          }
-        });
-        form.addEventListener("submit", async (e) => {
-          e.preventDefault();
+        const submitBtn = form.querySelector('button[type="submit"]');
+        const doSendStepComment = async () => {
           const text = ta.value.trim();
           if (!text) return;
           ta.value = "";
           await submitCommentToAntigravity(step, { text, side: targetSide });
+        };
+        ta.addEventListener("keydown", (e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            e.preventDefault();
+            doSendStepComment();
+          }
+        });
+        if (submitBtn) {
+          submitBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            doSendStepComment();
+          });
+        }
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          await doSendStepComment();
         });
 
         root.appendChild(sec);
@@ -4765,7 +4784,7 @@
         </div>
         <div class="popover-project-row">
           <input type="text" value="${escapeHtml(appState.projectDir || "")}" placeholder="Android project root path…" aria-label="Android project root directory" autocomplete="off" />
-          <button type="submit" class="btn btn-primary" style="padding:3px 10px;font-size:11px;">Open</button>
+          <button type="button" data-open-project-btn class="btn btn-primary" style="padding:3px 10px;font-size:11px;">Open</button>
         </div>
       `;
       form.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -4781,15 +4800,25 @@
           }
         });
       });
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
+      const doOpenProject = async () => {
         const val = form.querySelector("input").value;
         form.remove();
         await applyProjectDirectorySwitch(val);
+      };
+      form.querySelector("[data-open-project-btn]").addEventListener("click", (e) => {
+        e.preventDefault();
+        doOpenProject();
+      });
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await doOpenProject();
       });
       const inp = form.querySelector("input");
       inp.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doOpenProject();
+        } else if (e.key === "Escape") {
           e.preventDefault();
           form.remove();
         }
@@ -5990,8 +6019,7 @@
         }
       }
 
-      document.getElementById("dockComposerForm").addEventListener("submit", async (e) => {
-        e.preventDefault();
+      const doSubmitDockComposer = async () => {
         const inp = document.getElementById("dockComposerInput");
         const raw = inp ? inp.value : "";
         if (inp) inp.value = "";
@@ -6002,6 +6030,20 @@
         } else if (appState.mainTab === "draw") {
           await submitDrawSketchNote(raw);
         }
+      };
+      document.getElementById("dockComposerSendBtn").addEventListener("click", (e) => {
+        e.preventDefault();
+        doSubmitDockComposer();
+      });
+      document.getElementById("dockComposerInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doSubmitDockComposer();
+        }
+      });
+      document.getElementById("dockComposerForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await doSubmitDockComposer();
       });
 
       document.getElementById("refreshRemoteBtn").addEventListener("click", () => refreshRemoteDevices(true));
