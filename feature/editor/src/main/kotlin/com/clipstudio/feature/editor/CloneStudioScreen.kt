@@ -439,6 +439,12 @@ data class CloneStudioUiState(
   val faceDetected: Boolean? = null,
   val isCameraActive: Boolean = false,
   val isCapturingSelfie: Boolean = false,
+  val speakingVideo: Boolean = false,
+  val scanElapsedMs: Long = 0L,
+  val scanSession: Int = 0,
+  val mouthReferences: com.clipstudio.core.ml.avatar.MouthReferences? = null,
+  val cleaningVoice: Boolean = false,
+  val unprocessedTake: String? = null,
   val creatorVersion: CreatorVersionRef? = null,
   val projectCreatorVersionId: String? = null,
   val auditionSamplePath: String? = null,
@@ -687,7 +693,17 @@ class CloneStudioViewModel @Inject constructor(
         CloneStudioTab.VIDEO,
         -> CreatorSetupStep.CHOOSE_PORTRAIT
       }
-      current.copy(selectedTab = tab, step = step)
+      if (current.selectedTab != tab) {
+        current.copy(
+          selectedTab = tab,
+          step = step,
+          isCameraActive = false,
+          isCapturingSelfie = false,
+          speakingVideo = false,
+        )
+      } else {
+        current.copy(selectedTab = tab, step = step)
+      }
     }
   }
 
@@ -1064,8 +1080,23 @@ class CloneStudioViewModel @Inject constructor(
 
   // ---- the portrait ----------------------------------------------------------------------
 
-  fun setCameraActive(active: Boolean) {
-    _uiState.update { it.copy(isCameraActive = active, isCapturingSelfie = false) }
+  fun setCameraActive(active: Boolean, video: Boolean = false) {
+    _uiState.update {
+      it.copy(
+        step = if (active) CreatorSetupStep.CAMERA else CreatorSetupStep.CHOOSE_PORTRAIT,
+        selectedTab = CloneStudioTab.AVATAR,
+        isCameraActive = active,
+        speakingVideo = active && video,
+        isCapturingSelfie = false,
+        scanElapsedMs = 0L,
+        scanSession = it.scanSession + 1,
+        errorMessage = null,
+      )
+    }
+  }
+
+  fun setScanElapsed(ms: Long) {
+    _uiState.update { if (it.isCapturingSelfie) it.copy(scanElapsedMs = ms) else it }
   }
 
   fun setCapturingSelfie(capturing: Boolean) {
@@ -1073,12 +1104,22 @@ class CloneStudioViewModel @Inject constructor(
   }
 
   fun reportCameraError(message: String) {
-    _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false, errorMessage = message) }
+    _uiState.update {
+      it.copy(
+        step = CreatorSetupStep.CHOOSE_PORTRAIT,
+        selectedTab = CloneStudioTab.AVATAR,
+        isCameraActive = false,
+        isCapturingSelfie = false,
+        speakingVideo = false,
+        scanSession = it.scanSession + 1,
+        errorMessage = message,
+      )
+    }
   }
 
   fun onSelfieCaptured(file: File) {
-    _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false) }
-    onPortraitUriPicked(Uri.fromFile(file))
+    _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false, speakingVideo = false) }
+    onPortraitUriPicked(Uri.fromFile(file), file.extension == "mp4")
   }
 
   /**
@@ -1087,7 +1128,7 @@ class CloneStudioViewModel @Inject constructor(
    * The photo is copied, then verified, then selected. A photo with no usable face leads to
    * another selection and the previous portrait stays exactly as it was.
    */
-  fun onPortraitUriPicked(uri: Uri) {
+  fun onPortraitUriPicked(uri: Uri, video: Boolean = false) {
     val state = _uiState.value
     if (!OperationDedupe.canStart(state.portraitOperation)) return
     val opId = "portrait-import-${state.revision}"
@@ -1107,7 +1148,7 @@ class CloneStudioViewModel @Inject constructor(
         )
       }
       val loaded = withContext(Dispatchers.IO) {
-        runCatching { PortraitAcquisition.read(appContext, uri) }.getOrNull()
+        runCatching { PortraitAcquisition.read(appContext, uri, video) }.getOrNull()
       }
       val preview = loaded?.source
       val detected = loaded?.crop
@@ -1178,6 +1219,7 @@ class CloneStudioViewModel @Inject constructor(
           portraitTransferStep = nextTransferStep(it.portraitTransferStep),
           portraitAdvice = loaded.review.advice,
           portraitSource = preview,
+          mouthReferences = loaded.references,
           portraitBaseFrame = baseFrame,
           portraitFrame = baseFrame,
           portraitPanX = 0,
@@ -1234,6 +1276,7 @@ class CloneStudioViewModel @Inject constructor(
         step = CreatorSetupStep.CHOOSE_PORTRAIT,
         selectedTab = CloneStudioTab.AVATAR,
         portraitSource = null,
+        mouthReferences = null,
         portraitBaseFrame = null,
         portraitFrame = null,
         portraitPanX = 0,
@@ -1255,7 +1298,7 @@ class CloneStudioViewModel @Inject constructor(
   fun savePortrait() {
     val state = _uiState.value
     val frame = state.portraitFrame ?: return
-    val source = PortraitSource(state.portraitSource ?: return, android.graphics.Rect(frame.left, frame.top, frame.right, frame.bottom))
+    val source = PortraitSource(state.portraitSource ?: return, android.graphics.Rect(frame.left, frame.top, frame.right, frame.bottom), state.mouthReferences)
     val crop = state.portraitPreview
     if (crop == null) return
     if (state.faceDetected != true) return
@@ -1710,6 +1753,7 @@ class CloneStudioViewModel @Inject constructor(
           savedPortrait = null,
           portraitPreview = null,
           portraitSource = null,
+          mouthReferences = null,
           portraitBaseFrame = null,
           portraitFrame = null,
           faceDetected = null,
