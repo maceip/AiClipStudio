@@ -102,6 +102,16 @@ At half rate, all 13 inferred frames matched the corresponding 512 frames exactl
 
 The one-second measurements above were written before an additional forced-FP16 trial aborted both instrumentation processes while packing weights. Retrying without that cache on Xiaomi failed in `EMBEDDING_LOOKUP` with an invalid index on the real input. The forced-FP16 option was removed. A successful standalone timing run with arbitrary inputs was not sufficient.
 
+### Five-second proof and repeat exports
+
+Xiaomi completed an isolated full-rate native render of the middle five seconds of the same original recording. The 125 frames took 374.288 s, including 32.009 s to first frame. Compositing took another 5.299 s excluding JPEG writes. Android reported thermal status NONE at both endpoints; that is not a continuous temperature trace. Graph means including readback: audio features 187 ms (25 calls), motion 139 ms (50), warp 2755 ms (125), decoder 1308 ms (125). Warp and decoding overlap. The separate Mac review encode took 1.32 s for a 1620 x 1080 H.264/AAC comparison with 125 frames and 5.000 s on both streams. This is **not** a Media3 export timing or evidence of phoneme alignment.
+
+The left view uses Android's native-size decoder experiment and full portrait composite. The right uses the offline lip transfer on the same frames. The latter preserves skin detail, but the open-mouth frames still show generated lower teeth. The smallest tracked inner-lip gap was 2.72 pixels in 256-space, not a confirmed lip seal. The smiling selfie is a poor control for assessing closures. The next controlled capture should include a relaxed closed mouth and visible teeth during actual speech with synchronized audio. The hosted ceiling file remains unverified.
+
+On 62 held-out frames from this longer sample, mesh alignment reduced mean lip-region error from 3.01 to 2.53, improving 38 frames. This is an offline comparison, not a measured on-device speedup. Keep 25 fps inference.
+
+On Pixel the separate production frame-track test took 79.543 s for 12 frames and 45 ms to reuse them byte for byte. Those times include the export renderer's setup, unlike the raw graph measurements. Changing the spoken audio still invalidates the batch. Eight focused host tests and six acquisition tests per phone passed. Both phones received the debug build without the rejected FP16 option.
+
 ### GPU warp partition
 
 `export_warp_hourglass.py` isolates the 40 convolutions and surrounding operations between the initial deformation sampler and the mask/occlusion outputs. It stacks the depth slices vertically, pads between planes and removes each gutter before other layers. Both output tensors matched the original CPU partition exactly for a seeded input. This is **not** the whole warp model; sampling, stitching, transfers and GPU contention with the decoder remain outside the measurement.
@@ -112,6 +122,8 @@ Same Pixel-derived weights on both phones. Standalone Android `benchmark_model`,
 | --- | ---: | ---: |
 | Xiaomi | 1974 | 1069 |
 | Pixel | 1768 | 1076 |
+
+The Linux x86-64 LiteRT 2.4.1 AOT test produced no usable NPU binary. MediaTek's plugin could not load NeuronAdapter even after installing the SDK package. The Tensor SDK download returned 404; the local Tensor compiler required AVX, which was unavailable in the translated environment. Retry on a native AVX-capable Linux host with working vendor libraries. Do not deploy the partial outputs.
 
 ### Reproducing the comparison
 
