@@ -40,26 +40,6 @@ import org.junit.runner.RunWith
 /** Opt-in. Uses existing media and a unique disposable identity. Never updates creator defaults. */
 @RunWith(AndroidJUnit4::class)
 class FacePipelineBenchmark {
-  /** Opt-in only. Use a retained proof made with the same person as the speaking enrollment. */
-  @Test fun calibratedComparison() {
-    val args = InstrumentationRegistry.getArguments()
-    assumeTrue(args.getString("benchmarkFace") == "true" && args.containsKey("calibrateProof"))
-    val app = InstrumentationRegistry.getInstrumentation().targetContext
-    val proof = requireNotNull(args.getString("calibrateProof"))
-    require(proof.matches(Regex("[A-Za-z0-9_-]+")))
-    val root = File(app.cacheDir, proof)
-    val profile = File(app.filesDir, "enrollments/avatar/creator_default")
-    val portrait = File(root, "cropped_256.png")
-    check(portrait.readBytes().contentEquals(File(profile, portrait.name).readBytes())) {
-      "Use a proof rendered from the speaking enrollment."
-    }
-    val limits = MouthLimits.fromEnrollment(profile)
-    val frames = File(root, "native").listFiles { file -> file.extension == "png" }.orEmpty().sortedBy { it.name }
-    val destination = File(root, "calibrated")
-    limits.compare(app, frames, destination)
-    assertEquals(frames.size, destination.listFiles().orEmpty().size)
-  }
-
   /** Explicit opt-in: keeps the real inputs and comparison frames in private cache for review. */
   @Test fun retainedComparison() {
     val args = InstrumentationRegistry.getArguments()
@@ -72,7 +52,10 @@ class FacePipelineBenchmark {
     val modes = name("modes").split(".")
     require(modes.distinct() == modes && modes.all { it in setOf("base", "native", "half", "split", "source") })
     val seconds = name("seconds").toInt().also { require(it in 1..5) }
-    val photo = File(app.filesDir, "enrollments/avatar/creator_default/${name("photoFile")}")
+    val speaking = args.containsKey("speakingFile")
+    val photo = if (speaking) File(app.cacheDir, "avatar-scans/${name("speakingFile")}")
+      else File(app.filesDir, "enrollments/avatar/creator_default/${name("photoFile")}")
+    if (speaking) require("native" in modes)
     val wav = File(app.filesDir, "enrollments/voice/creator_default/${name("voiceFile")}")
     val candidate = File(app.cacheDir, "${name("candidateDir")}/decoder512.tflite")
     if (modes.any { it != "base" }) check(candidate.isFile)
@@ -95,10 +78,11 @@ class FacePipelineBenchmark {
     try {
       runBlocking {
         val start = SystemClock.elapsedRealtime()
-        val capture = PortraitAcquisition.read(app, Uri.fromFile(photo))
+        val capture = PortraitAcquisition.read(app, Uri.fromFile(photo), video = speaking)
         assertNull(capture.review.problem)
+        if (speaking) requireNotNull(capture.references) { "No reliable speaking references in this scan." }
         harness.enrollCapture(capture.crop.bitmap256, id, AvatarAccelerator.GPU,
-          PortraitSource(capture.source, capture.crop.cropRect)).getOrThrow()
+          PortraitSource(capture.source, capture.crop.cropRect, capture.references)).getOrThrow()
         val (portrait, rect) = requireNotNull(RenderClipWorker.loadFullResPasteBack(dir))
         assertEquals(capture.crop.cropRect, rect)
         record("enrollMs=${SystemClock.elapsedRealtime() - start} size=${portrait.width}x${portrait.height} rect=$rect")
@@ -135,6 +119,13 @@ class FacePipelineBenchmark {
           val warpNames = if (mode == "split") listOf("front.tflite", "tiled.tflite", "back.tflite") else listOf(DittoSubgraphSlot.WARP_NETWORK.fileName)
           for (graph in warpNames + DittoSubgraphSlot.DECODER_STITCH.fileName) assertEquals(calls, result.graphCalls[graph])
           if (mode == "split") assertEquals(AvatarAccelerator.GPU, result.graphAccelerators["tiled.tflite"])
+          if (speaking && mode == "native") {
+            val destination = File(proof, "calibrated")
+            val startLimits = SystemClock.elapsedRealtime()
+            MouthLimits.fromEnrollment(dir).compare(app, result.frameFiles, destination)
+            assertEquals(result.frameFiles.size, destination.listFiles().orEmpty().size)
+            record("calibrationMs=${SystemClock.elapsedRealtime() - startLimits}")
+          }
           val track = AvatarFrameTrack(25, listOf(AvatarFrameSegment(0, result.frameFiles)))
           val overlay = AvatarFrameSequenceOverlay(track, capture.crop.bitmap256, RectF(rect),
             portrait.width, portrait.height, isFullResPasteBack = true)
