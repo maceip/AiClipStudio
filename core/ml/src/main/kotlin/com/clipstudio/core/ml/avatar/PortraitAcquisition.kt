@@ -32,6 +32,25 @@ data class PortraitCapture(val source: Bitmap, val crop: PortraitCropResult, val
 object PortraitAcquisition {
   private const val MAX_SIDE = 1920
 
+  /** Check the visible preview, not the auto-centered crop that would hide framing errors. */
+  fun reviewPreview(bitmap: Bitmap): FaceReview {
+    val face = PortraitCropper.cropPortraitWithMetadata(bitmap)
+    try {
+      if (face.faceCount != 1) return review(face)
+      val x = face.eyeX / bitmap.width
+      val y = face.eyeY / bitmap.height
+      val span = face.eyeDistance / minOf(bitmap.width, bitmap.height)
+      return when {
+        x !in 0.38f..0.62f || y !in 0.25f..0.55f -> FaceReview("Center your eyes inside the guide.")
+        span < 0.12f -> FaceReview("Move closer to the camera.")
+        span > 0.32f -> FaceReview("Move back so your chin stays in view.")
+        else -> review(face, preview = true)
+      }
+    } finally {
+      face.bitmap256.recycle()
+    }
+  }
+
   fun read(context: Context, uri: Uri, video: Boolean = false): PortraitCapture {
     if (video || context.contentResolver.getType(uri)?.startsWith("video/") == true) {
       return videoFrame(context, uri)
@@ -101,7 +120,7 @@ object PortraitAcquisition {
     }
   }
 
-  private fun review(crop: PortraitCropResult): FaceReview {
+  private fun review(crop: PortraitCropResult, preview: Boolean = false): FaceReview {
     if (!crop.faceDetected) return FaceReview("Face the camera with both eyes visible and try again.", score = -2.0)
     val bitmap = crop.bitmap256
     val pixels = IntArray(256 * 256)
@@ -120,7 +139,7 @@ object PortraitAcquisition {
     return FaceReview.evaluate(crop.faceCount, crop.eyeDistance,
       (crop.eyeX - crop.cropRect.left) / crop.cropRect.width(),
       (crop.eyeY - crop.cropRect.top) / crop.cropRect.height(),
-      extreme.toDouble() / count, energy / count, crop.confidence)
+      extreme.toDouble() / count, energy / count, crop.confidence, preview)
 
   }
 }
