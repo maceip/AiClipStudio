@@ -47,14 +47,7 @@ object MingVoiceEncoder {
     return (1 + (n16 - 400) / 160).toInt()
   }
 
-  /**
-   * Validates and conditions a 44.1 kHz mono reference voice clip before encoding:
-   *  - Rejects silent / zeroed mic takes so an audio capture glitch never overwrites a real clone.
-   *  - Leaves studio-level clips (`peak >= 0.25f` and `<= 10 s`) untouched for exact parity with
-   *    reference fixtures (e.g. LJ Speech).
-   *  - For quiet raw-mic recordings (`peak < 0.25f`) or takes longer than 10 s, trims leading and
-   *    trailing dead air and normalizes peak amplitude into Ming-3.0's trained dynamic range.
-   */
+  /** Check the original take before resampling to Ming's 44.1 kHz input. */
   fun prepareReference(wav: DecodedMonoWav): FloatArray {
     require(wav.sampleRateHz in 8000..96000) { "Choose a recording at 8 to 96 kHz." }
     if (wav.sampleRateHz == SAMPLE_RATE) return prepareReferenceWaveform(wav.samples)
@@ -65,6 +58,7 @@ object MingVoiceEncoder {
     return prepareReferenceWaveform(DittoHostMath.resampleSinc(wav.samples, wav.sampleRateHz, SAMPLE_RATE))
   }
 
+  /** Reject damaged takes, trim quiet edges and normalize low peaks before voice encoding. */
   fun prepareReferenceWaveform(
     rawSamples: FloatArray,
     sampleRate: Int = SAMPLE_RATE,
