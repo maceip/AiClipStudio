@@ -672,8 +672,7 @@ class TalkingHeadRenderer(
         try {
           val onGpu = candidate == AvatarAccelerator.GPU
           val fp16Warp = benchmarkFp16Warp && slot == DittoSubgraphSlot.WARP_NETWORK && candidate == AvatarAccelerator.CPU
-          val cacheVersion = if (fp16Warp) "v1-fp16" else "v1"
-          val xnnCache = File(xnnCacheDir, "${file.name}_${file.length()}-$cacheVersion.xnnpack_cache")
+          val xnnCache = File(xnnCacheDir, "${file.name}_${file.length()}-v1.xnnpack_cache")
           val accel = when (candidate) {
             AvatarAccelerator.NPU -> Accelerator.NPU
             AvatarAccelerator.GPU -> Accelerator.GPU
@@ -694,11 +693,16 @@ class TalkingHeadRenderer(
               } else {
                 4
               }
-              cpuOptions = CompiledModel.CpuOptions(
-                numThreads = cpuThreads,
-                xnnPackFlags = if (fp16Warp) 0x27 else 0x23, // FORCE_FP16 (0x04) only for the warp experiment.
-                xnnPackWeightCachePath = xnnCache.absolutePath,
-              )
+              // Forced FP16 repacks constants. LiteRT 2.4.2 aborts building a disk cache for those buffers.
+              cpuOptions = if (fp16Warp) {
+                CompiledModel.CpuOptions(numThreads = cpuThreads, xnnPackFlags = 0x27)
+              } else {
+                CompiledModel.CpuOptions(
+                  numThreads = cpuThreads,
+                  xnnPackFlags = 0x23,
+                  xnnPackWeightCachePath = xnnCache.absolutePath,
+                )
+              }
             }
           }
           val m = CompiledModel.create(file.absolutePath, options, env)

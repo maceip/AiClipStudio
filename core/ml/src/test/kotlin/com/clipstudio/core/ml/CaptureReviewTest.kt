@@ -4,7 +4,6 @@ import com.clipstudio.core.ml.audio.DecodedMonoWav
 import com.clipstudio.core.ml.audio.VoiceTakeReview
 import com.clipstudio.core.ml.avatar.FaceReview
 import kotlin.math.sin
-import org.junit.Assert.assertThrows
 import org.junit.Assert.*
 import org.junit.Test
 
