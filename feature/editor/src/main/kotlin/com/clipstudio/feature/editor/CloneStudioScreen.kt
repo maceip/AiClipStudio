@@ -695,6 +695,7 @@ class CloneStudioViewModel @Inject constructor(
         CloneStudioTab.VIDEO,
         -> CreatorSetupStep.CHOOSE_PORTRAIT
       }
+      val cameraOpen = current.isCameraActive || current.isCapturingSelfie
       if (current.selectedTab != tab) {
         current.copy(
           selectedTab = tab,
@@ -702,6 +703,15 @@ class CloneStudioViewModel @Inject constructor(
           isCameraActive = false,
           isCapturingSelfie = false,
           speakingVideo = false,
+          scanSession = if (cameraOpen) current.scanSession + 1 else current.scanSession,
+        )
+      } else if (cameraOpen) {
+        current.copy(
+          step = if (current.step == CreatorSetupStep.CAMERA) step else current.step,
+          isCameraActive = false,
+          isCapturingSelfie = false,
+          speakingVideo = false,
+          scanSession = current.scanSession + 1,
         )
       } else {
         current.copy(selectedTab = tab, step = step)
@@ -1113,6 +1123,7 @@ class CloneStudioViewModel @Inject constructor(
   // ---- the portrait ----------------------------------------------------------------------
 
   fun setCameraActive(active: Boolean, video: Boolean = false) {
+    if (active && _uiState.value.portraitOperation?.isActive == true) return
     _uiState.update {
       it.copy(
         step = if (active) CreatorSetupStep.CAMERA else CreatorSetupStep.CHOOSE_PORTRAIT,
@@ -1150,7 +1161,16 @@ class CloneStudioViewModel @Inject constructor(
   }
 
   fun onSelfieCaptured(file: File) {
-    _uiState.update { it.copy(isCameraActive = false, isCapturingSelfie = false, speakingVideo = false) }
+    _uiState.update {
+      it.copy(
+        step = CreatorSetupStep.CHOOSE_PORTRAIT,
+        selectedTab = CloneStudioTab.AVATAR,
+        isCameraActive = false,
+        isCapturingSelfie = false,
+        speakingVideo = false,
+        scanSession = it.scanSession + 1,
+      )
+    }
     onPortraitUriPicked(Uri.fromFile(file), file.extension == "mp4")
   }
 
