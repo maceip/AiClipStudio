@@ -734,14 +734,35 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             page.mouse.up()
             page.wait_for_timeout(300)
 
+            existing_comment_ids = set(
+                page.evaluate(
+                    """() => Array.from(
+                        document.querySelectorAll('section#step_06_talking_avatar .thread-card')
+                    ).map(el => el.dataset.commentCard)"""
+                )
+            )
             comment_box = page.locator('section#step_06_talking_avatar textarea[name="comment"]')
             comment_box.fill(
-                "Do NOT edit any files right now — reply in 1 short sentence confirming what button our coral arrow points at."
+                "Do NOT edit any files right now and do NOT call any tools — reply directly in 1 short sentence naming the button our coral arrow points at in the attached screenshot."
             )
             page.locator('section#step_06_talking_avatar button[type="submit"]').click()
 
-            thread_card = page.locator('section#step_06_talking_avatar .thread-card').first
-            thread_card.wait_for(state="visible", timeout=10_000)
+            new_comment_id = ""
+            wait_card_deadline = time.time() + 15.0
+            while time.time() < wait_card_deadline:
+                current_ids = page.evaluate(
+                    """() => Array.from(
+                        document.querySelectorAll('section#step_06_talking_avatar .thread-card')
+                    ).map(el => el.dataset.commentCard)"""
+                )
+                created = [cid for cid in current_ids if cid and cid not in existing_comment_ids]
+                if created:
+                    new_comment_id = created[0]
+                    break
+                page.wait_for_timeout(150)
+            assert new_comment_id, "Expected new comment thread card after submitting feedback"
+            thread_card = page.locator(f'section#step_06_talking_avatar .thread-card[data-comment-card="{new_comment_id}"]')
+            thread_card.wait_for(state="visible", timeout=5_000)
 
             deadline = time.time() + 135.0
             finished_status = ""
@@ -856,6 +877,13 @@ def test_human_review_panel_ui_draw_tab_cognizance_and_antigravity_sdk() -> None
             assert page.evaluate("window.__noReloadSentinel") == "alive_without_refresh"
 
             # Clean test artifacts so live workspace stays clean
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{BASE_URL}/api/screens/06_talking_avatar/comments/{new_comment_id}",
+                    method="DELETE",
+                ),
+                timeout=5,
+            ).read()
             urllib.request.urlopen(urllib.request.Request(f"{BASE_URL}/api/annotations", method="DELETE"), timeout=5).read()
             urllib.request.urlopen(
                 urllib.request.Request(
