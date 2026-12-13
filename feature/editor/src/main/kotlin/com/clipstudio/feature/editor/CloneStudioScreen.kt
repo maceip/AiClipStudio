@@ -665,6 +665,8 @@ class CloneStudioViewModel @Inject constructor(
             takeTranscript = if (stagedFromRecorder != null) CloneStudioUiState.READ_ALOUD_SENTENCE else currentState.takeTranscript,
             stagedVoiceWavPath = stagedFromRecorder?.filePath ?: currentState.stagedVoiceWavPath,
             stagedVoiceDurationMs = stagedFromRecorder?.durationMs ?: currentState.stagedVoiceDurationMs,
+            cleaningVoice = if (stagedFromRecorder != null) false else currentState.cleaningVoice,
+            unprocessedTake = if (stagedFromRecorder != null) null else currentState.unprocessedTake,
             savedPortrait = savedPortrait ?: currentState.savedPortrait,
             step = if (stagedFromRecorder != null && currentState.step == CreatorSetupStep.RECORDING) {
               CreatorSetupStep.NAME_AND_SAVE
@@ -790,6 +792,8 @@ class CloneStudioViewModel @Inject constructor(
         it.copy(
           stagedVoiceWavPath = null,
           stagedVoiceDurationMs = 0L,
+          cleaningVoice = false,
+          unprocessedTake = null,
           voiceTransferStep = AssetTransferStep.NONE,
           step = CreatorSetupStep.VOICE_SAMPLE,
           selectedTab = CloneStudioTab.VOICE,
@@ -812,6 +816,8 @@ class CloneStudioViewModel @Inject constructor(
         it.copy(
           stagedVoiceWavPath = null,
           stagedVoiceDurationMs = 0L,
+          cleaningVoice = false,
+          unprocessedTake = null,
           voiceTransferStep = AssetTransferStep.NONE,
           step = CreatorSetupStep.VOICE_SAMPLE,
           selectedTab = CloneStudioTab.VOICE,
@@ -925,6 +931,8 @@ class CloneStudioViewModel @Inject constructor(
             stagedVoiceWavPath = dest.absolutePath,
             takeReview = review,
             takeTranscript = "",
+            cleaningVoice = false,
+            unprocessedTake = null,
             stagedVoiceDurationMs = durationMs,
             step = CreatorSetupStep.NAME_AND_SAVE,
             selectedTab = CloneStudioTab.VOICE,
@@ -962,6 +970,29 @@ class CloneStudioViewModel @Inject constructor(
     voiceRecorder.togglePreviewPlayback(path)
   }
 
+  fun toggleIsolation() {
+    val initial = _uiState.value
+    val path = initial.stagedVoiceWavPath ?: return
+    if (initial.cleaningVoice || initial.voiceOperation?.isActive == true) return
+    voiceRecorder.stopPreview()
+    _uiState.update { it.copy(cleaningVoice = true, errorMessage = null) }
+    viewModelScope.launch {
+      val result = withContext(Dispatchers.IO) { runCatching {
+        val file = initial.unprocessedTake?.let(::File) ?: com.clipstudio.core.ml.audio.SpeechIsolation.cleanTake(appContext, File(path))
+        val wav = PcmAudioResampler.parsePcm16MonoWav(file)
+        val review = VoiceTakeReview.inspect(wav)
+        require(review.problem == null) { review.problem.orEmpty() }
+        Triple(file.absolutePath, wav.durationMs, review)
+      } }
+      _uiState.update { current ->
+        if (current.stagedVoiceWavPath != path) current else result.fold(
+          { (next, duration, review) -> current.copy(cleaningVoice = false, stagedVoiceWavPath = next, stagedVoiceDurationMs = duration, takeReview = review, unprocessedTake = if (initial.unprocessedTake == null) path else null) },
+          { current.copy(cleaningVoice = false, errorMessage = "Could not process the audio. Your take is unchanged.") },
+        )
+      }
+    }
+  }
+
   /**
    * Saves the name and the usable voice data together.
    *
@@ -970,6 +1001,7 @@ class CloneStudioViewModel @Inject constructor(
    */
   fun saveVoice() {
     val state = _uiState.value
+    if (state.cleaningVoice) return
     val wavPath = state.stagedVoiceWavPath
     if (wavPath.isNullOrBlank() || !state.hasUsableVoiceTake) return
     val words = state.takeTranscript.trim().replace(Regex("""\s+"""), " ")
