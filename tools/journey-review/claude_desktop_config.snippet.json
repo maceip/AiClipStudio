@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "human-review-panel": {
+      "command": "/Users/mac/AiClipStudio/.venv-review/bin/python",
+      "args": [
+        "/Users/mac/AiClipStudio/tools/journey-review/server.py",
+        "--mcp-stdio",
+        "--project-dir",
+        "/Users/mac/AiClipStudio"
+      ],
+      "env": {
+        "REVIEW_AGENT_BACKEND": "auto"
+      }
+    }
+  }
+}

@@ -27,10 +27,12 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -43,7 +45,11 @@ from pydantic import BaseModel, Field
 from google.antigravity import Agent, Image, LiteRTAgentConfig, LocalAgentConfig, types
 from google.antigravity.hooks import policy
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    stream=sys.stderr,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
 logger = logging.getLogger("journey_review")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -677,6 +683,16 @@ def configure_active_project(project_dir: Path) -> dict[str, Any]:
 class EventBus:
     def __init__(self) -> None:
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._seq: int = 0
+        self._history: collections.deque[tuple[int, dict[str, Any]]] = collections.deque(maxlen=400)
+
+    @property
+    def current_seq(self) -> int:
+        return self._seq
+
+    def events_since(self, since_seq: int) -> tuple[int, list[dict[str, Any]]]:
+        items = [msg for seq, msg in self._history if seq > since_seq]
+        return self._seq, items
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=512)
@@ -687,7 +703,9 @@ class EventBus:
         self._subscribers.discard(q)
 
     async def publish(self, event_type: str, payload: dict[str, Any]) -> None:
-        msg = {"type": event_type, "ts": time.time(), **payload}
+        self._seq += 1
+        msg = {"type": event_type, "seq": self._seq, "ts": time.time(), **payload}
+        self._history.append((self._seq, msg))
         stale: list[asyncio.Queue[dict[str, Any]]] = []
         for q in list(self._subscribers):
             try:
@@ -1797,7 +1815,54 @@ class CognizanceTracker:
 cognizance_tracker = CognizanceTracker()
 
 
-agy_engine = AntigravityReviewEngine()
+def _finalize_comment_in_store(
+    step_id: str,
+    comment_id: str,
+    *,
+    status: str,
+    thoughts: str = "",
+    tools: list[dict[str, Any]] | None = None,
+    reply: str = "",
+    error: str | None = None,
+    usage: dict[str, Any] | None = None,
+    backend: str | None = None,
+) -> None:
+    comments_for_step = review_store.setdefault("comments", {}).setdefault(step_id, [])
+    for item in comments_for_step:
+        if item.get("id") == comment_id:
+            item["agentStatus"] = status
+            item["agentThoughts"] = thoughts
+            item["agentTools"] = tools or []
+            item["agentReply"] = reply
+            item["agentError"] = error
+            item["agentUsage"] = usage
+            if backend:
+                item["agentBackend"] = backend
+            item["completedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            break
+    save_persisted_state(review_store)
+
+
+if str(REPO_ROOT / "tools" / "journey-review") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "journey-review"))
+
+from agent_backends import MultiSdkReviewEngine  # noqa: E402
+from mcp_app_server import build_self_contained_mcp_html, create_human_review_mcp_server  # noqa: E402
+
+agy_engine = MultiSdkReviewEngine(
+    repo_root=REPO_ROOT,
+    state_dir=STATE_DIR,
+    get_active_project_dir=lambda: ACTIVE_PROJECT_DIR,
+    detect_gcp_project=detect_gcp_project,
+    universal_instructions=UNIVERSAL_SYSTEM_INSTRUCTIONS,
+    aiclipstudio_instructions=AICLIPSTUDIO_DOMAIN_INSTRUCTIONS,
+    rerender_fn=lambda reason: preview_orchestrator.render_all(reason=reason),
+    publish_event=event_bus.publish,
+    lookup_composable_fn=lookup_composable_at_percent,
+    format_cognizance_fn=cognizance_tracker.format_for_agent_prompt,
+    latest_kotlin_mtime_fn=latest_kotlin_mtime_ns,
+    finalize_comment_fn=_finalize_comment_in_store,
+)
 # Pre-compute auth mode string without blocking startup
 agy_engine._build_config()
 
@@ -2267,13 +2332,6 @@ limrun_manager = LimrunCloudManager()
 # FastAPI Routes
 # ============================================================================
 
-app = FastAPI(title="Universal Android Human Review Panel & Sidecar")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 _watcher_task: asyncio.Task[None] | None = None
 _shutting_down: bool = False
 
@@ -2298,24 +2356,76 @@ def _write_plugin_runtime_info() -> None:
         )
 
 
-@app.on_event("startup")
-async def _on_startup() -> None:
-    global _watcher_task
+mcp_server, mcp_starlette_app = create_human_review_mcp_server(
+    {
+        "review_dir": REVIEW_DIR,
+        "snapshots_dir": SNAPSHOTS_DIR,
+        "review_store": review_store,
+        "save_persisted_state": save_persisted_state,
+        "event_bus": event_bus,
+        "review_engine": agy_engine,
+        "preview_orchestrator": preview_orchestrator,
+        "cognizance_tracker": cognizance_tracker,
+        "limrun_manager": limrun_manager,
+        "get_active_project_dir": lambda: ACTIVE_PROJECT_DIR,
+        "get_active_gradle_ref": lambda: ACTIVE_GRADLE_REFERENCE,
+        "get_journey_steps": lambda: JOURNEY_STEPS,
+        "get_server_port": lambda: SERVER_LISTEN_PORT,
+        "configure_active_project": configure_active_project,
+        "collect_preview_versions": collect_preview_versions,
+        "discover_sidecar_url": discover_compose_preview_sidecar_url,
+        "resolve_preview_png_path": resolve_preview_png_path,
+        "resolve_preview_bounds_path": resolve_preview_bounds_path,
+        "lookup_composable": lookup_composable_at_percent,
+        "list_physical_adb_devices": list_physical_adb_devices,
+        "read_ide_theme": read_antigravity_ide_theme_fallback,
+    }
+)
+
+
+@asynccontextmanager
+async def _app_lifespan(_fapp: FastAPI) -> AsyncIterator[None]:
+    global _watcher_task, _shutting_down
+    _shutting_down = False
     ensure_dirs()
     configure_active_project(ACTIVE_PROJECT_DIR)
     _write_plugin_runtime_info()
     await asyncio.to_thread(mirror_static_screens)
     _watcher_task = asyncio.create_task(background_live_watcher())
+    try:
+        async with mcp_starlette_app.router.lifespan_context(mcp_starlette_app):
+            yield
+    finally:
+        _shutting_down = True
+        if _watcher_task is not None:
+            _watcher_task.cancel()
+        device_hub_bridge.shutdown()
+        await agy_engine.shutdown()
 
 
-@app.on_event("shutdown")
-async def _on_shutdown() -> None:
-    global _shutting_down
-    _shutting_down = True
-    if _watcher_task is not None:
-        _watcher_task.cancel()
-    device_hub_bridge.shutdown()
-    await agy_engine.shutdown()
+app = FastAPI(title="Universal Android Human Review Panel, Sidecar & MCP App", lifespan=_app_lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["mcp-session-id"],
+)
+
+
+@app.middleware("http")
+async def _mcp_bearer_auth_guard(request: Request, call_next: Any) -> Any:
+    required_token = os.environ.get("MCP_AUTH_TOKEN", "").strip()
+    if required_token and request.url.path.startswith("/mcp"):
+        auth_hdr = request.headers.get("authorization", "")
+        query_tok = request.query_params.get("token", "")
+        if auth_hdr != f"Bearer {required_token}" and query_tok != required_token:
+            return JSONResponse({"error": "Unauthorized MCP client"}, status_code=401)
+    return await call_next(request)
+
+
+for _mcp_route in mcp_starlette_app.routes:
+    app.router.routes.append(_mcp_route)
 
 
 class AnnotationSetPayload(BaseModel):
@@ -2353,6 +2463,11 @@ class LimrunCreatePayload(BaseModel):
     model: str = "phone"
 
 
+class AgentBackendSelectPayload(BaseModel):
+    backend: str = "auto"
+    hostClient: str | None = None
+
+
 class CommentSubmitPayload(BaseModel):
     text: str
     side: str = "current"
@@ -2360,6 +2475,18 @@ class CommentSubmitPayload(BaseModel):
     annotatedImageDataUrl: str | None = None
     runAntigravity: bool = True
     suggestedFixId: str | None = None
+    agentBackend: str | None = None
+    hostClient: str | None = None
+    hostSupportsChat: bool = False
+
+
+@app.get("/mcp-app.html")
+async def serve_mcp_app_bundle_html() -> Response:
+    return Response(
+        content=build_self_contained_mcp_html(REVIEW_DIR),
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/")
@@ -2527,8 +2654,10 @@ async def get_journey_state(request: Request) -> JSONResponse:
             "sidecarConnected": bool(sidecar_url),
             "sidecarUrl": sidecar_url,
             "antigravityAuth": agy_engine.auth_mode,
+            "agentBackends": agy_engine.get_backends_catalog(),
             "activeStepId": agy_engine.active_step_id,
             "isRendering": preview_orchestrator.is_rendering,
+            "eventSeq": event_bus.current_seq,
             "versions": versions,
             "steps": JOURNEY_STEPS,
             "annotations": review_store.get("annotations", {}),
@@ -2640,6 +2769,11 @@ async def post_comment_and_run_antigravity(step_id: str, payload: CommentSubmitP
         snapshot_path = SNAPSHOTS_DIR / f"{comment_id}.png"
         snapshot_path.write_bytes(base64.b64decode(raw_b64))
 
+    eff_backend, eff_reason = agy_engine.resolve_effective_backend(
+        requested=payload.agentBackend,
+        host_client=payload.hostClient,
+        host_supports_chat=payload.hostSupportsChat,
+    )
     record: dict[str, Any] = {
         "id": comment_id,
         "stepId": step_id,
@@ -2649,6 +2783,8 @@ async def post_comment_and_run_antigravity(step_id: str, payload: CommentSubmitP
         "suggestedFixId": payload.suggestedFixId,
         "hasSnapshot": snapshot_path is not None,
         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "agentBackend": eff_backend,
+        "agentBackendReason": eff_reason,
         "agentStatus": "queued" if payload.runAntigravity else "note_only",
         "agentThoughts": "",
         "agentTools": [],
@@ -2660,16 +2796,50 @@ async def post_comment_and_run_antigravity(step_id: str, payload: CommentSubmitP
         review_store["appliedFixes"].append(payload.suggestedFixId)
     save_persisted_state(review_store)
 
+    host_delegate_prompt: str | None = None
+    if payload.runAntigravity and eff_backend == "host_chat":
+        snap_note = f"\nAnnotated frame saved at: `{snapshot_path}`" if snapshot_path else ""
+        host_delegate_prompt = (
+            f"[Human Review Panel Feedback]\n{agy_engine.build_turn_prompt(step, record)}{snap_note}\n\n"
+            "After making any Kotlin UI changes, call `rerender_compose_previews` so the Human Review Panel refreshes live."
+        )
+
     if payload.runAntigravity:
         asyncio.create_task(
             agy_engine.run_comment_turn(
                 step=step,
                 comment_record=record,
                 snapshot_path=snapshot_path,
+                requested_backend=payload.agentBackend,
+                host_client=payload.hostClient,
+                host_supports_chat=payload.hostSupportsChat,
             )
         )
 
-    return JSONResponse({"ok": True, "comment": record})
+    return JSONResponse(
+        {
+            "ok": True,
+            "comment": record,
+            "effectiveBackend": eff_backend,
+            "resolutionReason": eff_reason,
+            "hostDelegatePrompt": host_delegate_prompt,
+        }
+    )
+
+
+@app.get("/api/agent/backends")
+async def get_agent_backends(host_client: str = "") -> JSONResponse:
+    return JSONResponse(agy_engine.get_backends_catalog(host_client or None))
+
+
+@app.put("/api/agent/backends")
+async def set_agent_backend(payload: AgentBackendSelectPayload) -> JSONResponse:
+    try:
+        cat = agy_engine.set_selected_backend(payload.backend, payload.hostClient)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await event_bus.publish("agent_backend_changed", cat)
+    return JSONResponse({"ok": True, "agentBackends": cat, "antigravityAuth": agy_engine.auth_mode})
 
 
 @app.delete("/api/screens/{step_id}/comments/{comment_id}")
@@ -2869,8 +3039,10 @@ async def sse_events(request: Request) -> StreamingResponse:
                     "projectName": ACTIVE_PROJECT_DIR.name,
                     "projectDir": str(ACTIVE_PROJECT_DIR),
                     "antigravityAuth": agy_engine.auth_mode,
+                    "agentBackends": agy_engine.get_backends_catalog(),
                     "isRendering": preview_orchestrator.is_rendering,
                     "activeStepId": agy_engine.active_step_id,
+                    "eventSeq": event_bus.current_seq,
                     "versions": versions,
                     "cognizance": cognizance_tracker.recent_events(limit=18),
                 }
@@ -2900,25 +3072,61 @@ async def sse_events(request: Request) -> StreamingResponse:
     )
 
 
+async def _run_mcp_stdio_mode(project_dir: Path) -> None:
+    """Runs the Human Review Panel as a local `stdio` MCP App server (Claude Desktop / `.mcpb` / Antigravity MCP)."""
+    global _watcher_task, _shutting_down, SERVER_LISTEN_PORT
+    _shutting_down = False
+    ensure_dirs()
+    configure_active_project(project_dir)
+    await asyncio.to_thread(mirror_static_screens)
+    # Also spin up a lightweight local loopback HTTP/WebSocket companion on an ephemeral port
+    # so local Claude Desktop iframes permitted by connectDomains get 60 FPS WebCodecs USB streaming!
+    import uvicorn
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    SERVER_LISTEN_PORT = int(sock.getsockname()[1])
+    sock.close()
+    uv_cfg = uvicorn.Config(app, host="127.0.0.1", port=SERVER_LISTEN_PORT, log_level="warning")
+    uv_srv = uvicorn.Server(uv_cfg)
+    bg_http = asyncio.create_task(uv_srv.serve())
+    _watcher_task = asyncio.create_task(background_live_watcher())
+    try:
+        await mcp_server.run_stdio_async()
+    finally:
+        _shutting_down = True
+        uv_srv.should_exit = True
+        if _watcher_task is not None:
+            _watcher_task.cancel()
+        bg_http.cancel()
+        device_hub_bridge.shutdown()
+        await agy_engine.shutdown()
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Universal Android Compose Preview Human Review Panel")
+    parser = argparse.ArgumentParser(description="Universal Android Compose Preview Human Review Panel & MCP App")
     parser.add_argument("--project-dir", default=os.environ.get("ANDROID_PROJECT_DIR", str(REPO_ROOT)))
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument(
         "--port",
         type=int,
         default=int(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT") or os.environ.get("PORT") or "8787"),
     )
     parser.add_argument("--sidecar", action="store_true", help="Run as an Antigravity IDE side-pane UI sidecar")
+    parser.add_argument("--mcp-stdio", action="store_true", help="Run as an MCP App stdio server (Claude Desktop / .mcpb)")
     cli_args = parser.parse_args()
+    if cli_args.mcp_stdio:
+        asyncio.run(_run_mcp_stdio_mode(Path(cli_args.project_dir)))
+        raise SystemExit(0)
     SERVER_LISTEN_PORT = cli_args.port
     if cli_args.sidecar or os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT"):
         IS_SIDECAR_MODE = True
     configure_active_project(Path(cli_args.project_dir))
     uvicorn.run(
         app,
-        host="127.0.0.1",
+        host=cli_args.host,
         port=cli_args.port,
         log_level="info",
         timeout_graceful_shutdown=2,

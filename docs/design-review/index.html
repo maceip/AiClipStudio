@@ -831,20 +831,49 @@
       right: 10px;
       z-index: 120;
       display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 8px 6px 11px;
-      border-radius: 999px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 16px;
       background: var(--glass-menu-bg);
       -webkit-backdrop-filter: blur(22px) saturate(180%);
       backdrop-filter: blur(22px) saturate(180%);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-shadow);
-      max-width: calc(100vw - 20px);
+      width: min(332px, calc(100vw - 20px));
+    }
+    .popover-sdk-block {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid color-mix(in srgb, var(--text) 11%, transparent);
+    }
+    .popover-sdk-tabs.underline-tabs {
+      gap: 9px;
+      width: 100%;
+    }
+    .popover-sdk-tabs.underline-tabs button {
+      padding: 3px 1px 4px;
+      font-size: 11px;
+    }
+    .popover-sdk-detail {
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .popover-project-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .floating-project-popover input {
-      width: min(240px, 62vw);
-      height: 24px;
+      flex: 1;
+      min-width: 0;
+      height: 26px;
       border: none;
       outline: none;
       background: transparent;
@@ -1928,7 +1957,15 @@
             </button>
             <div id="cognizanceDrawer" class="cognizance-drawer"></div>
           </div>
-          <button id="switchProjectBtn" class="icon-action-btn" type="button" aria-label="Switch Android project" title="Switch Android project">
+          <button id="mcpFullscreenBtn" class="icon-action-btn" type="button" style="display:none;" aria-label="Toggle fullscreen" title="Expand fullscreen">
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11.2 3H15V6.8" />
+              <path d="M15 3L10.4 7.6" />
+              <path d="M6.8 15H3V11.2" />
+              <path d="M3 15L7.6 10.4" />
+            </svg>
+          </button>
+          <button id="switchProjectBtn" class="icon-action-btn" type="button" aria-label="Agent SDK & Android project" title="Agent SDK & Android project">
             <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M2.5 5C2.5 4.17 3.17 3.5 4 3.5H7.2L8.8 5.2H14C14.83 5.2 15.5 5.87 15.5 6.7V13.5C15.5 14.33 14.83 15 14 15H4C3.17 15 2.5 14.33 2.5 13.5V5Z" />
             </svg>
@@ -2622,6 +2659,11 @@
       limrunConfigured: false,
       selectedRemoteKey: null,
       cognizance: [],
+      agentBackends: null,
+      selectedAgentBackend: "auto",
+      mcpHostClient: "",
+      hostSupportsChat: false,
+      mcpEventSeq: 0,
       steps: FALLBACK_STEPS,
       versions: {},
       imageDataCache: {},
@@ -2672,8 +2714,256 @@
       return side === "proposed" && step.proposedFqn ? step.proposedFqn : step.currentFqn;
     }
 
+    // ========================================================================
+    // Universal MCP Apps (@modelcontextprotocol/ext-apps) + ChatGPT window.openai Bridge
+    // ========================================================================
+
+    const mcpBridge = {
+      active: false,
+      app: null,
+      hostClient: "",
+      supportsMessage: false,
+      supportsModelContext: false,
+      supportsFullscreen: false,
+      displayMode: "inline",
+      initialToolPayload: null,
+      pollTimer: null,
+      pendingImageBatch: new Map(),
+      batchScheduled: false,
+    };
+
+    function detectHostClientLabel(rawName = "") {
+      const s = String(rawName || "").toLowerCase();
+      if (s.includes("claude")) return "claude-desktop";
+      if (s.includes("chatgpt") || s.includes("openai")) return "chatgpt";
+      if (s.includes("antigravity")) return "antigravity";
+      if (window.openai) return "chatgpt";
+      return s || "mcp-app";
+    }
+
+    function unwrapMcpToolResult(raw) {
+      if (!raw) return {};
+      if (raw.structuredContent && typeof raw.structuredContent === "object") return raw.structuredContent;
+      if (raw.structured_content && typeof raw.structured_content === "object") return raw.structured_content;
+      if (Array.isArray(raw.content)) {
+        const txtBlock = raw.content.find(b => b && b.type === "text" && typeof b.text === "string");
+        if (txtBlock) {
+          try { return JSON.parse(txtBlock.text); } catch (_) { return { text: txtBlock.text }; }
+        }
+      }
+      if (typeof raw === "string") {
+        try { return JSON.parse(raw); } catch (_) { return { text: raw }; }
+      }
+      return typeof raw === "object" ? raw : {};
+    }
+
+    async function mcpCallTool(name, args = {}) {
+      if (mcpBridge.app && typeof mcpBridge.app.callServerTool === "function") {
+        const res = await mcpBridge.app.callServerTool({ name, arguments: args });
+        return unwrapMcpToolResult(res);
+      }
+      if (window.openai && typeof window.openai.callTool === "function") {
+        const res = await window.openai.callTool(name, args);
+        return unwrapMcpToolResult(res);
+      }
+      throw new Error("MCP App bridge is not connected");
+    }
+
+    function syncChatGptWidgetState() {
+      if (window.openai && typeof window.openai.setWidgetState === "function") {
+        const curStep = appState.steps[appState.selectedIndex];
+        try {
+          window.openai.setWidgetState({
+            stepId: curStep ? curStep.id : "",
+            mainTab: appState.mainTab || "views",
+            paneMode: document.documentElement.dataset.paneMode || "diff",
+            agentBackend: appState.selectedAgentBackend || "auto",
+          });
+        } catch (_) {}
+      }
+    }
+
+    async function forwardFeedbackToHostConversation(hostPrompt) {
+      if (!hostPrompt) return false;
+      let sent = false;
+      try {
+        if (mcpBridge.app && mcpBridge.supportsModelContext && typeof mcpBridge.app.updateModelContext === "function") {
+          await mcpBridge.app.updateModelContext({
+            content: [{ type: "text", text: hostPrompt }],
+          });
+        }
+        if (mcpBridge.app && mcpBridge.supportsMessage && typeof mcpBridge.app.sendMessage === "function") {
+          await mcpBridge.app.sendMessage({
+            role: "user",
+            content: [{ type: "text", text: hostPrompt }],
+          });
+          sent = true;
+        } else if (window.openai && typeof window.openai.sendFollowUpMessage === "function") {
+          await window.openai.sendFollowUpMessage({ prompt: hostPrompt, scrollToBottom: true });
+          sent = true;
+        }
+      } catch (err) {
+        console.warn("[MCP Host Chat] sendMessage fallback warning:", err);
+      }
+      return sent;
+    }
+
+    function fetchMcpPreviewDataUrl(fqn) {
+      if (!fqn) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const existing = mcpBridge.pendingImageBatch.get(fqn);
+        if (existing) {
+          existing.push(resolve);
+        } else {
+          mcpBridge.pendingImageBatch.set(fqn, [resolve]);
+        }
+        if (!mcpBridge.batchScheduled) {
+          mcpBridge.batchScheduled = true;
+          queueMicrotask(async () => {
+            mcpBridge.batchScheduled = false;
+            const allFqns = Array.from(mcpBridge.pendingImageBatch.keys());
+            const waiters = new Map(mcpBridge.pendingImageBatch);
+            mcpBridge.pendingImageBatch.clear();
+            const chunkSize = 4;
+            for (let i = 0; i < allFqns.length; i += chunkSize) {
+              const slice = allFqns.slice(i, i + chunkSize);
+              try {
+                const out = await mcpCallTool("app_get_preview_images", { fqns: slice });
+                const imgs = (out && out.images) || {};
+                const bnds = (out && out.bounds) || {};
+                for (const [k, tree] of Object.entries(bnds)) {
+                  appState.boundsCache[k] = tree;
+                }
+                for (const keyFqn of slice) {
+                  const url = imgs[keyFqn] || null;
+                  (waiters.get(keyFqn) || []).forEach(fn => fn(url));
+                }
+              } catch (_) {
+                for (const keyFqn of slice) {
+                  (waiters.get(keyFqn) || []).forEach(fn => fn(null));
+                }
+              }
+            }
+          });
+        }
+      });
+    }
+
+    function jsonResponseObj(obj, status = 200) {
+      return new Response(JSON.stringify(obj ?? {}), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    async function mcpApiFetch(cleanPath, options = {}) {
+      const method = String(options.method || "GET").toUpperCase();
+      const bodyObj = options.body ? JSON.parse(options.body) : {};
+      const noQuery = cleanPath.split("?")[0];
+
+      if (noQuery === "api/journey" && method === "GET") {
+        if (mcpBridge.initialToolPayload) {
+          const initData = mcpBridge.initialToolPayload;
+          mcpBridge.initialToolPayload = null;
+          return jsonResponseObj(initData);
+        }
+        return jsonResponseObj(await mcpCallTool("app_get_state", { host_client: appState.mcpHostClient }));
+      }
+      if (noQuery.startsWith("api/bounds/") && method === "GET") {
+        const fqn = decodeURIComponent(noQuery.slice("api/bounds/".length));
+        if (appState.boundsCache[fqn]) return jsonResponseObj(appState.boundsCache[fqn]);
+        await fetchMcpPreviewDataUrl(fqn);
+        return jsonResponseObj(appState.boundsCache[fqn] || { fqn, components: [] });
+      }
+      if (noQuery === "api/annotations" && method === "PUT") {
+        return jsonResponseObj(await mcpCallTool("app_save_annotations", {
+          step_id: bodyObj.stepId,
+          side: bodyObj.side || "proposed",
+          items: bodyObj.items || [],
+        }));
+      }
+      if (noQuery === "api/annotations" && method === "DELETE") {
+        return jsonResponseObj(await mcpCallTool("app_clear_annotations", {}));
+      }
+      if (noQuery === "api/draw" && method === "PUT") {
+        return jsonResponseObj(await mcpCallTool("app_save_draw", { items: bodyObj.items || [] }));
+      }
+      if (noQuery === "api/agent/backends" && method === "GET") {
+        const st = await mcpCallTool("app_get_state", { host_client: appState.mcpHostClient });
+        return jsonResponseObj(st.agentBackends || {});
+      }
+      if (noQuery === "api/agent/backends" && method === "PUT") {
+        return jsonResponseObj(await mcpCallTool("app_set_agent_backend", {
+          backend: bodyObj.backend || "auto",
+          host_client: bodyObj.hostClient || appState.mcpHostClient,
+        }));
+      }
+      if (noQuery === "api/agent/cancel" && method === "POST") {
+        return jsonResponseObj(await mcpCallTool("app_cancel_agent", {}));
+      }
+      if (noQuery === "api/project" && method === "POST") {
+        return jsonResponseObj(await mcpCallTool("app_switch_project", { project_dir: bodyObj.projectDir || "" }));
+      }
+      if (noQuery.startsWith("api/screens/") && noQuery.endsWith("/comments") && method === "POST") {
+        const stepId = decodeURIComponent(noQuery.slice("api/screens/".length, -"/comments".length));
+        return jsonResponseObj(await mcpCallTool("app_submit_comment", {
+          step_id: stepId,
+          text: bodyObj.text || "",
+          side: bodyObj.side || "proposed",
+          annotations: bodyObj.annotations || [],
+          annotated_image_data_url: bodyObj.annotatedImageDataUrl || "",
+          run_agent: bodyObj.runAntigravity !== false,
+          suggested_fix_id: bodyObj.suggestedFixId || "",
+          agent_backend: bodyObj.agentBackend || appState.selectedAgentBackend || "auto",
+          host_client: bodyObj.hostClient || appState.mcpHostClient || "",
+          host_supports_chat: Boolean(appState.hostSupportsChat),
+        }));
+      }
+      const delMatch = /^api\/screens\/([^/]+)\/comments\/([^/]+)$/.exec(noQuery);
+      if (delMatch && method === "DELETE") {
+        return jsonResponseObj(await mcpCallTool("app_delete_comment", {
+          step_id: decodeURIComponent(delMatch[1]),
+          comment_id: decodeURIComponent(delMatch[2]),
+        }));
+      }
+      if (noQuery === "api/remote/devices" && method === "GET") {
+        return jsonResponseObj(await mcpCallTool("app_remote_devices", {}));
+      }
+      if (noQuery.startsWith("api/remote/usb-input/") && method === "POST") {
+        const serial = decodeURIComponent(noQuery.slice("api/remote/usb-input/".length));
+        return jsonResponseObj(await mcpCallTool("app_usb_input", {
+          serial,
+          kind: bodyObj.kind || "tap",
+          x1: bodyObj.x1 || 0,
+          y1: bodyObj.y1 || 0,
+          x2: bodyObj.x2 || 0,
+          y2: bodyObj.y2 || 0,
+          duration_ms: bodyObj.durationMs || 180,
+          key_code: String(bodyObj.keyCode ?? "4"),
+          text: bodyObj.text || "",
+        }));
+      }
+      if (noQuery === "api/remote/limrun/create" && method === "POST") {
+        return jsonResponseObj(await mcpCallTool("app_limrun_create", {
+          os_version: bodyObj.osVersion || "15",
+          model: bodyObj.model || "phone",
+        }));
+      }
+      if (noQuery.startsWith("api/remote/limrun/") && method === "DELETE") {
+        const instId = decodeURIComponent(noQuery.slice("api/remote/limrun/".length));
+        return jsonResponseObj(await mcpCallTool("app_limrun_delete", { instance_id: instId }));
+      }
+      if (noQuery === "api/theme") {
+        return jsonResponseObj({ ok: true });
+      }
+      return jsonResponseObj({ ok: false, error: `Unmapped MCP route ${method} ${noQuery}` }, 404);
+    }
+
     function apiFetch(relPath, options = {}) {
       const cleanPath = String(relPath).replace(/^\/+/, "");
+      if (mcpBridge.active) {
+        return mcpApiFetch(cleanPath, options);
+      }
       if (window.sidecar && typeof window.sidecar.fetch === "function") {
         return window.sidecar.fetch(cleanPath, options);
       }
@@ -2684,7 +2974,8 @@
 
     function needsAuthenticatedBlobHydration() {
       const proto = window.location.protocol;
-      return Boolean(window.sidecar && typeof window.sidecar.fetch === "function") ||
+      return Boolean(mcpBridge.active) ||
+        Boolean(window.sidecar && typeof window.sidecar.fetch === "function") ||
         (proto !== "http:" && proto !== "https:");
     }
 
@@ -2712,16 +3003,38 @@
       });
     }
 
-    async function fetchImageAsDataUrl(relUrl) {
+    async function fetchImageAsDataUrl(relUrl, bypassCache = false) {
       if (!relUrl) return null;
-      if (appState.imageDataCache[relUrl]) return appState.imageDataCache[relUrl];
+      if (!bypassCache && appState.imageDataCache[relUrl]) return appState.imageDataCache[relUrl];
+      if (mcpBridge.active) {
+        const noQuery = String(relUrl).replace(/^\/+/, "").split("?")[0];
+        if (noQuery.startsWith("api/preview-image/")) {
+          const fqn = decodeURIComponent(noQuery.slice("api/preview-image/".length));
+          const dataUrl = await fetchMcpPreviewDataUrl(fqn);
+          if (dataUrl && !bypassCache) {
+            const keys = Object.keys(appState.imageDataCache);
+            if (keys.length > 48) delete appState.imageDataCache[keys[0]];
+            appState.imageDataCache[relUrl] = dataUrl;
+          }
+          return dataUrl;
+        }
+        if (noQuery.startsWith("api/remote/usb-screenshot/")) {
+          const serial = decodeURIComponent(noQuery.slice("api/remote/usb-screenshot/".length));
+          try {
+            const out = await mcpCallTool("app_usb_frame", { serial });
+            return (out && out.dataUrl) || null;
+          } catch (_) {
+            return null;
+          }
+        }
+      }
       try {
         const res = await apiFetch(relUrl, { method: "GET" });
         if (!res.ok) return null;
         const blob = await res.blob();
         if (!blob || !blob.size) return null;
         const dataUrl = await blobToDataUrl(blob);
-        if (dataUrl) {
+        if (dataUrl && !bypassCache) {
           const keys = Object.keys(appState.imageDataCache);
           if (keys.length > 48) delete appState.imageDataCache[keys[0]];
           appState.imageDataCache[relUrl] = dataUrl;
@@ -2863,10 +3176,13 @@
 
     function ensureSnapDiffEngine() {
       if (!snapEnginePromise) {
-        snapEnginePromise = Promise.all([
-          importVendorModule("vendor/snapdom.mjs"),
-          importVendorModule("vendor/snapdiff.mjs"),
-        ]).then(([domMod, diffMod]) => {
+        const loadPair = window.__zumerSnapPreloaded
+          ? Promise.resolve([window.__zumerSnapPreloaded.snapdom, window.__zumerSnapPreloaded.snapdiff])
+          : Promise.all([
+              importVendorModule("vendor/snapdom.mjs"),
+              importVendorModule("vendor/snapdiff.mjs"),
+            ]);
+        snapEnginePromise = loadPair.then(([domMod, diffMod]) => {
           const snapdom = domMod.snapdom || domMod.default;
           const runner = diffMod.createRunner({
             snapdom,
@@ -3892,7 +4208,10 @@
             annotations: anns,
             annotatedImageDataUrl,
             runAntigravity: true,
-            suggestedFixId
+            suggestedFixId,
+            agentBackend: appState.selectedAgentBackend || "auto",
+            hostClient: appState.mcpHostClient || appState.browserHost || "",
+            hostSupportsChat: Boolean(appState.hostSupportsChat),
           })
         });
         if (!res.ok) {
@@ -3902,9 +4221,22 @@
         }
         const data = await res.json();
         appState.comments[step.id] = appState.comments[step.id] || [];
-        appState.comments[step.id].push(data.comment);
+        if (!appState.comments[step.id].some(item => item.id === data.comment.id)) {
+          appState.comments[step.id].push(data.comment);
+        }
         renderThreadForStep(step.id);
-        showToast("Antigravity SDK agent started");
+        if (data.hostDelegatePrompt) {
+          await forwardFeedbackToHostConversation(data.hostDelegatePrompt);
+          showToast("Sent feedback to host chat");
+        } else {
+          const sdkLabel = {
+            claude: "Claude Agent SDK",
+            openai: "OpenAI Agents SDK",
+            host_chat: "Host Chat",
+            antigravity: "Antigravity SDK",
+          }[data.effectiveBackend] || "Agent";
+          showToast(`${sdkLabel} started`);
+        }
       } catch (err) {
         showToast(`Request failed: ${err}`);
       }
@@ -3921,12 +4253,18 @@
         card.className = "thread-card";
         card.dataset.commentCard = c.id;
 
+        const engineName = {
+          claude: "Claude SDK",
+          openai: "OpenAI SDK",
+          host_chat: "Host Chat",
+          antigravity: "Antigravity",
+        }[c.agentBackend] || "Antigravity";
         const statusLabel = {
-          queued: "Antigravity starting…",
-          running: "Antigravity working live…",
-          completed: "Antigravity finished",
-          cancelled: "Antigravity stopped",
-          error: "Antigravity error",
+          queued: `${engineName} starting…`,
+          running: `${engineName} working live…`,
+          completed: `${engineName} finished`,
+          cancelled: `${engineName} stopped`,
+          error: `${engineName} error`,
           note_only: "Saved note"
         }[c.agentStatus] || c.agentStatus;
 
@@ -4041,6 +4379,18 @@
         return;
       }
 
+      if (kind === "host_chat_delegate") {
+        appState.activeStepId = null;
+        if (rec) {
+          rec.agentBackend = "host_chat";
+          rec.agentStatus = "completed";
+          rec.agentReply = ev.reply || "Sent feedback to active host conversation.";
+        }
+        updateStatusHeader();
+        renderThreadForStep(stepId);
+        return;
+      }
+
       if (kind === "turn_error") {
         appState.activeStepId = null;
         if (rec) {
@@ -4099,56 +4449,105 @@
       return `ws://127.0.0.1:${appState.serverPort || 8787}/api/remote/usb-ws`;
     }
 
+    function processLiveServerEvent(data) {
+      if (!data || typeof data !== "object") return;
+      if (typeof data.seq === "number" && data.seq > appState.mcpEventSeq) {
+        appState.mcpEventSeq = data.seq;
+      }
+      if (data.type === "connected") {
+        appState.projectName = data.projectName || appState.projectName;
+        appState.projectDir = data.projectDir || appState.projectDir;
+        appState.antigravityAuth = data.antigravityAuth || appState.antigravityAuth;
+        if (data.agentBackends) {
+          appState.agentBackends = data.agentBackends;
+          appState.selectedAgentBackend = data.agentBackends.selected || appState.selectedAgentBackend;
+        }
+        appState.isRendering = Boolean(data.isRendering);
+        appState.activeStepId = data.activeStepId || null;
+        if (typeof data.eventSeq === "number") appState.mcpEventSeq = data.eventSeq;
+        if (data.versions) appState.versions = data.versions;
+        if (Array.isArray(data.cognizance)) {
+          appState.cognizance = data.cognizance;
+          renderCognizanceUI();
+        }
+        updateStatusHeader();
+      } else if (data.type === "render_status") {
+        appState.isRendering = data.status === "running";
+        updateStatusHeader();
+        if (data.status === "failed") {
+          showToast(`Preview render failed: ${data.error || "check console"}`);
+        }
+      } else if (data.type === "preview_updated") {
+        hotSwapUpdatedPreviews(data.versions || {});
+      } else if (data.type === "agent_event") {
+        handleAgentSseEvent(data);
+      } else if (data.type === "agent_backend_changed") {
+        appState.agentBackends = data;
+        appState.selectedAgentBackend = data.selected || appState.selectedAgentBackend;
+      } else if (data.type === "cognizance_event" && data.event) {
+        appState.cognizance.push(data.event);
+        if (appState.cognizance.length > 32) appState.cognizance.shift();
+        renderCognizanceUI();
+      } else if (data.type === "project_changed") {
+        appState.projectName = data.projectName || "";
+        appState.projectDir = data.projectDir || "";
+        if (Array.isArray(data.steps) && data.steps.length) {
+          appState.steps = data.steps;
+          appState.selectedIndex = 0;
+          renderNavigationTabs();
+          renderDetailSections();
+        }
+        renderCognizanceUI();
+        showToast(`Loaded ${appState.projectName || "Android project"}`);
+      } else if (data.type === "theme_updated") {
+        if (!mcpBridge.active) applySyncedServerThemePayload(data);
+      } else if (data.type === "remote_devices_changed") {
+        refreshRemoteDevices();
+      } else if (data.type === "ui_html_updated" && !mcpBridge.active) {
+        try { sessionStorage.setItem("human_review_restore_tab", appState.mainTab || "views"); } catch (_) {}
+        window.location.reload();
+      }
+    }
+
+    function startMcpEventPollingLoop() {
+      if (mcpBridge.pollTimer) clearTimeout(mcpBridge.pollTimer);
+      const pollOnce = async () => {
+        if (!mcpBridge.active) return;
+        try {
+          const snap = await mcpCallTool("app_poll_updates", {
+            since_seq: appState.mcpEventSeq || 0,
+            host_client: appState.mcpHostClient || "",
+          });
+          if (typeof snap.seq === "number") appState.mcpEventSeq = snap.seq;
+          appState.isRendering = Boolean(snap.isRendering);
+          appState.activeStepId = snap.activeStepId || null;
+          if (snap.agentBackends) {
+            appState.agentBackends = snap.agentBackends;
+            appState.selectedAgentBackend = snap.agentBackends.selected || appState.selectedAgentBackend;
+          }
+          if (Array.isArray(snap.events)) {
+            snap.events.forEach(ev => processLiveServerEvent(ev));
+          }
+          if (snap.versions) {
+            hotSwapUpdatedPreviews(snap.versions);
+          }
+          updateStatusHeader();
+        } catch (_) {}
+        const busy = appState.isRendering || Boolean(appState.activeStepId);
+        mcpBridge.pollTimer = setTimeout(pollOnce, busy ? 850 : 2800);
+      };
+      mcpBridge.pollTimer = setTimeout(pollOnce, 1200);
+    }
+
     function connectLiveSse() {
+      if (mcpBridge.active) {
+        startMcpEventPollingLoop();
+        return;
+      }
       const es = new EventSource(resolveEventSourceUrl());
       es.onmessage = (msg) => {
         try {
-          const data = JSON.parse(msg.data);
-          if (data.type === "connected") {
-            appState.projectName = data.projectName || appState.projectName;
-            appState.projectDir = data.projectDir || appState.projectDir;
-            appState.antigravityAuth = data.antigravityAuth || appState.antigravityAuth;
-            appState.isRendering = Boolean(data.isRendering);
-            appState.activeStepId = data.activeStepId || null;
-            if (data.versions) appState.versions = data.versions;
-            if (Array.isArray(data.cognizance)) {
-              appState.cognizance = data.cognizance;
-              renderCognizanceUI();
-            }
-            updateStatusHeader();
-          } else if (data.type === "render_status") {
-            appState.isRendering = data.status === "running";
-            updateStatusHeader();
-            if (data.status === "failed") {
-              showToast(`Preview render failed: ${data.error || "check console"}`);
-            }
-          } else if (data.type === "preview_updated") {
-            hotSwapUpdatedPreviews(data.versions || {});
-          } else if (data.type === "agent_event") {
-            handleAgentSseEvent(data);
-          } else if (data.type === "cognizance_event" && data.event) {
-            appState.cognizance.push(data.event);
-            if (appState.cognizance.length > 32) appState.cognizance.shift();
-            renderCognizanceUI();
-          } else if (data.type === "project_changed") {
-            appState.projectName = data.projectName || "";
-            appState.projectDir = data.projectDir || "";
-            if (Array.isArray(data.steps) && data.steps.length) {
-              appState.steps = data.steps;
-              appState.selectedIndex = 0;
-              renderNavigationTabs();
-              renderDetailSections();
-            }
-            renderCognizanceUI();
-            showToast(`Loaded ${appState.projectName || "Android project"}`);
-          } else if (data.type === "theme_updated") {
-            applySyncedServerThemePayload(data);
-          } else if (data.type === "remote_devices_changed") {
-            refreshRemoteDevices();
-          } else if (data.type === "ui_html_updated") {
-            try { sessionStorage.setItem("human_review_restore_tab", appState.mainTab || "views"); } catch (_) {}
-            window.location.reload();
-          }
+          processLiveServerEvent(JSON.parse(msg.data));
         } catch (_) {}
       };
       es.onerror = () => {
@@ -4280,21 +4679,108 @@
       renderCognizanceUI();
     }
 
-    document.getElementById("switchProjectBtn").addEventListener("click", (ev) => {
+    async function selectAgentSdkBackend(nextBackend) {
+      appState.selectedAgentBackend = nextBackend;
+      if (!appState.liveServer) return;
+      try {
+        const res = await apiFetch("api/agent/backends", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            backend: nextBackend,
+            hostClient: appState.mcpHostClient || appState.browserHost || "",
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.agentBackends) appState.agentBackends = data.agentBackends;
+          if (data.antigravityAuth) appState.antigravityAuth = data.antigravityAuth;
+          syncChatGptWidgetState();
+        }
+      } catch (_) {}
+    }
+
+    document.getElementById("mcpFullscreenBtn").addEventListener("click", async () => {
+      const nextMode = mcpBridge.displayMode === "fullscreen" ? "inline" : "fullscreen";
+      try {
+        if (mcpBridge.app && typeof mcpBridge.app.requestDisplayMode === "function") {
+          const out = await mcpBridge.app.requestDisplayMode({ mode: nextMode });
+          if (out && out.mode) mcpBridge.displayMode = out.mode;
+        } else if (window.openai && typeof window.openai.requestDisplayMode === "function") {
+          const out = await window.openai.requestDisplayMode({ mode: nextMode });
+          if (out && out.mode) mcpBridge.displayMode = out.mode;
+        }
+      } catch (_) {}
+    });
+
+    document.getElementById("switchProjectBtn").addEventListener("click", async (ev) => {
       ev.stopPropagation();
       const existing = document.getElementById("floatingProjectPopover");
       if (existing) {
         existing.remove();
         return;
       }
+      if (appState.liveServer && !appState.agentBackends) {
+        try {
+          const r = await apiFetch("api/agent/backends");
+          if (r.ok) appState.agentBackends = await r.json();
+        } catch (_) {}
+      }
+      const cat = appState.agentBackends || {
+        selected: appState.selectedAgentBackend || "auto",
+        effective: "antigravity",
+        backends: [
+          { id: "auto", label: "Auto", detail: "Matches host" },
+          { id: "antigravity", label: "Antigravity", detail: "Google Antigravity SDK" },
+          { id: "claude", label: "Claude", detail: "Anthropic Claude Agent SDK" },
+          { id: "openai", label: "OpenAI", detail: "OpenAI Agents SDK" },
+          { id: "host_chat", label: "Host Chat", detail: "MCP ui/message passthrough" },
+        ],
+      };
+      const curSelected = cat.selected || appState.selectedAgentBackend || "auto";
+      const tabShortNames = {
+        auto: "Auto",
+        antigravity: "Antigravity",
+        claude: "Claude",
+        openai: "OpenAI",
+        host_chat: "Host",
+      };
+      const resolveDetailText = (catalog) => {
+        const eff = catalog.effective || catalog.selected || "auto";
+        const match = (catalog.backends || []).find(b => b.id === eff);
+        return match ? `${match.label} · ${match.detail}` : (appState.antigravityAuth || "Ready");
+      };
+
       const form = document.createElement("form");
       form.id = "floatingProjectPopover";
       form.className = "floating-project-popover";
       form.innerHTML = `
-        <input type="text" value="${escapeHtml(appState.projectDir || "")}" placeholder="Android project root path…" aria-label="Android project root directory" autocomplete="off" />
-        <button type="submit" class="btn btn-primary" style="padding:3px 10px;font-size:11px;">Open</button>
+        <div class="popover-sdk-block">
+          <div class="underline-tabs popover-sdk-tabs" id="sdkBackendTabs" role="tablist" aria-label="Agent SDK">
+            ${["auto", "antigravity", "claude", "openai", "host_chat"].map((id) => `
+              <button type="button" data-sdk-backend="${id}" class="${curSelected === id ? "active" : ""}">${tabShortNames[id]}</button>
+            `).join("")}
+          </div>
+          <div class="popover-sdk-detail" id="sdkActiveDetail">${escapeHtml(resolveDetailText(cat))}</div>
+        </div>
+        <div class="popover-project-row">
+          <input type="text" value="${escapeHtml(appState.projectDir || "")}" placeholder="Android project root path…" aria-label="Android project root directory" autocomplete="off" />
+          <button type="submit" class="btn btn-primary" style="padding:3px 10px;font-size:11px;">Open</button>
+        </div>
       `;
+      form.addEventListener("pointerdown", (e) => e.stopPropagation());
       form.addEventListener("click", (e) => e.stopPropagation());
+      form.querySelectorAll("button[data-sdk-backend]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const nextId = btn.dataset.sdkBackend;
+          form.querySelectorAll("button[data-sdk-backend]").forEach(b => b.classList.toggle("active", b === btn));
+          await selectAgentSdkBackend(nextId);
+          const detailEl = form.querySelector("#sdkActiveDetail");
+          if (detailEl && appState.agentBackends) {
+            detailEl.textContent = resolveDetailText(appState.agentBackends);
+          }
+        });
+      });
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const val = form.querySelector("input").value;
@@ -4328,6 +4814,11 @@
     }
 
     function setDockComposerOpen(open) {
+      const projPop = document.getElementById("floatingProjectPopover");
+      const projBtn = document.getElementById("switchProjectBtn");
+      if (projPop && !projPop.contains(e.target) && (!projBtn || !projBtn.contains(e.target))) {
+        projPop.remove();
+      }
       const dock = document.getElementById("bottomGlassDock");
       const inp = document.getElementById("dockComposerInput");
       if (!dock) return;
@@ -4387,6 +4878,11 @@
       appState.mainTab = (tab === "draw" || tab === "remote") ? tab : "views";
       document.documentElement.dataset.mainTab = appState.mainTab;
       const track = document.getElementById("viewportTrack");
+      const projPop = document.getElementById("floatingProjectPopover");
+      const projBtn = document.getElementById("switchProjectBtn");
+      if (projPop && !projPop.contains(e.target) && (!projBtn || !projBtn.contains(e.target))) {
+        projPop.remove();
+      }
       const dock = document.getElementById("bottomGlassDock");
       const navRow = document.getElementById("viewsNavRow");
       track.classList.toggle("tab-draw", appState.mainTab === "draw");
@@ -4416,6 +4912,11 @@
 
     document.getElementById("dockComposerToggleBtn").addEventListener("click", (e) => {
       e.stopPropagation();
+      const projPop = document.getElementById("floatingProjectPopover");
+      const projBtn = document.getElementById("switchProjectBtn");
+      if (projPop && !projPop.contains(e.target) && (!projBtn || !projBtn.contains(e.target))) {
+        projPop.remove();
+      }
       const dock = document.getElementById("bottomGlassDock");
       setDockComposerOpen(dock.dataset.composer !== "open");
     });
@@ -4728,14 +5229,22 @@
           side: "draw",
           annotations: [],
           annotatedImageDataUrl,
-          runAntigravity: true
+          runAntigravity: true,
+          agentBackend: appState.selectedAgentBackend || "auto",
+          hostClient: appState.mcpHostClient || appState.browserHost || "",
+          hostSupportsChat: Boolean(appState.hostSupportsChat),
         })
       });
       if (res.ok) {
         const data = await res.json();
         appState.comments["_draw"] = appState.comments["_draw"] || [];
-        appState.comments["_draw"].push(data.comment);
+        if (!appState.comments["_draw"].some(item => item.id === data.comment.id)) {
+          appState.comments["_draw"].push(data.comment);
+        }
         renderThreadForStep("_draw");
+        if (data.hostDelegatePrompt) {
+          await forwardFeedbackToHostConversation(data.hostDelegatePrompt);
+        }
       }
     }
 
@@ -4768,6 +5277,11 @@
       if (stepJumpWrap && !stepJumpWrap.contains(e.target)) {
         stepJumpWrap.classList.remove("open");
         stepJumpTrig.setAttribute("aria-expanded", "false");
+      }
+      const projPop = document.getElementById("floatingProjectPopover");
+      const projBtn = document.getElementById("switchProjectBtn");
+      if (projPop && !projPop.contains(e.target) && (!projBtn || !projBtn.contains(e.target))) {
+        projPop.remove();
       }
       const dock = document.getElementById("bottomGlassDock");
       const dockInp = document.getElementById("dockComposerInput");
@@ -5226,9 +5740,22 @@
 
     function startUsbFallbackPolling(serial) {
       const img = document.getElementById("usbFallbackImg");
-      const tick = () => {
+      const tick = async () => {
         if (appState.mainTab !== "remote" || appState.selectedRemoteKey !== `usb:${serial}`) return;
         const nextSrc = `api/remote/usb-screenshot/${encodeURIComponent(serial)}?t=${Date.now()}`;
+        if (needsAuthenticatedBlobHydration()) {
+          const dataUrl = await fetchImageAsDataUrl(nextSrc, true);
+          if (!dataUrl) return;
+          const pre = new Image();
+          pre.onload = () => {
+            updateRemoteStreamAspect(pre.naturalWidth, pre.naturalHeight);
+            img.src = dataUrl;
+            img.classList.add("visible");
+            setRemoteOverlay("");
+          };
+          pre.src = dataUrl;
+          return;
+        }
         const pre = new Image();
         pre.onload = () => {
           updateRemoteStreamAspect(pre.naturalWidth, pre.naturalHeight);
@@ -5310,7 +5837,9 @@
         setRemoteOverlay(`Connecting WebRTC stream to ${target.label}…`);
         try {
           if (!limrunModulePromise) {
-            limrunModulePromise = import("./vendor/limrun-core.mjs");
+            limrunModulePromise = window.__limrunCorePreloaded
+              ? Promise.resolve(window.__limrunCorePreloaded)
+              : importVendorModule("vendor/limrun-core.mjs");
           }
           const { createDeviceStream } = await limrunModulePromise;
           const videoEl = document.getElementById("limrunVideo");
@@ -5622,8 +6151,110 @@
       syncHostLayoutEnvironment();
       ensureSnapDiffEngine();
 
+    async function initMcpAppsBridgeIfHosted() {
+      if (window.sidecar && typeof window.sidecar.fetch === "function") return false;
+      let inFrame = false;
+      try { inFrame = window.self !== window.top; } catch (_) { inFrame = true; }
+      const hasOpenAiGlobal = Boolean(window.openai && typeof window.openai === "object");
+      if (!inFrame && !hasOpenAiGlobal && !window.__IS_MCP_APP_RESOURCE__ && !window.__FORCE_MCP_APP_TEST__) {
+        return false;
+      }
+
+      if (hasOpenAiGlobal) {
+        mcpBridge.hostClient = "chatgpt";
+        appState.mcpHostClient = "chatgpt";
+        mcpBridge.supportsMessage = typeof window.openai.sendFollowUpMessage === "function";
+        mcpBridge.supportsFullscreen = typeof window.openai.requestDisplayMode === "function";
+        appState.hostSupportsChat = mcpBridge.supportsMessage;
+        if (window.openai.theme === "light" || window.openai.theme === "dark") {
+          hasReceivedLiveHostTheme = true;
+          applyThemeVariablesMap({}, window.openai.theme, false);
+        }
+        if (window.openai.toolOutput && typeof window.openai.toolOutput === "object") {
+          mcpBridge.initialToolPayload = window.openai.toolOutput;
+        }
+      }
+
+      try {
+        const ExtApps = window.__mcpExtApps || await importVendorModule("vendor/ext-apps.mjs");
+        if (ExtApps && typeof ExtApps.App === "function") {
+          const mcpApp = new ExtApps.App(
+            { name: "Human Review Panel", version: "1.1.0" },
+            { availableDisplayModes: ["inline", "fullscreen", "pip"] }
+          );
+          mcpApp.ontoolinput = ({ arguments: toolArgs }) => {
+            if (toolArgs && toolArgs.tab) {
+              appState.pendingInitialTab = toolArgs.tab;
+            }
+            if (toolArgs && toolArgs.initial_step) {
+              appState.pendingInitialStep = toolArgs.initial_step;
+            }
+          };
+          mcpApp.ontoolresult = (result) => {
+            const unwrapped = unwrapMcpToolResult(result);
+            if (unwrapped && Array.isArray(unwrapped.steps)) {
+              mcpBridge.initialToolPayload = unwrapped;
+            }
+          };
+          mcpApp.onhostcontextchanged = (ctx) => {
+            if (!ctx) return;
+            hasReceivedLiveHostTheme = true;
+            const vars = (ctx.styles && ctx.styles.variables) || {};
+            applyThemeVariablesMap(vars, ctx.theme || null, false);
+            if (ctx.displayMode) mcpBridge.displayMode = ctx.displayMode;
+          };
+
+          const connected = await Promise.race([
+            mcpApp.connect().then(() => true),
+            new Promise((resolve) => setTimeout(() => resolve(false), 1100)),
+          ]);
+          if (connected) {
+            mcpBridge.active = true;
+            mcpBridge.app = mcpApp;
+            const hostVer = typeof mcpApp.getHostVersion === "function" ? mcpApp.getHostVersion() : null;
+            const hostCaps = typeof mcpApp.getHostCapabilities === "function" ? mcpApp.getHostCapabilities() : null;
+            const hostCtx = typeof mcpApp.getHostContext === "function" ? mcpApp.getHostContext() : null;
+
+            mcpBridge.hostClient = detectHostClientLabel((hostVer && hostVer.name) || mcpBridge.hostClient);
+            appState.mcpHostClient = mcpBridge.hostClient;
+            mcpBridge.supportsMessage = Boolean((hostCaps && hostCaps.message) || mcpBridge.supportsMessage);
+            mcpBridge.supportsModelContext = Boolean(hostCaps && hostCaps.updateModelContext);
+            appState.hostSupportsChat = mcpBridge.supportsMessage;
+
+            if (hostCtx) {
+              if (hostCtx.theme || (hostCtx.styles && hostCtx.styles.variables)) {
+                hasReceivedLiveHostTheme = true;
+                applyThemeVariablesMap((hostCtx.styles && hostCtx.styles.variables) || {}, hostCtx.theme || null, false);
+              }
+              if (hostCtx.displayMode) mcpBridge.displayMode = hostCtx.displayMode;
+              if (Array.isArray(hostCtx.availableDisplayModes) && hostCtx.availableDisplayModes.includes("fullscreen")) {
+                mcpBridge.supportsFullscreen = true;
+              }
+            }
+          } else {
+            try { mcpApp.close(); } catch (_) {}
+          }
+        }
+      } catch (err) {
+        console.warn("[MCP Apps] Handshake skipped/fallback:", err);
+      }
+
+      if (!mcpBridge.active && hasOpenAiGlobal && typeof window.openai.callTool === "function") {
+        mcpBridge.active = true;
+      }
+
+      if (mcpBridge.supportsFullscreen) {
+        const fsBtn = document.getElementById("mcpFullscreenBtn");
+        if (fsBtn) fsBtn.style.display = "inline-flex";
+      }
+      return mcpBridge.active;
+    }
+
     async function bootstrap() {
       loadLocalFallback();
+      await initMcpAppsBridgeIfHosted();
+      let initialStepToSelect = "";
+      let initialTabToSelect = "";
       try {
         const res = await apiFetch("api/journey", { cache: "no-store" });
         if (res.ok) {
@@ -5632,13 +6263,18 @@
           if (data.serverPort) appState.serverPort = Number(data.serverPort);
           appState.isSidecar = Boolean(data.isSidecar);
           if (data.detectedHostHint) appState.serverHostHint = data.detectedHostHint;
-          if (data.syncedTheme && !hasReceivedLiveHostTheme && (!window.parent || window.parent === window)) {
+          if (data.syncedTheme && !hasReceivedLiveHostTheme && !mcpBridge.active && (!window.parent || window.parent === window)) {
             applySyncedServerThemePayload(data.syncedTheme);
           }
           appState.projectName = data.projectName || "";
           appState.projectDir = data.projectDir || "";
           appState.sidecarConnected = Boolean(data.sidecarConnected);
           appState.antigravityAuth = data.antigravityAuth || "Ready";
+          if (data.agentBackends) {
+            appState.agentBackends = data.agentBackends;
+            appState.selectedAgentBackend = data.agentBackends.selected || "auto";
+          }
+          if (typeof data.eventSeq === "number") appState.mcpEventSeq = data.eventSeq;
           appState.isRendering = Boolean(data.isRendering);
           appState.activeStepId = data.activeStepId || null;
           appState.steps = data.steps || FALLBACK_STEPS;
@@ -5647,9 +6283,17 @@
           appState.comments = data.comments || appState.comments;
           if (Array.isArray(data.drawCanvas)) appState.drawItems = data.drawCanvas;
           if (Array.isArray(data.cognizance)) appState.cognizance = data.cognizance;
+          initialStepToSelect = data.initialStep || appState.pendingInitialStep || "";
+          initialTabToSelect = data.initialTab || appState.pendingInitialTab || "";
         }
       } catch (_) {
         appState.liveServer = false;
+      }
+
+      if (window.openai && window.openai.widgetState && typeof window.openai.widgetState === "object") {
+        const ws = window.openai.widgetState;
+        if (!initialTabToSelect && ws.mainTab) initialTabToSelect = ws.mainTab;
+        if (!initialStepToSelect && ws.stepId) initialStepToSelect = ws.stepId;
       }
 
       syncHostLayoutEnvironment();
@@ -5659,6 +6303,14 @@
       renderDetailSections();
       renderDrawCanvas();
       renderThreadForStep("_draw");
+
+      if (initialTabToSelect === "draw" || initialTabToSelect === "remote") {
+        setMainTab(initialTabToSelect);
+      }
+      if (initialStepToSelect) {
+        const targetIdx = appState.steps.findIndex(s => s.id === initialStepToSelect);
+        if (targetIdx >= 0) selectStep(targetIdx);
+      }
 
       if (appState.liveServer) {
         connectLiveSse();
