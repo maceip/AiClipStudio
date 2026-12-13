@@ -88,6 +88,8 @@ class TalkingHeadRenderer(
   private val socFamily: DeviceSocFamily = DeviceSocFamily.GENERIC_ARM64,
   // Opt-in comparison only. No production caller enables interpolation.
   private val benchmarkHalfRate: Boolean = false,
+  private val benchmarkNativeDecoder: Boolean = false,
+  private val benchmarkFp16Warp: Boolean = false,
 ) {
   constructor(
     context: Context,
@@ -297,7 +299,7 @@ class TalkingHeadRenderer(
 
         // S7 + S8: open warp + decoder ONCE for all stretches
         onStage(TalkingHeadStage.DRAWING_FRAMES)
-        val size = DittoHostMath.NET_SIZE
+        val size = if (benchmarkNativeDecoder) 512 else DittoHostMath.NET_SIZE
         val featFloats = 256 * 64 * 64
         // warp_network_2d_sliced contains RELU_0_TO_1 which crashes LiteRT OpenCL GPU delegate
         // with SIGSEGV on both Tensor G6 PowerVR and MediaTek Mali. Always use defaultAccelerator (CPU).
@@ -669,7 +671,9 @@ class TalkingHeadRenderer(
         val outputs = ArrayList<TensorBuffer>()
         try {
           val onGpu = candidate == AvatarAccelerator.GPU
-          val xnnCache = File(xnnCacheDir, "${file.name}_${file.length()}-v1.xnnpack_cache")
+          val fp16Warp = benchmarkFp16Warp && slot == DittoSubgraphSlot.WARP_NETWORK && candidate == AvatarAccelerator.CPU
+          val cacheVersion = if (fp16Warp) "v1-fp16" else "v1"
+          val xnnCache = File(xnnCacheDir, "${file.name}_${file.length()}-$cacheVersion.xnnpack_cache")
           val accel = when (candidate) {
             AvatarAccelerator.NPU -> Accelerator.NPU
             AvatarAccelerator.GPU -> Accelerator.GPU
@@ -692,7 +696,7 @@ class TalkingHeadRenderer(
               }
               cpuOptions = CompiledModel.CpuOptions(
                 numThreads = cpuThreads,
-                xnnPackFlags = 0x23,
+                xnnPackFlags = if (fp16Warp) 0x27 else 0x23, // FORCE_FP16 (0x04) only for the warp experiment.
                 xnnPackWeightCachePath = xnnCache.absolutePath,
               )
             }
