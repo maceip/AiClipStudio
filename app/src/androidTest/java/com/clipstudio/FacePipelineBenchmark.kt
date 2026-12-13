@@ -10,6 +10,8 @@ import com.clipstudio.core.media.avatar.AvatarFrameSegment
 import com.clipstudio.core.media.avatar.AvatarFrameSequenceOverlay
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import android.os.SystemClock
+import android.os.PowerManager
+import android.os.Build
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -22,7 +24,10 @@ import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.LiteRtDittoAvatarHarness
 import com.clipstudio.core.ml.avatar.PortraitAcquisition
 import com.clipstudio.core.ml.avatar.PortraitSource
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadSourceOrigin
 import com.clipstudio.core.model.AvatarAccelerator
+import com.clipstudio.core.model.DittoSubgraphSlot
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -34,6 +39,111 @@ import org.junit.runner.RunWith
 /** Opt-in. Uses existing media and a unique disposable identity. Never updates creator defaults. */
 @RunWith(AndroidJUnit4::class)
 class FacePipelineBenchmark {
+  /** Explicit opt-in: keeps the real inputs and comparison frames in private cache for review. */
+  @Test fun retainedComparison() {
+    val args = InstrumentationRegistry.getArguments()
+    assumeTrue(args.getString("benchmarkFace") == "true" && args.containsKey("proofName"))
+    val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as ClipStudioApplication
+    val registry = app.harnessRegistry
+    fun name(key: String): String = requireNotNull(args.getString(key)).also {
+      require(it.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]*")))
+    }
+    val modes = name("modes").split(".")
+    require(modes.distinct() == modes && modes.all { it in setOf("base", "native", "fast", "half") })
+    val seconds = name("seconds").toInt().also { require(it in 1..5) }
+    val photo = File(app.filesDir, "enrollments/avatar/creator_default/${name("photoFile")}")
+    val wav = File(app.filesDir, "enrollments/voice/creator_default/${name("voiceFile")}")
+    val candidate = File(app.cacheDir, "${name("candidateDir")}/decoder512.tflite")
+    if (modes.any { it != "base" }) check(candidate.isFile)
+    val proof = File(app.cacheDir, name("proofName")).apply { check(mkdir()) }
+    val voice = PcmAudioResampler.parsePcm16MonoWav(wav)
+    val length = voice.sampleRateHz * seconds
+    require(length <= voice.samples.size)
+    val begin = (voice.samples.size - length) / 2
+    val input = File(proof, "speech.wav")
+    PcmAudioResampler.writePcm16MonoWav(input, voice.sampleRateHz, voice.samples.copyOfRange(begin, begin + length))
+    val id = "probe_${UUID.randomUUID()}"
+    val dir = File(app.filesDir, "enrollments/avatar/$id")
+    val power = app.getSystemService(PowerManager::class.java)
+    fun thermal() = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else null
+    fun record(line: String) {
+      Log.i("AcquisitionProbe", line)
+      File(proof, "metrics.txt").appendText("$line\n")
+    }
+    val harness = LiteRtDittoAvatarHarness(app, registry, app.memoryOrchestrator)
+    try {
+      runBlocking {
+        val start = SystemClock.elapsedRealtime()
+        val capture = PortraitAcquisition.read(app, Uri.fromFile(photo))
+        assertNull(capture.review.problem)
+        harness.enrollCapture(capture.crop.bitmap256, id, AvatarAccelerator.GPU,
+          PortraitSource(capture.source, capture.crop.cropRect)).getOrThrow()
+        val (portrait, rect) = requireNotNull(RenderClipWorker.loadFullResPasteBack(dir))
+        assertEquals(capture.crop.cropRect, rect)
+        record("enrollMs=${SystemClock.elapsedRealtime() - start} size=${portrait.width}x${portrait.height} rect=$rect")
+        capture.source.recycle()
+        for (file in listOf("cropped_256.png", "source_portrait.jpg", "crop_rect.txt")) {
+          File(dir, file).copyTo(File(proof, file))
+        }
+        for (mode in modes) {
+          val native = mode != "base"
+          val half = mode == "half"
+          val renderer = TalkingHeadRenderer(app,
+            resolveGraph = { slot ->
+              if (native && slot == DittoSubgraphSlot.DECODER_STITCH) candidate
+              else registry.resolveDittoSubgraphFile(slot)
+            },
+            resolveGenericGraph = { registry.resolveDittoSubgraphFile(it, allowSocAot = false) },
+            socFamily = registry.detectDeviceSocFamily(), benchmarkHalfRate = half,
+            benchmarkNativeDecoder = native, benchmarkFp16Warp = mode == "fast")
+          val initial = thermal()
+          val before = SystemClock.elapsedRealtime()
+          var firstMs: Long? = null
+          val result = renderer.render(dir, input, File(proof, mode),
+            frameFormat = TalkingHeadFrameFormat.PNG, seed = 7L) { done, _ ->
+            if (done == 1) firstMs = SystemClock.elapsedRealtime() - before
+          }.getOrThrow()
+          record("$mode ms=${result.totalMillis} firstMs=$firstMs thermal=$initial->${thermal()} " +
+            "calls=${result.graphCalls} meanMs=${result.graphMeanMillis} routing=${result.graphAccelerators}")
+          assertEquals(TalkingHeadSourceOrigin.ENROLLED_FILES, result.sourceOrigin)
+          assertEquals(25, result.fps)
+          assertEquals(seconds * 25, result.frameFiles.size)
+          val calls = if (half) result.frameFiles.size / 2 + 1 else result.frameFiles.size
+          for (slot in listOf(DittoSubgraphSlot.WARP_NETWORK, DittoSubgraphSlot.DECODER_STITCH)) {
+            assertEquals(calls, result.graphCalls[slot.fileName])
+          }
+          val track = AvatarFrameTrack(25, listOf(AvatarFrameSegment(0, result.frameFiles)))
+          val overlay = AvatarFrameSequenceOverlay(track, capture.crop.bitmap256, RectF(rect),
+            portrait.width, portrait.height, isFullResPasteBack = true)
+          val composites = File(proof, "$mode-composite").apply { check(mkdir()) }
+          val composite = portrait.copy(Bitmap.Config.ARGB_8888, true)
+          val canvas = Canvas(composite)
+          var nanos = 0L
+          try {
+            for (i in result.frameFiles.indices) {
+              val tick = System.nanoTime()
+              canvas.drawBitmap(portrait, 0f, 0f, null)
+              canvas.drawBitmap(overlay.getBitmap(i * 40000L), rect.left.toFloat(), rect.top.toFloat(), null)
+              nanos += System.nanoTime() - tick
+              assertEquals(portrait.getPixel(0, 0), composite.getPixel(0, 0))
+              File(composites, "${i.toString().padStart(5, '0')}.jpg").outputStream().use {
+                check(composite.compress(Bitmap.CompressFormat.JPEG, 96, it))
+              }
+            }
+            record("$mode composeMs=${nanos / 1e6} frames=${result.frameFiles.size}")
+          } finally {
+            overlay.release()
+            composite.recycle()
+          }
+        }
+        portrait.recycle()
+        capture.crop.bitmap256.recycle()
+      }
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
   @Test fun isolatedEnrollmentAndRepeatRender() {
     assumeTrue(InstrumentationRegistry.getArguments().getString("benchmarkFace") == "true")
     val context = InstrumentationRegistry.getInstrumentation().targetContext
