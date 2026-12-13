@@ -132,19 +132,40 @@ def test_sandboxed_mcp_app_iframe_for_claude_desktop_and_chatgpt_plus_host_chat_
         mcp_html, initial_structured = asyncio.run(_fetch_bundle_via_streamable_http())
         assert len(mcp_html) > 400_000 and len(initial_structured.get("steps", [])) == 12
 
-        def _call_mcp_tool_sync(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-            async def _invoke() -> dict[str, Any]:
-                async with streamable_http_client(mcp_url) as (rs, ws):
-                    async with ClientSession(rs, ws) as session:
-                        await session.initialize()
-                        out = await session.call_tool(name, arguments)
-                        return {
-                            "content": [{"type": "text", "text": out.content[0].text if out.content else "{}"}],
-                            "structuredContent": out.structured_content,
-                            "isError": bool(out.is_error),
-                        }
+        mcp_session_holder: dict[str, str] = {"id": ""}
 
-            return asyncio.run(_invoke())
+        def _mcp_http_rpc(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            }
+            if mcp_session_holder["id"]:
+                headers["mcp-session-id"] = mcp_session_holder["id"]
+            req = urllib.request.Request(
+                mcp_url,
+                data=json.dumps({"jsonrpc": "2.0", "id": int(time.time() * 1000) % 1_000_000, "method": method, "params": params}).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                sid = resp.headers.get("mcp-session-id")
+                if sid:
+                    mcp_session_holder["id"] = sid
+                raw_body = resp.read().decode("utf-8")
+                return json.loads(raw_body)["result"]
+
+        init_out = _mcp_http_rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "claude-desktop", "version": "1.2.0"},
+            },
+        )
+        assert init_out["serverInfo"]["name"] == "human-review-panel"
+
+        def _call_mcp_tool_sync(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            return _mcp_http_rpc("tools/call", {"name": name, "arguments": arguments})
 
         host_shell_html = """<!doctype html>
 <html>
