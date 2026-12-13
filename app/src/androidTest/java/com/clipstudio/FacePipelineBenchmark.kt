@@ -22,6 +22,7 @@ import com.clipstudio.core.media.avatar.VoicedStretch
 import com.clipstudio.core.media.worker.RenderClipWorker
 import com.clipstudio.core.ml.audio.PcmAudioResampler
 import com.clipstudio.core.ml.avatar.LiteRtDittoAvatarHarness
+import com.clipstudio.core.ml.avatar.MouthLimits
 import com.clipstudio.core.ml.avatar.PortraitAcquisition
 import com.clipstudio.core.ml.avatar.PortraitSource
 import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadFrameFormat
@@ -39,6 +40,26 @@ import org.junit.runner.RunWith
 /** Opt-in. Uses existing media and a unique disposable identity. Never updates creator defaults. */
 @RunWith(AndroidJUnit4::class)
 class FacePipelineBenchmark {
+  /** Opt-in only. Use a retained proof made with the same person as the speaking enrollment. */
+  @Test fun calibratedComparison() {
+    val args = InstrumentationRegistry.getArguments()
+    assumeTrue(args.getString("benchmarkFace") == "true" && args.containsKey("calibrateProof"))
+    val app = InstrumentationRegistry.getInstrumentation().targetContext
+    val proof = requireNotNull(args.getString("calibrateProof"))
+    require(proof.matches(Regex("[A-Za-z0-9_-]+")))
+    val root = File(app.cacheDir, proof)
+    val profile = File(app.filesDir, "enrollments/avatar/creator_default")
+    val portrait = File(root, "cropped_256.png")
+    check(portrait.readBytes().contentEquals(File(profile, portrait.name).readBytes())) {
+      "Use a proof rendered from the speaking enrollment."
+    }
+    val limits = MouthLimits.fromEnrollment(profile)
+    val frames = File(root, "native").listFiles { file -> file.extension == "png" }.orEmpty().sortedBy { it.name }
+    val destination = File(root, "calibrated")
+    limits.compare(app, frames, destination)
+    assertEquals(frames.size, destination.listFiles().orEmpty().size)
+  }
+
   /** Explicit opt-in: keeps the real inputs and comparison frames in private cache for review. */
   @Test fun retainedComparison() {
     val args = InstrumentationRegistry.getArguments()

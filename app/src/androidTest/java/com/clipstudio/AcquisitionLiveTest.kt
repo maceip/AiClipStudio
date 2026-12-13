@@ -14,10 +14,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.clipstudio.core.media.worker.RenderClipWorker
 import com.clipstudio.core.ml.audio.PcmAudioResampler
+import com.clipstudio.core.ml.audio.SpeechIsolation
 import com.clipstudio.core.ml.audio.ming.MingVoiceEncoder
 import com.clipstudio.core.ml.avatar.PortraitAcquisition
 import com.clipstudio.core.ml.avatar.PortraitCropper
 import com.clipstudio.core.ml.avatar.PortraitSource
+import com.clipstudio.core.ml.avatar.MouthLimits
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -67,6 +69,8 @@ class AcquisitionLiveTest {
     assertTrue(capture.crop.faceDetected)
     Log.i("AcquisitionProbe", "Face review ${capture.review}")
     assertNull(capture.review.problem)
+    assertEquals(478 * 3, requireNotNull(capture.mapping).points.size)
+    assertNull(capture.references)
     val scratch = kotlin.io.path.createTempDirectory(context.cacheDir.toPath(), "capture").toFile()
     try {
       val rect = Rect(capture.crop.cropRect)
@@ -92,6 +96,43 @@ class AcquisitionLiveTest {
     assertTrue(capture.crop.faceDetected)
     Log.i("AcquisitionProbe", "Face review ${capture.review}")
     assertNull(capture.review.problem)
+    val mesh = requireNotNull(capture.mapping)
+    assertTrue(mesh.opening >= 0f && mesh.width > 0f)
+    // A stored export exercises the file path only, not calibration against real speech.
+    val refs = requireNotNull(capture.references)
+    val scratch = kotlin.io.path.createTempDirectory(context.cacheDir.toPath(), "mouth-test").toFile()
+    try {
+      PortraitSource(capture.source, capture.crop.cropRect, refs).persist(scratch)
+      val limits = MouthLimits.fromEnrollment(scratch)
+      val (sx, sy) = limits.scaleFor(mesh)
+      assertTrue(sx in 0f..1f && sy in 0f..1f)
+      assertTrue(mesh.width * sx <= refs.maxWidth + 1e-6f)
+      assertTrue(mesh.opening * sy <= refs.maxOpening + 1e-6f)
+      val input = File(scratch, "open.png")
+      val output = File(scratch, "comparison")
+      limits.compare(context, listOf(input), output)
+      assertEquals(256, BitmapFactory.decodeFile(File(output, input.name).path).width)
+    } finally {
+      scratch.deleteRecursively()
+    }
+  }
+
+  @Test fun isolationLeavesOriginalRecordingIntact() {
+    val file = File(context.filesDir, "enrollments/voice/creator_default/ref_44k.wav")
+    assumeTrue(file.isFile)
+    val original = file.readBytes()
+    val wav = PcmAudioResampler.parsePcm16MonoWav(file)
+    val isolated = SpeechIsolation.cleanTake(context, file)
+    try {
+      val result = PcmAudioResampler.parsePcm16MonoWav(isolated)
+      assertEquals(16000, result.sampleRateHz)
+      assertTrue(kotlin.math.abs(wav.durationMs - result.durationMs) <= 1)
+      assertTrue(result.samples.any { kotlin.math.abs(it) > 0.005f })
+      assertTrue(MingVoiceEncoder.prepareReference(result).isNotEmpty())
+      assertArrayEquals(original, file.readBytes())
+    } finally {
+      isolated.delete()
+    }
   }
 
   @Test fun voiceConditioning() {
