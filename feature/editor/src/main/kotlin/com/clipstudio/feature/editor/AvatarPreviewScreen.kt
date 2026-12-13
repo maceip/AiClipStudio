@@ -505,6 +505,10 @@ class AvatarPreviewViewModel @Inject constructor(
   }
 
   private suspend fun enrollCapture(capture: com.clipstudio.core.ml.avatar.PortraitCapture) {
+      capture.review.problem?.let { message ->
+        _uiState.update { it.copy(dittoStatusMessage = message) }
+        return
+      }
       val bitmapToEnroll = capture.crop.bitmap256
       val faceDetected = capture.crop.faceDetected
       require(faceDetected)
@@ -1257,6 +1261,7 @@ fun AvatarPreviewScreenContent(
       // Per-clip Take Selfie | Pick Photo ONLY appears in legacy as-is mode;
       // in global-persona architecture (showBeatTabsAndEditorAction = true), Avatar Clone is configured once in Clones!
       if (!showBeatTabsAndEditorAction) {
+        item { Text(com.clipstudio.core.ml.avatar.FaceReview.GUIDE) }
         item {
           if (uiState.isCameraActive) {
             Row(

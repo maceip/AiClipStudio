@@ -39,3 +39,34 @@ The app, editor, ML and media unit suites reported 816 passed, 7 skipped, zero f
 ## Next fidelity comparison
 
 Use the same utterance and compare the original portrait, pre-encode frames, final composite, poor reference and hosted ceiling at closed lips, lip closure during speech, open vowels and visible teeth. Check motion outside the mouth, jaw outline and timing separately. The hosted ceiling was not located. The existing local reference video was used only to exercise frame selection. Do not treat a successful face detection or cache hit as a likeness score.
+
+## Two-phone follow-up · guided enrollment and warp experiments
+
+The Pixel 11 Pro XL was connected for this follow-up. SHA-256 comparisons showed identical selfie, crop and F/M/C tensors on the two phones. Both existing profiles lacked the full portrait and framing metadata. Their installed warp files differ. The Pixel graph has 955 operators without RELU_0_TO_1 or SELECT. The Xiaomi graph has 915 operators including 24 RELU_0_TO_1 and two SELECTs. No installed model was replaced.
+
+### Capture
+
+Clones now gives microphone distance and timing guidance, runs the Ming conditioning checks before saving and suggests retakes for faint audio, possible clipping, sustained noise or abrupt endings. These are level heuristics, not speech recognition. Listen back and correct the transcript. The Xiaomi take triggered the faint-audio advice. The Pixel take did not.
+
+The portrait flow checks for multiple faces, insufficient eye spacing and off-center framing. The square preview uses the crop width for dragging. Sharpness, exposure, face size and confidence inform video frame selection. There is no demand to turn the head. The downstream model still accepts just one view. A new approved portrait is necessary for profiles whose old crop cannot be matched.
+
+### Timed comparison
+
+Run FacePipelineBenchmark with instrumentation extras benchmarkFace=true and compareRate=true. This opt-in path enrolls the local selfie under a disposable ID, reloads the upright high-resolution portrait and crop, and uses the middle second of that device's stored WAV. The seed is 7. Different audio and installed models mean this compares modes within each phone. Times cover model execution and frame generation, excluding enrollment, composition and video encoding.
+
+| Phone | 25 inferred frames | 13 inferred plus 12 interpolated | Reduction | Mean absolute RGB difference on interpolated lower-face crops |
+| --- | ---: | ---: | ---: | ---: |
+| Pixel 11 Pro XL | 109.30 s | 66.82 s | 38.9% | 1.70 / 255 |
+| Xiaomi 15T Pro | 71.84 s | 43.73 s | 39.1% | 1.41 / 255 |
+
+Each mode ran once per phone, full rate first. Both use a 25 Hz motion schedule. The experiment averages neighboring RGB predictions before JPEG compression, keeps both endpoints and never crosses speech boundaries. The retained lower-face crops matched exactly. The comparison region is x 76–179 and y 133–204 in 256-pixel model space. Small mean errors can hide localized tooth and lip differences. A visual check of four Xiaomi frame pairs showed softer mouth detail during interpolation. Neither these stills nor the numeric metric establish audiovisual sync. Keep full-rate inference enabled.
+
+The raw Xiaomi frames showed a bright band near row 224 in both modes. Full-resolution composition now fades to the original portrait between 79% and 85% of the square height. This protects the shoulders while keeping the center of the face opaque. It does not repair raw model output or profiles without a verified backdrop.
+
+### Hardware investigation
+
+Use tools/model-pipeline/rewrite_warp_clamps.py with the Xiaomi graph and a new output path. It replaces 24 FP32 clamps with lower and upper bounds. The original and candidate CPU features had maximum absolute difference zero for each of two synthetic input sets. These are numerical smoke tests. The standalone Android FP32 OpenCL benchmark could not prepare either the candidate on Xiaomi or the installed graph on Pixel. The ADD delegate reported a non-unit batch. Unsupported embedding lookup, slices and tensor layouts also remained. Both LiteRT AOT target attempts stopped because the macOS distribution lacked apply_plugin_main. The local Linux VM was stopped. No NPU binary was produced.
+
+On Pixel, XNNPACK profiling attributed 66.8% of instrumented warp time to convolutions. Counting dense convolution shapes gives about 159.5 billion multiply-accumulates per frame. The depth-sliced network represents depth as batches of up to 16. tools/model-pipeline/probe_warp_slice.py extracts one depth plane from the largest convolution for a standalone timing test. With the same Pixel weights, six CPU threads, FP32 OpenCL, three warmups and 15 timed invocations, the second run averaged 22.53 ms CPU and 10.43 ms GPU on Pixel, 7.68 ms CPU and 6.66 ms GPU on Xiaomi. This excludes the other planes, transfers between models and contention with the existing GPU decoder. It cannot predict end-to-end savings.
+
+A dedicated implementation should benchmark a fused depth convolution with resident weights and a tiled depth dimension, retain the existing boundary padding and verify the entire feature tensor before comparing lip closures and teeth in motion. A loop with a separate GPU dispatch and host transfer for every plane risks losing the isolated speedup. The existing verified frame cache remains active for repeat exports.

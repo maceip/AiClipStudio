@@ -1,6 +1,12 @@
 package com.clipstudio
 
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.RectF
+import com.clipstudio.core.media.avatar.AvatarFrameTrack
+import com.clipstudio.core.media.avatar.AvatarFrameSegment
+import com.clipstudio.core.media.avatar.AvatarFrameSequenceOverlay
 import android.graphics.Rect
 import android.net.Uri
 import android.util.Log
@@ -24,6 +30,25 @@ class AcquisitionLiveTest {
   private val avatar = File(context.filesDir, "enrollments/avatar/creator_default")
   private fun selfie() = avatar.listFiles()?.firstOrNull { it.name.startsWith("selfie_") && it.extension == "jpg" }
 
+  @Test fun generatedShoulderBandDoesNotCoverTheOriginalPortrait() {
+    val input = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+    input.eraseColor(Color.WHITE)
+    val file = File.createTempFile("band", ".png", context.cacheDir)
+    val track = AvatarFrameTrack(25, listOf(AvatarFrameSegment(0, listOf(file))))
+    val overlay = AvatarFrameSequenceOverlay(track, input, RectF(0f, 0f, 256f, 256f),
+      256, 256, isFullResPasteBack = true)
+    try {
+      file.outputStream().use { check(input.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+      val frame = overlay.getBitmap(0)
+      assertEquals(255, Color.alpha(frame.getPixel(128, 168)))
+      for (x in 0 until 256) assertEquals(0, Color.alpha(frame.getPixel(x, 224)))
+    } finally {
+      overlay.release()
+      input.recycle()
+      file.delete()
+    }
+  }
+
   @Test fun checkLegacyMatch() {
     val png = File(avatar, "cropped_256.png")
     assumeTrue(png.isFile && selfie() != null)
@@ -39,6 +64,8 @@ class AcquisitionLiveTest {
     assumeTrue(file != null)
     val capture = PortraitAcquisition.read(context, Uri.fromFile(file!!))
     assertTrue(capture.crop.faceDetected)
+    Log.i("AcquisitionProbe", "Face review ${capture.review}")
+    assertNull(capture.review.problem)
     val scratch = kotlin.io.path.createTempDirectory(context.cacheDir.toPath(), "capture").toFile()
     try {
       val rect = Rect(capture.crop.cropRect)
@@ -55,11 +82,15 @@ class AcquisitionLiveTest {
   }
 
   @Test fun videoFaceSelection() {
-    val file = File(context.filesDir, "exports/buttered_toast_talking_head.mp4")
-    assumeTrue(file.isFile)
-    val capture = PortraitAcquisition.read(context, Uri.fromFile(file), video = true)
+    val exports = File(context.filesDir, "exports")
+    val file = File(exports, "buttered_toast_talking_head.mp4").takeIf { it.isFile }
+      ?: exports.listFiles()?.filter { it.extension == "mp4" }?.maxByOrNull { it.lastModified() }
+    assumeTrue(file != null)
+    val capture = PortraitAcquisition.read(context, Uri.fromFile(file!!), video = true)
     Log.i("AcquisitionProbe", "Video ${capture.source.width}x${capture.source.height} detected=${capture.crop.faceDetected}")
     assertTrue(capture.crop.faceDetected)
+    Log.i("AcquisitionProbe", "Face review ${capture.review}")
+    assertNull(capture.review.problem)
   }
 
   @Test fun voiceConditioning() {
@@ -67,6 +98,9 @@ class AcquisitionLiveTest {
     assumeTrue(file.isFile)
     val wav = PcmAudioResampler.parsePcm16MonoWav(file)
     assertEquals(44100, wav.sampleRateHz)
+    val review = com.clipstudio.core.ml.audio.VoiceTakeReview.inspect(wav)
+    Log.i("AcquisitionProbe", "Audio review $review")
+    assertNull(review.problem)
     val prepared = MingVoiceEncoder.prepareReferenceWaveform(wav.samples)
     Log.i("AcquisitionProbe", "Voice samples ${wav.samples.size} -> ${prepared.size}, peak ${wav.samples.maxOf { kotlin.math.abs(it) }} -> ${prepared.maxOf { kotlin.math.abs(it) }}")
     assertTrue(prepared.size in MingVoiceEncoder.MIN_SAMPLES..MingVoiceEncoder.MAX_SAMPLES)

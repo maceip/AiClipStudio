@@ -34,6 +34,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.aspectRatio
+import com.clipstudio.core.ml.avatar.FaceReview
+import com.clipstudio.core.ml.audio.VoiceTakeReview
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -416,6 +419,8 @@ data class CloneStudioUiState(
   val voiceName: String = "",
   val stagedVoiceWavPath: String? = null,
   val stagedVoiceDurationMs: Long = 0L,
+  val takeReview: VoiceTakeReview? = null,
+  val portraitAdvice: String? = null,
   val takeTranscript: String = READ_ALOUD_SENTENCE,
   val voiceTransferStep: AssetTransferStep = AssetTransferStep.NONE,
   val micPermission: MicPermissionState = MicPermissionState.UNKNOWN,
@@ -555,6 +560,7 @@ data class CloneStudioUiState(
 
   val saveVoiceUnavailableReason: String?
     get() = VoiceCaptureValidity.unavailableReason(stagedVoiceDurationMs, hasStagedVoiceTake)
+      ?: takeReview?.problem
       ?: if (takeTranscript.isBlank()) "Enter the words spoken in this recording." else null
 
   val activeVoiceSamplePath: String?
@@ -566,7 +572,7 @@ data class CloneStudioUiState(
     /** @deprecated the sentence the creator reads is now fixed by the story. */
     @Deprecated("Use READ_ALOUD_SENTENCE")
     const val DEFAULT_CALIBRATION_SCRIPT =
-      "My train leaves at sunset, just as the city lights come on."
+      "My train leaves at sunset, just as the city lights come on. Please meet me by the blue bridge."
     const val READ_ALOUD_SENTENCE = DEFAULT_CALIBRATION_SCRIPT
     const val AUDITION_SENTENCE = "This train runs on sunshine."
   }
@@ -620,6 +626,12 @@ class CloneStudioViewModel @Inject constructor(
           null
         }
 
+        val review = stagedFromRecorder?.let { take ->
+          withContext(Dispatchers.IO) {
+            runCatching { VoiceTakeReview.inspect(PcmAudioResampler.parsePcm16MonoWav(File(take.filePath))) }
+              .getOrElse { VoiceTakeReview(problem = "Could not check this recording. Record again.") }
+          }
+        }
         val enrolledPortraitPath = profile.avatarPortraitPngPath?.takeIf { File(it).isFile }
         val savedPortrait = if (
           enrolledPortraitPath != null &&
@@ -642,6 +654,7 @@ class CloneStudioViewModel @Inject constructor(
           currentState.copy(
             cloneProfile = profile,
             recorderState = rec,
+            takeReview = review ?: currentState.takeReview,
             takeTranscript = if (stagedFromRecorder != null) CloneStudioUiState.READ_ALOUD_SENTENCE else currentState.takeTranscript,
             stagedVoiceWavPath = stagedFromRecorder?.filePath ?: currentState.stagedVoiceWavPath,
             stagedVoiceDurationMs = stagedFromRecorder?.durationMs ?: currentState.stagedVoiceDurationMs,
@@ -838,14 +851,14 @@ class CloneStudioViewModel @Inject constructor(
               }
             } ?: error("The selected file could not be opened.")
             val decoded = PcmAudioResampler.parsePcm16MonoWav(dest)
-            dest to decoded.durationMs
+            Triple(dest, decoded.durationMs, VoiceTakeReview.inspect(decoded))
           } catch (t: Throwable) {
             runCatching { dest.delete() }
             throw t
           }
         }
       }
-      outcome.onSuccess { (dest, durationMs) ->
+      outcome.onSuccess { (dest, durationMs, review) ->
         if (OperationDedupe.isStaleCompletion(_uiState.value.voiceOperation, opId, revision)) {
           runCatching { dest.delete() }
           return@onSuccess
@@ -893,6 +906,7 @@ class CloneStudioViewModel @Inject constructor(
             ),
             voiceTransferStep = nextTransferStep(it.voiceTransferStep),
             stagedVoiceWavPath = dest.absolutePath,
+            takeReview = review,
             takeTranscript = "",
             stagedVoiceDurationMs = durationMs,
             step = CreatorSetupStep.NAME_AND_SAVE,
@@ -940,7 +954,7 @@ class CloneStudioViewModel @Inject constructor(
   fun saveVoice() {
     val state = _uiState.value
     val wavPath = state.stagedVoiceWavPath
-    if (wavPath.isNullOrBlank() || state.takeTranscript.isBlank()) return
+    if (wavPath.isNullOrBlank() || !state.hasUsableVoiceTake) return
     val words = state.takeTranscript.trim().replace(Regex("""\s+"""), " ")
     if (!OperationDedupe.canStart(state.voiceOperation)) return
     val opId = "voice-save-${state.revision}"
@@ -1113,8 +1127,8 @@ class CloneStudioViewModel @Inject constructor(
         }
         return@launch
       }
-      if (!detected.faceDetected) {
-        val message = "We could not find a face in that photo. Try one where you face the camera."
+      if (!detected.faceDetected || loaded.review.problem != null) {
+        val message = loaded.review.problem ?: "We could not find a face in that photo. Try one where you face the camera."
         _uiState.update {
           it.copy(
             portraitOperation = failedRecord(
@@ -1161,6 +1175,7 @@ class CloneStudioViewModel @Inject constructor(
             "Photo selected.",
           ),
           portraitTransferStep = nextTransferStep(it.portraitTransferStep),
+          portraitAdvice = loaded.review.advice,
           portraitSource = preview,
           portraitBaseFrame = baseFrame,
           portraitFrame = baseFrame,
@@ -1180,12 +1195,13 @@ class CloneStudioViewModel @Inject constructor(
     _uiState.update { current ->
       val source = current.portraitSource ?: return@update current
       val base = current.portraitBaseFrame ?: return@update current
-      val nextPanX = current.portraitPanX + dxSourcePx.toInt()
-      val nextPanY = current.portraitPanY + dySourcePx.toInt()
+      val limit = base.width / 10
+      val nextPanX = (current.portraitPanX + dxSourcePx.toInt()).coerceIn(-limit, limit)
+      val nextPanY = (current.portraitPanY + dySourcePx.toInt()).coerceIn(-limit, limit)
       val frame = PortraitFraming.pan(base, nextPanX, nextPanY, source.width, source.height)
       current.copy(
-        portraitPanX = nextPanX,
-        portraitPanY = nextPanY,
+        portraitPanX = frame.left - base.left,
+        portraitPanY = frame.top - base.top,
         portraitFrame = frame,
         portraitPreview = cropToSquare(source, frame) ?: return@update current,
       )
@@ -2246,7 +2262,7 @@ private fun VoiceSampleStep(uiState: CloneStudioUiState, actions: CloneStudioAct
   val colors = studioColors()
   Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
     Text(
-      text = "Read this aloud at your normal pace.",
+      text = "Find a quiet room. Hold the phone a handspan away, slightly to one side. Read this aloud naturally in 4–10 seconds.",
       style = StudioType.body,
       color = colors.muted,
     )
@@ -2321,6 +2337,14 @@ private fun RecordingStep(uiState: CloneStudioUiState, actions: CloneStudioActio
       color = colors.muted,
       modifier = Modifier.testTag("recording_elapsed"),
     )
+    val guidance = when {
+      uiState.recorderState.elapsedMs >= 8500 -> "Finish now. Recording stops at 10 seconds."
+      uiState.recorderState.currentDb > -5 -> "Move slightly farther away."
+      uiState.recorderState.elapsedMs > 1500 && uiState.recorderState.waveformHistory.maxOrNull()?.let { it < 0.24f } == true ->
+        "Move a little closer to the microphone."
+      else -> "Speak naturally. Pause briefly before stopping."
+    }
+    Text(guidance, style = StudioType.helper, color = colors.muted)
     StudioMicRecordButton(
       capturing = true,
       onToggle = actions.onStopRecording,
@@ -2369,6 +2393,8 @@ private fun NameAndSaveStep(uiState: CloneStudioUiState, actions: CloneStudioAct
         )
       }
     }
+    uiState.takeReview?.advice?.let { Text(it, style = StudioType.body, color = colors.muted) }
+    Text("Play it back and match the words below to exactly what you said.", style = StudioType.helper, color = colors.muted)
     StudioField(
       value = uiState.takeTranscript,
       onValueChange = actions.onTranscriptChange,
@@ -2422,7 +2448,7 @@ private fun ChoosePortraitStep(uiState: CloneStudioUiState, actions: CloneStudio
   val colors = studioColors()
   Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
     Text(
-      text = "Use a clear photo of yourself.",
+      text = FaceReview.GUIDE + " For video, hold still for a few seconds. We choose one frame.",
       style = StudioType.script,
       color = colors.ink,
     )
@@ -2475,7 +2501,7 @@ private fun CameraStep(
   val colors = studioColors()
   Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
     Text(
-      text = "Face the camera in even light.",
+      text = FaceReview.GUIDE,
       style = StudioType.script,
       color = colors.ink,
     )
@@ -2522,14 +2548,14 @@ private fun CropStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
   var previewWidthPx by remember { mutableIntStateOf(0) }
   Column(verticalArrangement = Arrangement.spacedBy(StudioSpace.s20)) {
     Text(
-      text = "Keep your eyes and mouth inside the frame.",
+      text = uiState.portraitAdvice ?: "Check that your eyes, lips and chin are clear. Drag to adjust.",
       style = StudioType.script,
       color = colors.ink,
     )
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(320.dp)
+        .aspectRatio(1f)
         .clip(RoundedCornerShape(StudioRadius.preview))
         .background(colors.surface),
     ) {
@@ -2543,13 +2569,13 @@ private fun CropStep(uiState: CloneStudioUiState, actions: CloneStudioActions) {
             .onSizeChanged { previewWidthPx = it.width }
             .pointerInput(uiState.portraitBaseFrame) {
               detectDragGestures { _, dragAmount ->
-                val sourceWidth = uiState.portraitSource?.width ?: 0
+                val sourceWidth = uiState.portraitBaseFrame?.width ?: 0
                 val scale = if (previewWidthPx > 0 && sourceWidth > 0) {
                   sourceWidth.toFloat() / previewWidthPx.toFloat()
                 } else {
                   1f
                 }
-                actions.onPanPortrait(dragAmount.x * scale, dragAmount.y * scale)
+                actions.onPanPortrait(-dragAmount.x * scale, -dragAmount.y * scale)
               }
             }
             .testTag("clone_portrait_crop"),

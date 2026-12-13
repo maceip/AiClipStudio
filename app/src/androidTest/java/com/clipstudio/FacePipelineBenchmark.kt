@@ -1,6 +1,14 @@
 package com.clipstudio
 
 import android.net.Uri
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.clipstudio.core.media.avatar.AvatarFrameTrack
+import com.clipstudio.core.media.avatar.AvatarFrameSegment
+import com.clipstudio.core.media.avatar.AvatarFrameSequenceOverlay
+import com.clipstudio.core.ml.avatar.talkinghead.TalkingHeadRenderer
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -49,13 +57,48 @@ class FacePipelineBenchmark {
         ).getOrThrow()
         val source = requireNotNull(RenderClipWorker.loadFullResPasteBack(enrollment))
         assertEquals(capture.crop.cropRect, source.second)
-        source.first.recycle()
+        val compare = InstrumentationRegistry.getArguments().getString("compareRate") == "true"
         Log.i("AcquisitionProbe", "Photo through enrollment ${SystemClock.elapsedRealtime() - start} ms")
         val voice = PcmAudioResampler.parsePcm16MonoWav(wav)
         val input = File(scratch, "probe.wav")
-        val length = voice.sampleRateHz * 480 / 1000
+        val length = voice.sampleRateHz * (if (compare) 1000 else 480) / 1000
         val begin = (voice.samples.size - length) / 2
         PcmAudioResampler.writePcm16MonoWav(input, voice.sampleRateHz, voice.samples.copyOfRange(begin, begin + length))
+        if (compare) {
+          val registry = app.harnessRegistry
+          val (portrait, rect) = source
+          val results = listOf(false, true).map { half ->
+            val renderer = TalkingHeadRenderer(context,
+              resolveGraph = { registry.resolveDittoSubgraphFile(it) },
+              resolveGenericGraph = { registry.resolveDittoSubgraphFile(it, allowSocAot = false) },
+              socFamily = registry.detectDeviceSocFamily(), benchmarkHalfRate = half)
+            val result = renderer.render(enrollment, input, File(scratch, "half$half"), seed = 7L) { _, _ -> }.getOrThrow()
+            Log.i("AcquisitionProbe", "half=$half ms=${result.totalMillis} calls=${result.graphCalls} means=${result.graphMeanMillis}")
+            assertEquals(25, result.frameFiles.size)
+            val track = AvatarFrameTrack(25, listOf(AvatarFrameSegment(0, result.frameFiles)))
+            val overlay = AvatarFrameSequenceOverlay(track, capture.crop.bitmap256, RectF(rect),
+              portrait.width, portrait.height, isFullResPasteBack = true)
+            val composite = portrait.copy(Bitmap.Config.ARGB_8888, true)
+            Canvas(composite).drawBitmap(overlay.getBitmap(440000L), rect.left.toFloat(), rect.top.toFloat(), null)
+            assertEquals(portrait.getPixel(0, 0), composite.getPixel(0, 0))
+            composite.recycle()
+            result.frameFiles
+          }
+          for (i in 0 until 25) {
+            val images = results.map { BitmapFactory.decodeFile(it[i].path) }
+            var difference = 0L
+            for (y in 133 until 205) for (x in 76 until 180) {
+              val a = images[0].getPixel(x,y)
+              val b = images[1].getPixel(x,y)
+              for (shift in 0..16 step 8) difference += kotlin.math.abs(((a shr shift) and 255) - ((b shr shift) and 255))
+            }
+            images.forEach { it.recycle() }
+            Log.i("AcquisitionProbe", "lowerFace $i ${difference / (72.0 * 104 * 3)}")
+          }
+          portrait.recycle()
+          return@runBlocking
+        }
+        source.first.recycle()
         val renderer = TalkingHeadFrameTrackRenderer(
           context, CreatorCloneRepository(StudioPreferencesDataStore(context), context),
           app.harnessRegistry, harness, app.audioGenEngine, app.memoryOrchestrator,

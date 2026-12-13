@@ -27,7 +27,7 @@ data class PortraitSource(val bitmap: Bitmap, val rect: Rect) {
   }
 }
 
-data class PortraitCapture(val source: Bitmap, val crop: PortraitCropResult)
+data class PortraitCapture(val source: Bitmap, val crop: PortraitCropResult, val review: FaceReview = FaceReview())
 
 object PortraitAcquisition {
   private const val MAX_SIDE = 1920
@@ -44,7 +44,8 @@ object PortraitAcquisition {
         (info.size.height * scale).roundToInt().coerceAtLeast(1),
       )
     }
-    return PortraitCapture(bitmap, PortraitCropper.cropPortraitWithMetadata(bitmap))
+    val crop = PortraitCropper.cropPortraitWithMetadata(bitmap)
+    return PortraitCapture(bitmap, crop, review(crop))
   }
 
   // Older editor enrollments saved a camera JPEG and a 256px crop but no transform.
@@ -83,10 +84,11 @@ object PortraitAcquisition {
           duration * 1000L * (2 * i + 1) / 14, MediaMetadataRetriever.OPTION_CLOSEST, MAX_SIDE, MAX_SIDE,
         ) ?: continue
         val crop = PortraitCropper.cropPortraitWithMetadata(frame)
-        val score = if (crop.faceDetected) detail(crop.bitmap256) * crop.confidence else -1.0
+        val review = review(crop)
+        val score = review.score
         if (score > bestScore) {
           best?.let { it.source.recycle(); it.crop.bitmap256.recycle() }
-          best = PortraitCapture(frame, crop)
+          best = PortraitCapture(frame, crop, review)
           bestScore = score
         } else {
           frame.recycle()
@@ -99,16 +101,26 @@ object PortraitAcquisition {
     }
   }
 
-  private fun detail(bitmap: Bitmap): Double {
+  private fun review(crop: PortraitCropResult): FaceReview {
+    if (!crop.faceDetected) return FaceReview("Face the camera with both eyes visible and try again.", score = -2.0)
+    val bitmap = crop.bitmap256
     val pixels = IntArray(256 * 256)
     bitmap.getPixels(pixels, 0, 256, 0, 0, 256, 256)
     fun green(index: Int) = (pixels[index] ushr 8) and 255
     var energy = 0.0
+    var extreme = 0
+    var count = 0
     for (y in 60 until 192 step 2) for (x in 64 until 192 step 2) {
       val i = y * 256 + x
       val d = 4 * green(i) - green(i - 1) - green(i + 1) - green(i - 256) - green(i + 256)
       energy += d * d
+      if (green(i) !in 12..244) extreme++
+      count++
     }
-    return energy
+    return FaceReview.evaluate(crop.faceCount, crop.eyeDistance,
+      (crop.eyeX - crop.cropRect.left) / crop.cropRect.width(),
+      (crop.eyeY - crop.cropRect.top) / crop.cropRect.height(),
+      extreme.toDouble() / count, energy / count, crop.confidence)
+
   }
 }

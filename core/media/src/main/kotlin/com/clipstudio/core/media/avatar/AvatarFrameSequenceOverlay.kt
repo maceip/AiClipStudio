@@ -204,6 +204,15 @@ class AvatarFrameSequenceOverlay(
     c.scale(1f, (ry / rx.coerceAtLeast(1f)), cx, cy)
     c.drawCircle(cx, cy, rx, p)
     c.restore()
+    // On the 256px network output, rows around 224 can contain a strip of corrupt
+    // pixels across the shoulders. Restore the original portrait below the jaw.
+    val top = fullRect.top - visibleRect.top
+    val fade = Paint().apply {
+      shader = LinearGradient(0f, top + fullRect.height() * 0.79f,
+        0f, top + fullRect.height() * 0.85f, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+      xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    c.drawRect(0f, 0f, overlayW.toFloat(), overlayH.toFloat(), fade)
     featherMask = bmp
     return bmp
   }

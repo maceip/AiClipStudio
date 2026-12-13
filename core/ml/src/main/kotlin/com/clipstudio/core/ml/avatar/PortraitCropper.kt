@@ -25,6 +25,10 @@ data class PortraitCropResult(
   val confidence: Float,
   val sourceWidth: Int = 0,
   val sourceHeight: Int = 0,
+  val faceCount: Int = 0,
+  val eyeDistance: Float = 0f,
+  val eyeX: Float = 0f,
+  val eyeY: Float = 0f,
 )
 
 /**
@@ -48,26 +52,28 @@ object PortraitCropper {
     val srcH = softwareSource.height
 
     val (rgb565, scaleX, scaleY) = toDetectionRgb565(softwareSource)
-    val faces = arrayOfNulls<FaceDetector.Face>(1)
+    val faces = arrayOfNulls<FaceDetector.Face>(2)
     val foundCount = runCatching {
-      FaceDetector(rgb565.width, rgb565.height, 1).findFaces(rgb565, faces)
+      FaceDetector(rgb565.width, rgb565.height, 2).findFaces(rgb565, faces)
     }.getOrDefault(0)
     rgb565.recycle()
 
     val face = if (foundCount > 0) faces[0] else null
     val cropRect: Rect
+    val mid = PointF()
+    var eyeDistance = 0f
     val faceDetected: Boolean
     val confidence: Float
 
     if (face != null && face.eyesDistance() > 2f) {
       faceDetected = true
       confidence = face.confidence()
-      val mid = PointF()
       face.getMidPoint(mid)
       val midX = mid.x / scaleX
       val midY = mid.y / scaleY
       val avgScale = (scaleX + scaleY) * 0.5f
       val eyeDist = face.eyesDistance() / avgScale
+      eyeDistance = eyeDist
 
       // Ditto / LivePortrait expects head + upper shoulders (~4.8x inter-ocular distance),
       // with eye line slightly above the crop's vertical midpoint.
@@ -107,6 +113,10 @@ object PortraitCropper {
       confidence = confidence,
       sourceWidth = srcW,
       sourceHeight = srcH,
+      faceCount = foundCount,
+      eyeDistance = eyeDistance,
+      eyeX = mid.x / scaleX,
+      eyeY = mid.y / scaleY,
     )
   }
 
